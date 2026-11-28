@@ -24,6 +24,8 @@
 # Claude Code
 .mcp.json
 **/.claude/settings.local.json
+# Staging folder for atomic settings writes; Claude Code appends this line itself
+**/.claude/.cc-writes/
 
 # Shell history
 .history
