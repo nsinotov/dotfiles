@@ -27,12 +27,12 @@ on-focus-changed = ['move-mouse window-lazy-center']
 # ------------------------------------
 
 [gaps]
-inner.horizontal = 5
-inner.vertical = 5
-outer.left = 0
-outer.right = 0
-outer.top = 0
-outer.bottom = 0
+inner.horizontal = 10
+inner.vertical = 10
+outer.left = 10
+outer.right = 10
+outer.top = 10
+outer.bottom = 10
 
 # ------------------------------------
 # Main Mode — Keybindings
@@ -130,3 +130,28 @@ run = 'layout floating'
 [[on-window-detected]]
 if.app-id = 'com.apple.archiveutility'
 run = 'layout floating'
+
+# ------------------------------------
+# Dwindle Layout
+# ------------------------------------
+# Like Hyprland's dwindle: the second window becomes a column, every later one
+# splits the previously focused window instead of adding another column.
+# A new window lands next to the previously focused one; join-with wraps the
+# pair in a container of the opposite orientation. Runs after the float rules
+# and lets later (local) rules run too; skips workspaces with under 3 tiles.
+
+[[on-window-detected]]
+if = 'test %{window-layout} ~= _tiles'
+check-further-callbacks = true
+run = '''exec-and-forget
+aerospace list-windows --all --format '%{window-id} %{window-layout} %{workspace}' |
+  grep "^$AEROSPACE_WINDOW_ID " | {
+    read -r _ layout workspace
+    tiles=$(aerospace list-windows --workspace "$workspace" --format '%{window-layout}' | grep -vc floating)
+    [ "$tiles" -ge 3 ] || exit 0
+    case "$layout" in
+      h_tiles) aerospace join-with left ;;
+      v_tiles) aerospace join-with up ;;
+    esac
+  }
+'''
