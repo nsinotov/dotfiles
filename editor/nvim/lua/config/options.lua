@@ -5,8 +5,8 @@
 -- ---- Cyrillic → Latin langmap (RU + UA), module: keyboard-ua-ru ----
 -- Translates Cyrillic keystrokes to their QWERTY positional equivalents in
 -- Normal, Visual, Select, and Operator-pending modes. Insert mode is untouched.
--- Pairs with im-select.nvim: im-select handles OS IM switching on mode
--- transitions; langmap covers the gap and any manual IM changes in Normal mode.
+-- The input method itself is not switched on mode changes; langmap makes
+-- Normal mode work whatever layout is active.
 --
 -- langremap is off by default in Neovim, which is correct: langmap applies to
 -- raw keystrokes only, not to keys produced by mappings. <leader> sequences
@@ -45,7 +45,7 @@ end
 --   / key (search mode entry): on most Mac ЙЦУКЕН variants '/' stays as '/'.
 --     If the active layout remaps it to a Cyrillic char, add that char→'/' pair here.
 --     Inside the search prompt, langmap does not apply (not Normal mode), so
---     the IM must be English (or im-select.nvim must have already restored it).
+--     the IM must be English.
 --
 --   Command-line input (:w, :q, etc.): langmap translates Ж→':' to enter
 --     command mode, but keys typed inside the command line are raw — see the

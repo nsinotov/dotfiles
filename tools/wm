@@ -1,0 +1,166 @@
+#!/bin/bash
+# ===========================================
+# wm — switch between AeroSpace and HyprMac
+# ===========================================
+# Normally one window manager module is enabled and this script is not
+# installed. install.sh links it only in comparison mode, when both the
+# aerospace and hyprmac modules are enabled to try them side by side.
+#
+# Two tiling window managers fight over the same windows, so only one may run
+# at a time. This stops one cleanly (its hidden workspaces come back on
+# screen) and starts the other.
+#
+# Doc markers for the `dotfiles` command:
+# section: Scripts
+# desc: Switch the tiling window manager: AeroSpace or HyprMac (macOS)
+# usage: [status|aerospace|hyprmac|toggle|off]
+# arg: status      Show which window manager is running (default)
+# arg: aerospace   Stop HyprMac and start AeroSpace
+# arg: hyprmac     Stop AeroSpace and start HyprMac
+# arg: toggle      Switch to the one that is not running
+# arg: off         Stop both
+# detail: Installed only when both the aerospace and hyprmac modules are enabled.
+# detail: Windows parked on hidden workspaces are shown again before a switch,
+# detail: and all of them land on the new window manager's current workspace.
+# detail: AeroSpace starts at login (start-at-login in aerospace.toml); keep
+# detail: HyprMac's "Launch at login" off while you compare the two.
+# example: wm
+# example: wm hyprmac
+# example: wm toggle
+# help
+# command: wm
+
+set -euo pipefail
+
+if [ "${1:-}" = "-h" ] || [ "${1:-}" = "--help" ] || [ "${1:-}" = "help" ]; then
+  cat <<'HELP'
+Usage: wm [status|aerospace|hyprmac|toggle|off] [-h|--help]
+
+Switch the tiling window manager: AeroSpace or HyprMac (macOS). Only one of
+them may run at a time; this stops one cleanly and starts the other.
+
+Arguments:
+  status      Show which window manager is running (default)
+  aerospace   Stop HyprMac and start AeroSpace
+  hyprmac     Stop AeroSpace and start HyprMac
+  toggle      Switch to the one that is not running
+  off         Stop both
+
+Examples:
+  wm
+  wm hyprmac
+  wm toggle
+HELP
+  exit 0
+fi
+
+die() { echo "wm: $1" >&2; exit 1; }
+
+[ "$(uname -s)" = "Darwin" ] || die "AeroSpace and HyprMac are macOS apps"
+
+# ------------------------------------
+# Helpers
+# ------------------------------------
+
+# running <process> — true while the app's process exists
+running() { pgrep -x "$1" > /dev/null 2>&1; }
+
+# wait_gone <process> — wait up to 5 seconds for the process to exit
+wait_gone() {
+  local tries=0
+  while running "$1"; do
+    tries=$((tries + 1))
+    [ "$tries" -gt 50 ] && return 1
+    sleep 0.1
+  done
+  return 0
+}
+
+stop_aerospace() {
+  if ! running AeroSpace; then
+    # JankyBorders outlives an AeroSpace that was quit by hand
+    pkill -x borders 2> /dev/null || true
+    return 0
+  fi
+  # Disabling first moves the windows of hidden workspaces back on screen
+  if command -v aerospace > /dev/null 2>&1; then
+    aerospace enable off > /dev/null 2>&1 || true
+  fi
+  pkill -x AeroSpace || true
+  # JankyBorders is started by aerospace.toml and would keep drawing borders
+  pkill -x borders 2> /dev/null || true
+  wait_gone AeroSpace || die "AeroSpace did not quit"
+  echo "AeroSpace stopped"
+}
+
+stop_hyprmac() {
+  running HyprMac || return 0
+  # HyprMac quits cleanly on SIGTERM: it shows hidden windows again and
+  # hands Caps Lock back to macOS
+  pkill -x HyprMac || true
+  wait_gone HyprMac || die "HyprMac did not quit"
+  echo "HyprMac stopped"
+}
+
+# start_app <app> <module> — launch in the background unless already running
+start_app() {
+  if running "$1"; then
+    echo "$1 is already running"
+    return 0
+  fi
+  open -g -a "$1" 2> /dev/null ||
+    die "$1 is not installed (add '$2' to DOTFILES_MODULES and run install.sh)"
+  echo "$1 started"
+}
+
+# state <process> — "running" or "stopped"
+state() {
+  if running "$1"; then echo running; else echo stopped; fi
+}
+
+status() {
+  printf '%-10s %s\n' AeroSpace "$(state AeroSpace)" HyprMac "$(state HyprMac)"
+  if running AeroSpace && running HyprMac; then
+    echo "Both are running and fight over windows; run 'wm aerospace' or 'wm hyprmac'." >&2
+  fi
+}
+
+# ------------------------------------
+# Commands
+# ------------------------------------
+
+case "${1:-status}" in
+  status)
+    status
+    ;;
+  aerospace)
+    stop_hyprmac
+    start_app AeroSpace aerospace
+    ;;
+  hyprmac)
+    stop_aerospace
+    start_app HyprMac hyprmac
+    ;;
+  toggle)
+    if running AeroSpace && running HyprMac; then
+      die "both are running; run 'wm aerospace' or 'wm hyprmac'"
+    elif running AeroSpace; then
+      stop_aerospace
+      start_app HyprMac hyprmac
+    elif running HyprMac; then
+      stop_hyprmac
+      start_app AeroSpace aerospace
+    else
+      die "neither is running; run 'wm aerospace' or 'wm hyprmac'"
+    fi
+    ;;
+  off)
+    stop_aerospace
+    stop_hyprmac
+    ;;
+  *)
+    echo "Usage: wm [status|aerospace|hyprmac|toggle|off]" >&2
+    echo "Run 'wm --help' for details." >&2
+    exit 1
+    ;;
+esac

@@ -58,7 +58,7 @@ left="$(printf '%s[%s · %s]%s 📁 %s' "$CYAN" "$model" "$account" "$RESET" "${
 [ -n "$branch" ] && left+=" | 🌿 $branch"
 
 # ----------------------------------------
-# Right part: context bar and subscription rate limits (5-hour and weekly
+# Right part: context usage and subscription rate limits (5-hour and weekly
 # windows, only when present)
 # ----------------------------------------
 right="$(pie "$pct") ${pct}%"
@@ -75,7 +75,6 @@ right="$(pie "$pct") ${pct}%"
 LC_ALL=en_US.UTF-8
 
 # vwidth <string> — visible columns: strips ANSI codes, counts 📁/🌿 as 2 wide
-# (⏱️ is already 2 code points, so it counts as 2 on its own)
 vwidth() {
   local s t
   s="$(sed $'s/\033\\[[0-9;]*m//g' <<<"$1")"

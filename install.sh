@@ -8,7 +8,7 @@
 # Usage:
 #   ./install.sh           Install to system (symlinks + generated files)
 #   ./install.sh --test    Generate to build/ directory for review (alias: --dry-run)
-#   ./install.sh --yes     Install missing tools without prompting
+#   ./install.sh --yes     Answer yes to every prompt
 
 set -euo pipefail
 
@@ -30,7 +30,8 @@ for arg in "$@"; do
 Usage: ./install.sh [--test|--dry-run] [--yes]
 
   --test, --dry-run  Generate everything into build/ for review; touch nothing else
-  -y, --yes          Install missing tools and frameworks without prompting
+  -y, --yes          Answer yes to every prompt (Homebrew, packages, frameworks,
+                     required modules, zsh as login shell)
   -h, --help         Show this help
 HELP
       exit 0

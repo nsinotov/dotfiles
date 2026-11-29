@@ -115,6 +115,8 @@ done
 
 for _dir in ${=DOTFILES_LOCAL_DIRS}; do
   for _f in "$_dir/"*.sh(N); do
+    # install.sh is the hook that install.sh runs, not shell code to load
+    [[ ${_f:t} == install.sh ]] && continue
     source "$_f"
   done
 done

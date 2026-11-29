@@ -2,11 +2,13 @@
 # Local Extensions Template
 # ===========================================
 # Machine- or company-specific shell code that must not live in this repo.
-# Copy into a local extensions dir (default ~/.config/dotfiles/local/, more via
-# DOTFILES_LOCAL_DIRS in config.sh — e.g. a checkout of a private repo):
+# Copy into a local extensions dir (default ~/.config/dotfiles/local/;
+# DOTFILES_LOCAL_DIRS in config.sh sets the list — e.g. a checkout of a
+# private repo):
 #
 #   <dir>/*.sh        sourced by .zshrc on every shell start (no install step)
 #   <dir>/bin/        added to PATH — put standalone scripts here
+#   <dir>/nvim/       init.lua and plugins/*.lua, loaded by the Neovim config
 #   <dir>/install.sh  executable hook run at the end of install.sh
 #
 # Settings and tokens come from config.sh / .secrets (shell variables, already

@@ -70,6 +70,8 @@ DEPS=(
   "ghostty::cask/font-monaspice-nerd-font:"
   "aerospace:/Applications/AeroSpace.app:cask/nikitabobko/tap/aerospace:"
   "aerospace:borders:felixkratz/formulae/borders:"
+  "hyprmac:/Applications/HyprMac.app:cask/hyprmac:"
+  "hyprmac:jq:jq:jq"
   "vpn:openvpn|/opt/homebrew/opt/openvpn/sbin/openvpn|/usr/local/opt/openvpn/sbin/openvpn:openvpn:openvpn"
   "vpn:fzf:fzf:fzf"
   "media:ffmpeg:ffmpeg:ffmpeg"
@@ -80,7 +82,7 @@ DEPS=(
 )
 
 # Modules that only exist on macOS
-MACOS_ONLY_MODULES="aerospace keyboard-ua-ru"
+MACOS_ONLY_MODULES="aerospace hyprmac keyboard-ua-ru"
 
 # dep_label <detect> <brew> <apt> — short name for messages
 dep_label() {

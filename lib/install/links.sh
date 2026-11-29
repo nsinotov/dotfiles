@@ -24,6 +24,33 @@ if [ "$OS" = "Darwin" ]; then
     "$DOTFILES_CONFIG_HOME/aerospace.local.toml"
 fi
 
+# HyprMac: config.json is generated read-only from tools/hyprmac.jq (plus
+# hyprmac.local.json) into the state dir and linked from there, so HyprMac
+# treats it as managed and reloads it without ever writing into it
+if [ "$OS" = "Darwin" ] && module_enabled hyprmac; then
+  hyprmac_file="$(target_path "$HYPRMAC_CONFIG_FILE")"
+  if ! have jq; then
+    fail "$HYPRMAC_CONFIG_LINK" "jq not found — install it and re-run"
+  elif hyprmac_json="$(hyprmac_config 2>&1)"; then
+    mkdir -p "$(dirname "$hyprmac_file")"
+    # A read-only leftover of an interrupted run would block the write
+    rm -f "$hyprmac_file.tmp"
+    printf '%s\n' "$hyprmac_json" > "$hyprmac_file.tmp"
+    chmod 444 "$hyprmac_file.tmp"
+    # Renamed into place, so a running HyprMac never reads a half-written file
+    mv -f "$hyprmac_file.tmp" "$hyprmac_file"
+    success "$hyprmac_file" ""
+    link_file "$hyprmac_file" "$HYPRMAC_CONFIG_LINK"
+  else
+    fail "$HYPRMAC_CONFIG_LINK" "not generated — $hyprmac_json"
+  fi
+  unset hyprmac_file hyprmac_json
+elif [ "$TEST_MODE" = false ] && [ -L "$HYPRMAC_CONFIG_LINK" ] &&
+     [ "$(readlink "$HYPRMAC_CONFIG_LINK")" = "$HYPRMAC_CONFIG_FILE" ]; then
+  rm -f "$HYPRMAC_CONFIG_LINK" "$HYPRMAC_CONFIG_FILE"
+  info "$HYPRMAC_CONFIG_LINK" "removed (module hyprmac disabled)"
+fi
+
 # Optional includes, loaded by the tracked configs only when linked
 kbd_link tmux    "$DOTFILES_DIR/tmux/keyboard-ua-ru.conf"     "$HOME/.config/tmux/keyboard-ua-ru.conf"
 kbd_link ghostty "$DOTFILES_DIR/terminal/ghostty/keyboard-ua-ru" "$HOME/.config/ghostty/keyboard-ua-ru"
@@ -65,3 +92,13 @@ fi
 
 # Custom scripts (~/bin/)
 link_if vpn "$DOTFILES_DIR/tools/vpn" "$HOME/bin/vpn"
+# wm switches between the two window managers. It exists only in comparison
+# mode, when both are enabled; with one window manager there is nothing to switch
+if [ "$OS" = "Darwin" ] && module_enabled aerospace && module_enabled hyprmac; then
+  info "Window managers" "aerospace + hyprmac (comparison mode, switch with wm)"
+  link_file "$DOTFILES_DIR/tools/wm" "$HOME/bin/wm"
+elif [ "$TEST_MODE" = false ] && [ -L "$HOME/bin/wm" ] &&
+     [ "$(readlink "$HOME/bin/wm")" = "$DOTFILES_DIR/tools/wm" ]; then
+  rm "$HOME/bin/wm"
+  info "$HOME/bin/wm" "unlinked (one window manager enabled)"
+fi

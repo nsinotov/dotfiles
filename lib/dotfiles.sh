@@ -1,6 +1,6 @@
 # shellcheck shell=bash
 # ===========================================
-# lib/dotfiles.sh — shared by install.sh and check.sh (bash)
+# lib/dotfiles.sh — shared by install.sh, check.sh and uninstall.sh (bash)
 # ===========================================
 # Settings live in two untracked files:
 #   config.sh  — identity, modules, projects, Claude accounts, paths (no secrets)
@@ -11,7 +11,7 @@ CONFIG_FILE="$DOTFILES_CONFIG_HOME/config.sh"
 SECRETS_FILE="$DOTFILES_CONFIG_HOME/.secrets"
 
 # Every tool is a module; nothing is set up unless listed in DOTFILES_MODULES:
-#   zsh git cli tmux nvim mermaid starship sesh ghostty aerospace vpn media claude keyboard-ua-ru
+#   zsh git cli tmux nvim mermaid starship sesh ghostty aerospace hyprmac vpn media claude keyboard-ua-ru
 
 # load_config — source config.sh, then .secrets (both optional; later wins)
 load_config() {
@@ -63,6 +63,20 @@ missing_requirements() {
     echo "git|projects|PROJECT_<N>_GIT_EMAIL is applied through the generated ~/.gitconfig"
   fi
   return 0
+}
+
+# HyprMac reads one JSON file and saves its Settings window back into it. The
+# config is therefore generated read-only into the state dir and linked from
+# there: HyprMac treats such a file as managed and never rewrites it.
+HYPRMAC_CONFIG_LINK="$HOME/Library/Application Support/HyprMac/config.json"
+HYPRMAC_CONFIG_FILE="${XDG_STATE_HOME:-$HOME/.local/state}/dotfiles/hyprmac.json"
+
+# hyprmac_config — HyprMac's config.json on stdout: tools/hyprmac.jq evaluated
+# by jq, with hyprmac.local.json (per-machine additions) merged over it
+hyprmac_config() {
+  local local_file="$DOTFILES_CONFIG_HOME/hyprmac.local.json"
+  [ -f "$local_file" ] || local_file=/dev/null
+  jq -n --slurpfile local "$local_file" -f "$DOTFILES_DIR/tools/hyprmac.jq"
 }
 
 # mermaid_renders — true when mmdc can render a diagram. It draws through puppeteer,

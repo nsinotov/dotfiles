@@ -2,8 +2,10 @@
 # Dotfiles configuration — settings, no secrets
 # ===========================================
 # install.sh copies this to ~/.config/dotfiles/config.sh on the first run.
-# Sourced by .zshrc and install.sh (zsh/bash syntax). Re-run install.sh after
-# changes. Tokens go to ~/.config/dotfiles/.secrets and are referenced by name.
+# Sourced by .zshrc, install.sh, check.sh, uninstall.sh and tools/vpn (zsh/bash
+# syntax). Re-run install.sh after changes. Tokens go to
+# ~/.config/dotfiles/.secrets and are referenced by name; neither file belongs
+# in a public repo, and token values belong in no repo at all.
 
 # ------------------------------------
 # Git identity (module: git)
@@ -28,14 +30,21 @@ GIT_USER_EMAIL="your@email.com"
 #   sesh       sesh session picker, zoxide, fzf (needs tmux)
 #   ghostty    Ghostty terminal + Monaspice Nerd Font
 #   aerospace  AeroSpace tiling WM + JankyBorders (macOS only)
+#   hyprmac    HyprMac tiling WM, Hyprland-style dwindle layout, jq (macOS
+#              only)
+#              aerospace and hyprmac do the same job: list one. Listing both
+#              is the exception, to compare them; only then install.sh adds
+#              the `wm` switcher to ~/bin (one may run at a time)
 #   vpn        tools/vpn OpenVPN manager in ~/bin, openvpn, fzf
 #   media      compress-pdf/-mov/-mp4 aliases, ghostscript, ffmpeg
-#   claude     Claude Code + account functions (CLAUDE_ACCOUNT_<N>_*, needs zsh)
+#   claude     Claude Code + account functions (CLAUDE_ACCOUNT_<N>_*, needs zsh),
+#              status line, jq
 #   keyboard-ua-ru  UA-RU layout (macOS) + Cyrillic bindings for the enabled
 #                   tmux / ghostty / nvim modules, macism
-# When a module or feature needs another module (claude → zsh, sesh → tmux,
-# mermaid → nvim, projects → zsh), install.sh warns and asks before adding
-# it. Removing a module removes its links on the next run.
+# When a module or feature needs another module (claude, projects and local
+# *.sh → zsh; sesh and PROJECT_<N>_TMUX_WINDOWS → tmux; mermaid → nvim;
+# PROJECT_<N>_GIT_EMAIL → git), install.sh warns and asks before adding it.
+# Removing a module removes its links on the next run.
 
 DOTFILES_MODULES="zsh git cli tmux nvim starship sesh ghostty aerospace"
 
@@ -73,8 +82,8 @@ DOTFILES_MODULES="zsh git cli tmux nvim starship sesh ghostty aerospace"
 # workstations; set false on servers so a double F12 can't lock both ends.
 # TMUX_NESTED_TOGGLE=false
 
-# Add tools/claude-statusline.sh to every Claude account's settings.json
-# (an existing, different statusLine is never replaced)
+# tools/claude-statusline.sh is added to every Claude account's settings.json
+# (an existing, different statusLine is never replaced); false opts out
 # CLAUDE_STATUSLINE=false
 
 # Per-machine additions appended to tracked configs (untracked files, only
@@ -83,6 +92,8 @@ DOTFILES_MODULES="zsh git cli tmux nvim starship sesh ghostty aerospace"
 #   ~/.config/dotfiles/aerospace.local.toml  e.g. [[on-window-detected]] rules
 # Per-machine tmux bindings, loaded by .tmux.conf when the file exists:
 #   ~/.config/dotfiles/tmux.local.conf       e.g. bind-key i run-shell "my-script"
+# Per-machine HyprMac settings (JSON), merged over tools/hyprmac.jq:
+#   ~/.config/dotfiles/hyprmac.local.json    e.g. { "gapSize": 12 }
 
 # ------------------------------------
 # Projects

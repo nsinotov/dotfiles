@@ -10,11 +10,11 @@ installer sets them up with their packages.
 ![tmux session with Neovim, Claude Code, a shell and top](docs/screenshots/tmux.png)
 
 - **Opt-in modules.** Nothing is installed unless you list it. Each module brings its own packages and bindings.
-- **Nothing personal in the repo.** Identity, projects and tokens live in untracked `config.sh` and `.secrets`. Machine- or company-specific code goes in local extension dirs.
+- **Three layers.** Generic modules live in this repo. Your settings, per-machine tweaks and local code stay untracked, best kept in a [private companion repo](#private-companion-repo-optional). Secrets live in a password manager and never in a repository.
 - **Project commands.** Each project gets generated commands: start servers (freeing the port first), run tests, and create or remove git worktrees with ready tmux sessions.
 - **Several Claude Code accounts.** Isolated accounts with per-account env, secrets read at launch, and a status line.
 - **Self-documenting.** `dotfiles` lists every command with its parameters; `dotfiles <command>` shows full docs and examples.
-- **Tested.** CI replays a fresh install on Ubuntu, dry-runs every module on macOS with the stock bash 3.2, and lints all scripts.
+- **Tested.** CI replays a fresh install on Ubuntu, dry-runs every module on macOS with the stock bash 3.2, and lints the bash scripts.
 
 ## Contents
 
@@ -22,6 +22,7 @@ installer sets them up with their packages.
 [Modules](#modules) ·
 [Configuration](#configuration) ·
 [Keybindings](#keybindings) ·
+[Window Managers](#window-managers) ·
 [Commands](#commands) ·
 [Projects](#projects) ·
 [Local Extensions](#local-extensions) ·
@@ -30,6 +31,7 @@ installer sets them up with their packages.
 [Fork and Customize](#fork-and-customize) ·
 [Troubleshooting](#troubleshooting) ·
 [Uninstall](#uninstall) ·
+[Backups](#backups) ·
 [Repository Layout](#repository-layout)
 
 ## Quick Start
@@ -58,7 +60,7 @@ exec zsh
 
 Files that `install.sh` replaces are backed up next to the original as `<file>.bak.<timestamp>`. Move personal git settings from the old `~/.gitconfig` into `~/.gitconfig.local`; it is included last, so it wins.
 
-**Requirements:** macOS with Xcode Command Line Tools and Homebrew (`install.sh` offers both), or Linux with apt. git is the only prerequisite. Tools without an apt package (starship, sesh, lazygit, Ghostty, Claude Code) are listed by `install.sh` for manual installation.
+**Requirements:** macOS with Xcode Command Line Tools and Homebrew (`install.sh` offers both), or Linux with apt. git is the only prerequisite. Tools without an apt package (starship, sesh, lazygit, mermaid-cli, Ghostty, Claude Code) are listed by `install.sh` for manual installation.
 
 ## Modules
 
@@ -76,6 +78,7 @@ Files that `install.sh` replaces are backed up next to the original as `<file>.b
 | `sesh` | Session picker (`prefix t` in tmux) | sesh, zoxide, fzf |
 | `ghostty` | Ghostty config | Ghostty, Monaspice Nerd Font (casks) |
 | `aerospace` | AeroSpace tiling window manager (macOS) | AeroSpace (cask), JankyBorders |
+| `hyprmac` | HyprMac tiling window manager with Hyprland's dwindle layout (macOS). Choose it or `aerospace`, see [Window Managers](#window-managers) | HyprMac (cask), jq |
 | `vpn` | `vpn` OpenVPN manager in `~/bin` | openvpn, fzf |
 | `media` | `compress-pdf`, `compress-mov`, `compress-mp4` | ghostscript, ffmpeg |
 | `claude` | Claude Code account functions and status line | Claude Code (cask), jq |
@@ -85,14 +88,23 @@ Some modules and features depend on others: `claude`, projects and local `*.sh` 
 
 ## Configuration
 
-All settings live in `~/.config/dotfiles/` (untracked):
+The setup has three layers, and each has one home:
+
+| Layer | Lives in | Holds |
+| --- | --- | --- |
+| Modules | This repo | Generic tool configs and the installer. Nothing personal |
+| Personal layer | `~/.config/dotfiles/` (untracked), best symlinked from a [private companion repo](#private-companion-repo-optional) such as `dotfiles-private` | Your settings, per-machine additions to the tracked configs, local code |
+| Secrets | A password manager such as 1Password | Tokens and keys. No repository holds them, not even a private one (see [Secrets](#secrets)) |
+
+The personal layer is these files in `~/.config/dotfiles/`:
 
 | File | Holds |
 | --- | --- |
 | `config.sh` | Identity, modules, projects, Claude accounts, tool options. No secrets; safe to keep in a private repo. Template: [`config.example.sh`](config.example.sh) |
-| `.secrets` | Tokens only (`chmod 600`), referenced by name from `config.sh`. Template: [`.secrets.example`](.secrets.example) |
+| `.secrets` | Tokens only (`chmod 600`), referenced by name from `config.sh`. A local file that is never committed. Template: [`.secrets.example`](.secrets.example) |
 | `starship.local.toml`, `aerospace.local.toml` | Per-machine additions appended to the tracked Starship and AeroSpace configs (extra `[tables]` only) |
-| `tmux.local.conf` | Per-machine tmux bindings, loaded by `.tmux.conf` when present (`prefix+r` reloads it) |
+| `hyprmac.local.json` | Per-machine HyprMac settings, merged over the tracked config (see [Window Managers](#window-managers)) |
+| `tmux.local.conf` | Per-machine tmux bindings, loaded by `.tmux.conf` when present (`prefix r` reloads it) |
 | `local/` | Local extensions (see [below](#local-extensions)) |
 
 `.zshrc` loads `config.sh` and `.secrets` as shell variables without exporting them; list names that child processes need in `DOTFILES_EXPORT`.
@@ -100,13 +112,27 @@ All settings live in `~/.config/dotfiles/` (untracked):
 | Option | Effect |
 | --- | --- |
 | `DOTFILES_PATH` | Extra PATH entries, first wins |
-| `DOTFILES_LOCAL_DIRS` | More local extension dirs, e.g. a private repo checkout |
+| `DOTFILES_LOCAL_DIRS` | Local extension dirs, e.g. a private repo checkout. Replaces the default, so list `~/.config/dotfiles/local` too if you still use it |
 | `DOTFILES_EXPORT` | Variables to export to child processes |
 | `NVIM_EXTRAS` | Extra LazyVim extras, e.g. `"ai.claudecode lang.prisma"` |
 | `NVIM_PLUGINS` | Extra Neovim plugins as `owner/repo`, e.g. `"ThePrimeagen/vim-be-good"` |
 | `TMUX_NESTED_TOGGLE=false` | Drop the F12 nested-session toggle (set it on servers) |
 | `CLAUDE_STATUSLINE=false` | Don't add the status line to Claude accounts |
 | `EDITOR`, `TMUX_SESSION_WINDOWS` | Override the defaults |
+
+### Secrets
+
+Secret values belong in a password manager such as 1Password, not in a repository: not in this one, and not in a private one either. `~/.config/dotfiles/.secrets` is only their local copy on one machine, readable by you alone (`chmod 600`). Fill it by hand, or keep a file of references in your private repo and render it on each machine:
+
+```bash
+# secrets.op.env in the private repo: references only, safe to commit
+NPM_TOKEN='{{ op://Private/npm/token }}'
+
+# On the machine: the 1Password CLI replaces the references with the values
+op inject -i secrets.op.env -o ~/.config/dotfiles/.secrets && chmod 600 ~/.config/dotfiles/.secrets
+```
+
+`config.sh` refers to a secret by its variable name only (`CLAUDE_ACCOUNT_<N>_SECRET_ENV`, `DOTFILES_EXPORT`), so it stays free of values.
 
 ## Keybindings
 
@@ -122,10 +148,10 @@ All settings live in `~/.config/dotfiles/` (untracked):
 | `prefix s` / `prefix b` | Session tree / last session |
 | `prefix S` / `prefix R` | Save / restore sessions (resurrect) |
 | `prefix k` / `prefix r` | Clear pane and history / reload config |
-| `prefix [`, then `v`, `y` | Copy mode: select, copy to the system clipboard |
+| `prefix [`, then `v`, `y` | Copy mode: select, copy to the system clipboard (Linux: needs `xclip`) |
 | `F12` | Pass all keys to a nested (SSH) tmux; `F12` again to return |
 
-**AeroSpace** — `alt` is Left Option
+**AeroSpace** — `alt` is Option, either side
 
 | Keys | Action |
 | --- | --- |
@@ -136,6 +162,25 @@ All settings live in `~/.config/dotfiles/` (untracked):
 | `alt-ctrl-/` / `alt-ctrl-,` | Tiles / accordion layout |
 | `alt-tab` | Previous workspace |
 | `alt-r`, then `h/j/k/l` | Resize mode (`esc` to leave) |
+
+**HyprMac** — its stock keys; `hypr` is Caps Lock (double-tap it to toggle Caps Lock)
+
+| Keys | Action |
+| --- | --- |
+| `hypr-1` … `hypr-0` | Switch workspace |
+| `hypr-shift-1` … `hypr-shift-0` | Move window to workspace (`hypr-ctrl-shift-…` follows it) |
+| `hypr-arrows` / `hypr-shift-arrows` | Focus / swap window |
+| `hypr-ctrl-shift-arrows` | Resize |
+| `hypr-ctrl-arrows` | Move window to the monitor on that side |
+| `hypr-f` / `hypr-t` / `hypr-shift-t` | Maximize / toggle floating / cycle floating windows |
+| `hypr-j` | Flip the split direction |
+| `hypr-tab` / `hypr-shift-tab` | Next / previous occupied workspace |
+| `hypr-s` / `hypr-shift-s` | Show the scratchpad / send window to it |
+| `hypr-w` / `hypr-return` | Close window / open Terminal |
+| `hypr-k` / `hypr-o` | Keybind list / workspace overview |
+| `hypr-i` | Float or tile rule for the focused window |
+| `hypr-r` / `hypr-p` | Retile all / pause tiling |
+| `hypr-ctrl-s` / `hypr-ctrl-r` | Save / restore the layout |
 
 **Neovim** — LazyVim defaults, leader `Space`, plus
 
@@ -152,6 +197,47 @@ With the `mermaid` module, Mermaid blocks in markdown render inline under their 
 <img src="docs/screenshots/mermaid.png" width="380" alt="Mermaid flowchart rendered inline under its source in Neovim">
 
 **Ghostty** — Left Option sends Alt (right Option still types special characters); `cmd-ctrl-f` toggles fullscreen.
+
+## Window Managers
+
+`aerospace` and `hyprmac` are two tiling window managers for the same job: list one of them in `DOTFILES_MODULES`. HyprMac is kept stock: its own keys, gaps and look. The tracked config only adds the apps that float under AeroSpace too.
+
+| | AeroSpace | HyprMac |
+| --- | --- | --- |
+| Layout | i3-style tree; a rule in the config splits the focused window for each new one | Dwindle, as in Hyprland |
+| Modifier | Option | Caps Lock |
+| Tracked config | [`tools/aerospace.toml`](tools/aerospace.toml) | [`tools/hyprmac.jq`](tools/hyprmac.jq), a jq program that produces HyprMac's JSON |
+| Per-machine additions | `aerospace.local.toml`, appended | `hyprmac.local.json`, merged |
+| Applying a change | `alt-shift-c` reloads; re-run `install.sh` when the local file exists | Re-run `install.sh`; HyprMac reloads within two seconds |
+| Scripting | `aerospace` CLI | `hyprmac://` links |
+
+**HyprMac's config is generated and read-only.** HyprMac keeps everything in one JSON file and saves its Settings window into it. `install.sh` writes that file read-only and links it as `~/Library/Application Support/HyprMac/config.json`, so the repo stays the source of truth. Settings then shows a read-only notice, and a change made there lasts until the next reload. To keep one, put it into `tools/hyprmac.jq` or `hyprmac.local.json` and re-run `install.sh`. A `config.json` from before the install is kept next to it as `config.json.bak.<timestamp>`. On its first start HyprMac asks for the Accessibility permission.
+
+Personal taste (gaps, colors, the Hypr key, keybinds, pinned apps) goes into the untracked `~/.config/dotfiles/hyprmac.local.json`, which holds plain HyprMac [config keys](https://github.com/zacharytgray/HyprMac/blob/main/docs/keybinds-and-actions.md#config-key-reference). Objects are merged and lists are appended:
+
+```json
+{
+  "gapSize": 12,
+  "windowRules": [{ "bundleID": "com.tinyspeck.slackmacgap", "workspace": 8 }],
+  "excludedBundleIDs": ["com.apple.Preview"]
+}
+```
+
+### Comparing the two (optional)
+
+Listing both modules is the exception, meant for trying the two side by side before you choose. Only one window manager may run at a time, so in this mode, and only in it, `install.sh` adds the `wm` switcher to `~/bin`:
+
+```bash
+wm             # which one is running
+wm hyprmac     # stop AeroSpace, start HyprMac
+wm aerospace   # and back
+wm toggle      # switch to the one that is not running
+wm off         # stop both
+```
+
+- A switch brings the windows of hidden workspaces back on screen, and the other window manager tiles them all on its current workspace. Workspace assignments do not carry over.
+- AeroSpace starts at login (`start-at-login` in its config). Keep "Launch at login" off in HyprMac's Settings while you compare, and start it with `wm hyprmac`.
+- Once you have chosen, remove the other module from `DOTFILES_MODULES` and re-run `install.sh`: it removes that module's config and the `wm` command. Then uninstall the app (`brew uninstall --cask aerospace` and `brew uninstall borders`, or `brew uninstall --cask hyprmac`).
 
 ## Commands
 
@@ -198,7 +284,7 @@ PROJECT_1_TMUX_WINDOWS="bash:4:tiled agent:1 code:1"
 - **Servers with ports.** `acme-app` kills whatever listens on the port (with its parent processes) before starting, so another worktree's server is replaced. Ctrl-C stops the whole process tree.
 - **Worktrees.** `acme-wt-new <branch> [base]` creates `acme-<branch>` next to the repo, copies `WT_ENV_FILES`, runs `WT_INSTALL`, and opens a tmux session laid out by `TMUX_WINDOWS`. `acme-wt-done <branch>` removes the worktree, its branch and its session.
 - **Modifiers.**
-  - `PRETEST` runs before servers, tests and installs, and a failure aborts them (e.g. a malware scan).
+  - `PRETEST` runs before the app, api, test, storybook, install and reinstall commands (not e2e) and before `WT_INSTALL` in `wt-new`; a failure aborts the command (e.g. a malware scan).
   - `ENV` passes project-only variables.
   - `DIR` + `GIT_EMAIL` sets the git email for every repo under a directory.
 
@@ -206,7 +292,7 @@ PROJECT_1_TMUX_WINDOWS="bash:4:tiled agent:1 code:1"
 
 ## Local Extensions
 
-Anything machine-, company- or project-specific belongs in a local extension dir, not in the repo. The default is `~/.config/dotfiles/local/`; `DOTFILES_LOCAL_DIRS` adds more.
+Anything machine-, company- or project-specific belongs in a local extension dir, not in the repo. The default is `~/.config/dotfiles/local/`; `DOTFILES_LOCAL_DIRS` sets the list (include the default to keep it).
 
 | In each dir | Effect |
 | --- | --- |
@@ -225,15 +311,18 @@ To rebuild a whole laptop, keep your personal layer in a separate private repo t
 dotfiles-private/              (your private repo)
   config.sh                    settings, symlinked to ~/.config/dotfiles/config.sh
   starship.local.toml          per-machine additions, symlinked into ~/.config/dotfiles/
+  aerospace.local.toml         per-machine AeroSpace rules, symlinked into ~/.config/dotfiles/
+  hyprmac.local.json           per-machine HyprMac settings, symlinked into ~/.config/dotfiles/
   tmux.local.conf              per-machine tmux bindings, symlinked into ~/.config/dotfiles/
+  secrets.op.env               password-manager references for .secrets, never the values
   local/                       a local extensions dir: *.sh, bin/, nvim/
   setup.sh                     one-time laptop setup: apps, macOS defaults, links above
   README.md                    the restore steps below, for your own machine
 ```
 
 1. Clone both repos.
-2. Run the private `setup.sh`: it links `config.sh`, the `*.local.toml` files and `tmux.local.conf`, and installs your apps.
-3. Add your tokens to `~/.config/dotfiles/.secrets` by hand, or have `setup.sh` fetch them from a password manager. Never commit them.
+2. Run the private `setup.sh`: it links `config.sh` and the `*.local.*` files, and installs your apps.
+3. Have `setup.sh` render `~/.config/dotfiles/.secrets` from your password manager (see [Secrets](#secrets)), or fill the file by hand. The private repo holds references only.
 4. Run `./install.sh` here. `config.sh` sets `DOTFILES_LOCAL_DIRS` to the private `local/` dir.
 
 Name the private script `setup.sh` rather than `install.sh`: an executable `install.sh` in a local extensions dir runs on every `install.sh` run here, which suits re-linking but not a one-time setup.
@@ -262,7 +351,7 @@ Each account uses `~/.claude-<name>` unless `CONFIG_DIR` says otherwise; an acco
 [Sonnet 5.5 · personal] 📁 myapp | 🌿 feature/auth                ◑ 42% · 5h ○ 12% · 7d ◕ 78%
 ```
 
-The status line shows the model, account and branch on the left. On the right, pie glyphs show context-window usage and the 5-hour and weekly subscription limits; they turn yellow at 70% and red at 90%. The limits appear only for claude.ai Pro/Max logins.
+The status line shows the model, account, folder and branch on the left. On the right, pie glyphs show context-window usage and the 5-hour and weekly subscription limits; they turn yellow at 70% and red at 90%. The limits appear only for claude.ai Pro/Max logins.
 
 ## Updating
 
@@ -300,6 +389,9 @@ Configs are symlinked, so pulled changes apply at once. Re-running `install.sh` 
 | tmux plugins or theme missing | Press `prefix I` to install them |
 | Neovim errors on Linux | LazyVim needs Neovim 0.11+; Ubuntu's apt package is older. Install Neovim from its releases or Homebrew |
 | A `*.local.toml` change has no effect | Re-run `install.sh`; those configs are generated, not linked |
+| A `hyprmac.jq` or `hyprmac.local.json` change has no effect | Re-run `install.sh`; `./check.sh` reports a stale HyprMac config |
+| A change in HyprMac's Settings is gone | The config is read-only by design; see [Window Managers](#window-managers) |
+| Windows jump around or tile twice | AeroSpace and HyprMac are both running; quit one, or run `wm aerospace` / `wm hyprmac` in [comparison mode](#comparing-the-two-optional) |
 | UA-RU layout missing from Input Sources | Log out and in, then add it under System Settings → Keyboard → Input Sources |
 | Claude status line not shown | Install `jq`, re-run `install.sh`, and restart Claude Code |
 | A package is "not in apt" | Install it manually; `install.sh` names each one |
@@ -313,13 +405,13 @@ Configs are symlinked, so pulled changes apply at once. Re-running `install.sh` 
 ./uninstall.sh             # remove after one confirmation (--yes: no prompts)
 ```
 
-This removes every symlink into the repo, every generated file, and the Claude status line entries it added. It offers to restore the `.bak` backups `install.sh` made. Installed packages, Oh My Zsh, TPM, Claude account dirs and `~/.config/dotfiles` are kept.
+This removes every symlink into the repo, the generated files (`~/.gitconfig`, `~/.aliases.d`, the merged Starship and AeroSpace configs, HyprMac's config link, `~/.local/state/dotfiles`) and the Claude status line entries it added, and asks before removing the UA-RU keyboard layout. It offers to restore the `.bak` backups `install.sh` made. Installed packages, Oh My Zsh, TPM, Claude account dirs and `~/.config/dotfiles` are kept.
 
 ## Backups
 
 Before changing anything, `install.sh` snapshots the untracked files into `~/.config/dotfiles/backups/<timestamp>/` (owner-only, newest 5 kept):
 
-- `config.sh`, `.secrets`, `local/`, and the `*.local.toml` files.
+- `config.sh`, `.secrets`, `local/` and the per-machine files (`starship.local.toml`, `aerospace.local.toml`, `hyprmac.local.json`, `tmux.local.conf`).
 - With the `claude` module: each account's `settings.json`, plus the Claude Desktop configs on macOS.
 
 To restore, copy the files back and re-run `install.sh`.
@@ -328,6 +420,7 @@ To restore, copy the files back and re-run `install.sh`.
 
 ```
 install.sh, check.sh, uninstall.sh   install, verify, remove
+config.example.sh, .secrets.example  templates for ~/.config/dotfiles/config.sh and .secrets
 lib/dotfiles.sh                      config loading and module helpers (shared)
 lib/install/*.sh                     install phases: config, backup, deps, links, gitconfig,
                                      projects, claude, keyboard, hooks
@@ -337,9 +430,12 @@ tmux/                                .tmux.conf + optional includes (Cyrillic, F
 terminal/ghostty/                    Ghostty config + optional Cyrillic include
 prompt/                              Starship config
 git/                                 gitconfig template, global ignore
-tools/                               AeroSpace, sesh, vpn, Claude status line
+tools/                               AeroSpace, HyprMac, wm (switches between them), sesh, vpn,
+                                     Claude status line
 keyboards/                           UA-RU macOS keyboard layout
 test/                                Docker fresh-install test, macOS dry run
+.github/workflows/ci.yml             CI: ShellCheck, both tests
+docs/screenshots/                    images used in this README
 ```
 
 Design decisions: static configs are symlinked so edits are live; anything personal is generated from untracked settings and references secrets by name; every tool is an opt-in module; one Catppuccin Mocha theme across Ghostty, Neovim and tmux.

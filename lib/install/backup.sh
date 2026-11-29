@@ -4,7 +4,7 @@
 # ===========================================
 # Phase 0: Backup non-tracked config files
 # ===========================================
-# Snapshots secrets, local alias files, and external tool configs that are
+# Snapshots secrets, local extensions, and external tool configs that are
 # part of the dotfiles setup but not managed by git. Runs before any changes.
 
 if [ "$TEST_MODE" = false ]; then
@@ -37,7 +37,9 @@ if [ "$TEST_MODE" = false ]; then
   _backup_file "$SECRETS_FILE"                                          ".secrets"
   _backup_dir  "$DOTFILES_CONFIG_HOME/local"                           "local"
   _backup_dir  "$DOTFILES_CONFIG_HOME/aliases.d"                       "aliases.d"
+  _backup_file "$DOTFILES_CONFIG_HOME/starship.local.toml"             "starship.local.toml"
   _backup_file "$DOTFILES_CONFIG_HOME/aerospace.local.toml"            "aerospace.local.toml"
+  _backup_file "$DOTFILES_CONFIG_HOME/hyprmac.local.json"              "hyprmac.local.json"
   _backup_file "$DOTFILES_CONFIG_HOME/tmux.local.conf"                 "tmux.local.conf"
 
   if module_enabled claude; then

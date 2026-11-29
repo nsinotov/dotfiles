@@ -29,11 +29,11 @@ set -euo pipefail
 # Fast-path --help so it works even without VPN_CONFIG_PATH / openvpn installed
 if [ "${1:-}" = "-h" ] || [ "${1:-}" = "--help" ] || [ "${1:-}" = "help" ]; then
   cat <<'HELP'
-Usage: vpn {up|down|reconnect|status|log|fix|menu} [-h|--help]
+Usage: vpn [up|down|reconnect|status|log|fix|menu] [-h|--help]
 
 OpenVPN connection manager.
 
-Commands:
+Arguments:
   up, start          Start VPN connection
   down, stop         Stop VPN connection
   reconnect, restart Restart VPN connection
@@ -473,7 +473,7 @@ case "${1:-status}" in
   fix)            vpn_fix ;;
   menu|tui)       vpn_menu ;;
   *)
-    echo "Usage: vpn {up|down|reconnect|status|log|fix|menu}" >&2
+    echo "Usage: vpn [up|down|reconnect|status|log|fix|menu]" >&2
     echo "Run 'vpn --help' for details." >&2
     exit 1
     ;;

@@ -27,7 +27,8 @@
 #
 #   CLAUDE_PROXY_TOKEN=sk-...
 #
-# Generated output (the token itself never reaches this file):
+# Generated output (the token itself never reaches this file; the -h/--help
+# block and the doc markers are omitted here):
 #
 #   claude-proxy() {
 #     if [ -z "${CLAUDE_PROXY_TOKEN:-}" ]; then

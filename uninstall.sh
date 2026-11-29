@@ -133,7 +133,8 @@ echo ""
 echo "Removing generated files..."
 echo ""
 
-for file in "$HOME/.gitconfig" "$HOME"/.gitconfig-* "$HOME/.aerospace.toml" "$HOME/.aliases.d"/*.sh; do
+for file in "$HOME/.gitconfig" "$HOME"/.gitconfig-* "$HOME/.aerospace.toml" "$HOME/.config/starship.toml" \
+  "$HOME/.aliases.d"/*.sh; do
   [ -f "$file" ] && [ ! -L "$file" ] && is_generated "$file" || continue
   remove_path "$file"
   restore_backup "$file"
@@ -145,13 +146,20 @@ if [ -d "$HOME/.aliases.d" ] && [ -z "$(ls -A "$HOME/.aliases.d")" ] && [ "$DRY_
   success "$HOME/.aliases.d" "removed (empty)"
 fi
 
+# shellcheck source=lib/dotfiles.sh
+source "$DOTFILES_DIR/lib/dotfiles.sh"
+load_config
+
+# HyprMac's config links to a generated file in the state dir removed below
+if [ -L "$HYPRMAC_CONFIG_LINK" ] && [ "$(readlink "$HYPRMAC_CONFIG_LINK")" = "$HYPRMAC_CONFIG_FILE" ]; then
+  remove_path "$HYPRMAC_CONFIG_LINK"
+  restore_backup "$HYPRMAC_CONFIG_LINK"
+fi
+
 state_dir="${XDG_STATE_HOME:-$HOME/.local/state}/dotfiles"
 [ -d "$state_dir" ] && remove_path "$state_dir"
 
 # Claude status line entries that point at this repo's script
-# shellcheck source=lib/dotfiles.sh
-source "$DOTFILES_DIR/lib/dotfiles.sh"
-load_config
 statusline_cmd="$DOTFILES_DIR/tools/claude-statusline.sh"
 if command -v jq > /dev/null 2>&1; then
   for i in $(seq 1 99); do

@@ -63,7 +63,7 @@ return {
 
       layouts = {
         ["ua-ru"] = {
-          -- TIS input source ID (informational; IM switching is handled by im-select.nvim)
+          -- TIS input source ID (informational; langmapper does not switch the IM)
           id = "org.sil.ukelele.keyboardlayout.ua_ru_layout.ua-ru-layout",
           -- Matching 66-char UA-RU layout string.
           layout = ua_ru_upper .. ua_ru_lower,

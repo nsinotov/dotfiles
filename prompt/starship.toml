@@ -8,7 +8,7 @@
 # Prompt Layout
 # ------------------------------------
 # Left: directory + git context + language/tool indicators + newline + prompt char.
-# Right: environment context (AWS, k8s) and command duration — volatile info lives
+# Right: environment context (AWS; k8s once enabled) and command duration — volatile info lives
 # on the right so the left stays stable and easy to scan.
 
 format = """\
@@ -56,7 +56,8 @@ deleted = "✘"
 # ------------------------------------
 # AWS
 # ------------------------------------
-# Alias the default SSO profile so the prompt stays short.
+# Profile and region. Add [aws.profile_aliases] in starship.local.toml to
+# shorten long SSO profile names.
 
 [aws]
 format = 'on [$symbol($profile )(\($region\) )]($style)'

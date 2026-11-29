@@ -1,8 +1,9 @@
 # ===========================================
 # Fresh-install test image (Ubuntu)
 # ===========================================
-# Simulates a new machine: only git and sudo are present (bash login shell),
-# and apt package lists are empty. Everything else must come from install.sh.
+# Simulates a new machine: only git, sudo, curl and CA certificates are present
+# (bash login shell), and apt package lists are empty. Everything else must
+# come from install.sh.
 #
 #   docker build -f test/Dockerfile -t dotfiles-test .
 #   docker run --rm dotfiles-test

@@ -27,7 +27,7 @@ mkdir -p "$CONF/dotfiles/local"
 cat > "$CONF/dotfiles/config.sh" <<'EOF'
 GIT_USER_NAME="CI Tester"
 GIT_USER_EMAIL="ci@example.com"
-DOTFILES_MODULES="zsh git cli tmux nvim mermaid starship sesh ghostty aerospace vpn media claude keyboard-ua-ru"
+DOTFILES_MODULES="zsh git cli tmux nvim mermaid starship sesh ghostty aerospace hyprmac vpn media claude keyboard-ua-ru"
 PROJECT_1_NAME=acme
 PROJECT_1_APP="yarn start"
 PROJECT_1_APP_PORT=3000
@@ -38,6 +38,15 @@ NVIM_EXTRAS="lang.prisma"
 EOF
 printf '[[on-window-detected]]\nif.app-id = "com.example.app"\nrun = "layout floating"\n' \
   > "$CONF/dotfiles/aerospace.local.toml"
+# A pinned app, one more floating app, a wider gap and a keybind
+cat > "$CONF/dotfiles/hyprmac.local.json" <<'EOF'
+{
+  "gapSize": 12,
+  "windowRules": [{ "bundleID": "com.example.app", "workspace": 8 }],
+  "excludedBundleIDs": ["com.example.float"],
+  "keybinds": [{ "keyCode": 4, "modifiers": 9, "action": { "toggleSplit": {} } }]
+}
+EOF
 pass "config in $CONF"
 
 step "install.sh --dry-run under /bin/bash $(/bin/bash -c 'echo $BASH_VERSION')"
@@ -48,12 +57,24 @@ step "Generated files"
 for f in \
   .zshrc .tmux.conf .config/nvim/init.lua .config/starship.toml .config/ghostty/config \
   .config/tmux/keyboard-ua-ru.conf .config/tmux/nested-toggle.conf .config/ghostty/keyboard-ua-ru \
-  .config/git/ignore .gitconfig .aerospace.toml bin/vpn \
+  .config/git/ignore .gitconfig .aerospace.toml bin/vpn bin/wm \
   .aliases.d/project-acme.sh .aliases.d/claude-accounts.sh .claude-work/settings.json \
-  .local/state/dotfiles/settings.lua "Library/Keyboard Layouts/UA-RU-layout.bundle/Contents/Info.plist"; do
+  .local/state/dotfiles/settings.lua .local/state/dotfiles/hyprmac.json \
+  "Library/Application Support/HyprMac/config.json" \
+  "Library/Keyboard Layouts/UA-RU-layout.bundle/Contents/Info.plist"; do
   [ -e "$BUILD/$f" ] || die "~/$f was not generated"
 done
 grep -q 'com.example.app' "$BUILD/.aerospace.toml" || die "aerospace.local.toml not appended"
+hyprmac_json="$BUILD/Library/Application Support/HyprMac/config.json"
+[ ! -w "$hyprmac_json" ] || die "HyprMac config must be read-only, or HyprMac saves its Settings into it"
+jq -e '.version == 2 and .enabled and .outerPadding == 8 and .doubleTapHyprTogglesCapsLock' \
+  "$hyprmac_json" > /dev/null || die "HyprMac config misses the keys HyprMac requires"
+jq -e 'has("hyprKey") or has("focusBorderColorHex") | not' "$hyprmac_json" > /dev/null ||
+  die "the tracked HyprMac config must stay stock (no own Hypr key or colors)"
+jq -e '.gapSize == 12 and .windowRules == [{bundleID: "com.example.app", workspace: 8}]
+  and (.excludedBundleIDs | index("com.example.float") and index("com.apple.finder"))
+  and .keybinds == [{keyCode: 4, modifiers: 9, action: {toggleSplit: {}}}]' \
+  "$hyprmac_json" > /dev/null || die "hyprmac.local.json not merged"
 grep -q '^source-file -q ~/.config/dotfiles/tmux.local.conf$' "$BUILD/.tmux.conf" || die "tmux.local.conf include missing"
 grep -q '"lang.prisma"' "$BUILD/.local/state/dotfiles/settings.lua" || die "NVIM_EXTRAS missing from settings.lua"
 grep -q '"mermaid"' "$BUILD/.local/state/dotfiles/settings.lua" || die "mermaid module missing from settings.lua"
@@ -95,6 +116,39 @@ fi
 rm -rf "$vpn_stub"
 pass "process stopped, routes and DNS reset the macOS way"
 
+step "wm switches between AeroSpace and HyprMac"
+wm_stub="$(mktemp -d)"
+export WM_STUB="$wm_stub"
+# A "running" app is a file; the stubs record their call and update that state
+printf '#!/bin/sh\n[ -e "$WM_STUB/run-$2" ]\n' > "$wm_stub/pgrep"
+printf '#!/bin/sh\necho "pkill $*" >> "$WM_STUB/calls.log"\nrm -f "$WM_STUB/run-$2"\n' > "$wm_stub/pkill"
+printf '#!/bin/sh\necho "open $*" >> "$WM_STUB/calls.log"\ntouch "$WM_STUB/run-$3"\n' > "$wm_stub/open"
+printf '#!/bin/sh\necho "aerospace $*" >> "$WM_STUB/calls.log"\n' > "$wm_stub/aerospace"
+chmod +x "$wm_stub"/*
+touch "$wm_stub/run-AeroSpace" "$wm_stub/run-borders"
+PATH="$wm_stub:$PATH" /bin/bash "$REPO/tools/wm" hyprmac > /dev/null || die "wm hyprmac failed"
+[ "$(cat "$wm_stub/calls.log")" = "aerospace enable off
+pkill -x AeroSpace
+pkill -x borders
+open -g -a HyprMac" ] || die "wm hyprmac did not stop AeroSpace cleanly and start HyprMac: $(cat "$wm_stub/calls.log")"
+wm_out="$(PATH="$wm_stub:$PATH" /bin/bash "$REPO/tools/wm" status)"
+[[ "$wm_out" == *"AeroSpace  stopped"*"HyprMac    running"* ]] || die "wm status is wrong: $wm_out"
+: > "$wm_stub/calls.log"
+PATH="$wm_stub:$PATH" /bin/bash "$REPO/tools/wm" toggle > /dev/null || die "wm toggle failed"
+[ "$(cat "$wm_stub/calls.log")" = "pkill -x HyprMac
+open -g -a AeroSpace" ] || die "wm toggle did not switch back to AeroSpace: $(cat "$wm_stub/calls.log")"
+# AeroSpace quit by hand leaves JankyBorders behind; a switch still stops it
+rm -f "$wm_stub/run-AeroSpace"
+touch "$wm_stub/run-borders"
+: > "$wm_stub/calls.log"
+PATH="$wm_stub:$PATH" /bin/bash "$REPO/tools/wm" hyprmac > /dev/null || die "wm hyprmac failed without AeroSpace"
+[ "$(cat "$wm_stub/calls.log")" = "pkill -x borders
+open -g -a HyprMac" ] || die "wm hyprmac left JankyBorders running: $(cat "$wm_stub/calls.log")"
+/bin/bash "$REPO/tools/wm" --help | grep -q '^Usage: wm ' || die "wm --help is missing"
+rm -rf "$wm_stub"
+unset WM_STUB
+pass "one is stopped before the other starts, both ways"
+
 step "dotfiles command"
 listing="$(env -i HOME="$BUILD" PATH="$PATH" zsh -fc "
   DOTFILES_DIR='$REPO'; DOTFILES_MODULES='media tmux'
@@ -103,5 +157,14 @@ listing="$(env -i HOME="$BUILD" PATH="$PATH" zsh -fc "
 [[ "$listing" == *compress-pdf* ]] || die "listing misses media commands"
 [[ "$listing" == *Examples*"acme-wt-new feature/login"* ]] || die "per-command docs missing"
 pass "listing and per-command docs"
+
+step "wm exists only in comparison mode (both window managers enabled)"
+# Last step: a second dry run rebuilds build/ with HyprMac as the only window manager
+sed -i '' 's/ aerospace hyprmac / hyprmac /' "$CONF/dotfiles/config.sh"
+env -i HOME="$HOME" PATH="$PATH" XDG_CONFIG_HOME="$CONF" /bin/bash "$REPO/install.sh" --dry-run > /dev/null
+[ ! -e "$BUILD/bin/wm" ] || die "wm was installed with a single window manager"
+[ ! -e "$BUILD/.aerospace.toml" ] || die "AeroSpace config generated although the module is off"
+[ -e "$BUILD/Library/Application Support/HyprMac/config.json" ] || die "HyprMac config missing"
+pass "no wm with one window manager"
 
 printf '\n\033[1;32mAll macOS checks passed.\033[0m\n'

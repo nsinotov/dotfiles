@@ -2,12 +2,32 @@
 # ===========================================
 # check.sh — Verify symlinks, generated files, and repo status
 # ===========================================
-# Checks that the enabled modules are linked into the repo, generated files
-# exist, and reports (never commits) uncommitted changes in the repo.
+# Checks that the enabled modules are linked into the repo and generated files
+# exist, then the frameworks, Claude accounts, Mermaid rendering, the keyboard
+# layout and a window-manager conflict. Reports (never commits) uncommitted
+# changes in the repo.
 
 set -euo pipefail
 
 DOTFILES_DIR="$(cd "$(dirname "$0")" && pwd)"
+
+for arg in "$@"; do
+  case "$arg" in
+    -h|--help)
+      cat <<'HELP'
+Usage: ./check.sh
+
+Verify the installed dotfiles: links and generated files of the enabled
+modules, frameworks, Claude accounts, Mermaid rendering, the keyboard layout,
+and uncommitted changes in the repo. Changes nothing.
+
+  -h, --help  Show this help
+HELP
+      exit 0
+      ;;
+    *) echo "Unknown option: $arg (see --help)" >&2; exit 1 ;;
+  esac
+done
 
 # ------------------------------------
 # Load config and secrets (modules, Claude accounts)
@@ -129,6 +149,36 @@ fi
 if [ "$(uname -s)" = "Darwin" ]; then
   check_link_or_merge aerospace "$HOME/.aerospace.toml" "$DOTFILES_DIR/tools/aerospace.toml" \
     "$DOTFILES_CONFIG_HOME/aerospace.local.toml"
+
+  # HyprMac: linked to the generated config, which must match its sources
+  if module_enabled hyprmac; then
+    if [ -L "$HYPRMAC_CONFIG_LINK" ] && [ "$(readlink "$HYPRMAC_CONFIG_LINK")" = "$HYPRMAC_CONFIG_FILE" ]; then
+      success "OK: $HYPRMAC_CONFIG_LINK → generated config"
+    else
+      warn "NOT LINKED: $HYPRMAC_CONFIG_LINK (run install.sh to link)"
+    fi
+    if ! command -v jq > /dev/null 2>&1; then
+      warn "MISSING: jq, needed to generate the HyprMac config (run install.sh)"
+    elif [ "$(hyprmac_config 2>&1)" = "$(cat "$HYPRMAC_CONFIG_FILE" 2>/dev/null)" ]; then
+      success "OK: $HYPRMAC_CONFIG_FILE (generated, up to date)"
+    else
+      warn "STALE: $HYPRMAC_CONFIG_FILE (hyprmac.jq or hyprmac.local.json changed, run install.sh)"
+    fi
+  fi
+
+  # Comparison mode: both window managers enabled, switched with wm
+  if module_enabled aerospace && module_enabled hyprmac; then
+    info "Window managers: aerospace and hyprmac are both enabled (comparison mode)"
+    check_symlink "$HOME/bin/wm" "$DOTFILES_DIR/tools/wm"
+  fi
+  if pgrep -x AeroSpace > /dev/null 2>&1 && pgrep -x HyprMac > /dev/null 2>&1; then
+    # wm is installed only in comparison mode
+    if module_enabled aerospace && module_enabled hyprmac; then
+      warn "CONFLICT: AeroSpace and HyprMac are both running (run: wm aerospace or wm hyprmac)"
+    else
+      warn "CONFLICT: AeroSpace and HyprMac are both running (quit the one that is not in DOTFILES_MODULES)"
+    fi
+  fi
 fi
 
 # ------------------------------------
