@@ -57,8 +57,14 @@ vim.g.lazyvim_prettier_needs_config = true
 
 -- ---- Neovide (GUI frontend) ----
 if vim.g.neovide then
-  vim.o.guifont = "MonaspiceNe Nerd Font Mono:h14:#e-calt:#e-liga:#e-dlig:#e-ss01:#e-ss02:#e-ss03:#e-ss04:#e-ss05:#e-ss06:#e-ss07:#e-ss08:#e-ss09:#e-ss10"
+  -- The font is set in Neovide's own config.toml ([font]), not here: guifont
+  -- cannot switch off ligatures, and a non-empty guifont replaces that whole
+  -- section, features and italic faces included
   vim.o.linespace = 4
+
+  -- Left Option sends Alt/Meta (<A-j>, <A-k>, …) as in Ghostty; right Option
+  -- still types special characters
+  vim.g.neovide_input_macos_option_key_is_meta = "only_left"
   vim.g.neovide_cursor_animation_length = 0.04
   vim.g.neovide_scroll_animation_length = 0.1
   vim.g.neovide_cursor_trail_size = 0.3

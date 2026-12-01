@@ -138,6 +138,19 @@ grep -q '"mermaid"' "$SETTINGS" || die "settings.lua does not list mermaid"
 jq empty "$HOME/.config/nvim/mermaid.json" || die "mermaid.json is not valid JSON"
 pass "settings.lua lists mermaid, nvim loads its specs, mermaid.json valid"
 
+step "The Mermaid preview key finds the block under the cursor"
+mermaid_doc="$(mktemp -d)/diagram.md"
+printf '%s\n' 'text' '```mermaid' 'flowchart TD' '  A --> B' '```' 'more text' > "$mermaid_doc"
+# mermaid_block_lines <row> — source lines lib/mermaid.lua finds with the cursor on that row
+mermaid_block_lines() {
+  nvim --headless -u NONE --cmd "set rtp+=$HOME/.config/nvim" "$mermaid_doc" \
+    -c "lua vim.api.nvim_win_set_cursor(0, { $1, 0 }) io.write(#(require('lib.mermaid').block() or {}))" -c 'qa!' 2>&1
+}
+[ "$(mermaid_block_lines 3)" = 2 ] || die "lib/mermaid.lua does not find the block inside the fence"
+[ "$(mermaid_block_lines 6)" = 0 ] || die "lib/mermaid.lua finds a block outside the fence"
+grep -q '"<leader>cv"' "$HOME/.config/nvim/lua/plugins/mermaid.lua" || die "mermaid.lua does not map the preview key"
+pass "block found inside the fence only, preview key mapped"
+
 step "Local additions, nvim settings and local nvim code"
 starship_cfg="$HOME/.config/starship.toml"
 [ -f "$starship_cfg" ] && [ ! -L "$starship_cfg" ] || die "starship.toml not generated from the local file"

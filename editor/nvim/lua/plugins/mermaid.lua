@@ -6,6 +6,9 @@
 -- with mermaid.json in the nvim config dir: Catppuccin Mocha colors and a
 -- Pele-like (pele.run) look — rounded label-sized nodes and smooth edges.
 --
+-- <leader>cv opens the diagram under the cursor in Quick Look (lib/mermaid.lua),
+-- for frontends without that protocol, such as Neovide.
+--
 -- snacks caches rendered diagrams by source only; after editing mermaid.json,
 -- delete ~/.cache/nvim/snacks/image/*chart* to see the change.
 
@@ -21,6 +24,17 @@ end
 return {
   {
     "folke/snacks.nvim",
+    keys = {
+      -- Works where inline images cannot: GUIs such as Neovide, other terminals
+      {
+        "<leader>cv",
+        function()
+          require("lib.mermaid").preview()
+        end,
+        ft = "markdown",
+        desc = "View Mermaid Diagram",
+      },
+    },
     opts = function(_, opts)
       -- Inside tmux, snacks asks tmux for the client terminal only when extended-keys
       -- is "on". With "always" (.tmux.conf) it sends an escape-sequence query whose

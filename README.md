@@ -196,6 +196,8 @@ With the `mermaid` module, Mermaid blocks in markdown render inline under their 
 
 <img src="docs/screenshots/mermaid.png" width="380" alt="Mermaid flowchart rendered inline under its source in Neovim">
 
+Where inline images are not available (Neovide, terminals without the kitty graphics protocol), `<leader>cv` in a markdown buffer renders the block under the cursor and opens it in Quick Look (the default image viewer on Linux).
+
 **Ghostty** — Left Option sends Alt (right Option still types special characters); `cmd-ctrl-f` toggles fullscreen.
 
 ## Window Managers
