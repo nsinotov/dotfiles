@@ -514,7 +514,10 @@ WTDONE_REMOVE
 WTDONE_REPORT
 
     echo "}" >> "$outfile"
-    emit_doc "List the project's worktrees" "" "detail:Runs: git -C ${wt_repo} worktree list" \
+    emit_doc "List the worktree names that ${name}-wt-done accepts" "" \
+      "detail:One name per line: the worktree directory name without the ${name}- prefix." \
+      "detail:A branch with slashes is listed with dashes; pass the original branch to ${name}-wt-done so the branch is deleted too." \
+      "detail:The main repo and worktrees not named ${wt_parent}/${name}-<name> are not listed." \
       "example:${name}-wt-ls"
     echo "# help" >> "$outfile"
     cat >> "$outfile" <<WTDONE_END
@@ -523,14 +526,36 @@ ${name}-wt-ls() {
     cat <<'HELP'
 Usage: ${name}-wt-ls
 
-List the git worktrees of ${name} (${wt_repo}).
+List the ${name} worktrees by the name ${name}-wt-done accepts: the
+worktree directory name without the ${name}- prefix, one per line.
+
+A branch with slashes is listed with dashes; pass the original branch to
+${name}-wt-done so the branch is deleted too. The main repository and
+worktrees not named ${wt_parent}/${name}-<name> are not listed.
 
 Examples:
   ${name}-wt-ls
 HELP
     return 0
   fi
-  git -C "${wt_repo}" worktree list
+  # The first entry is the main repo; its path as git prints it (symlinks
+  # resolved) gives the prefix shared by the worktrees wt-new creates.
+  local line main_wt="" prefix=""
+  git -C "${wt_repo}" worktree list --porcelain | while IFS= read -r line; do
+    case "\$line" in
+      "worktree "*)
+        line="\${line#worktree }"
+        if [ -z "\$main_wt" ]; then
+          main_wt="\$line"
+          prefix="\$(dirname "\$main_wt")/${name}-"
+        else
+          case "\$line" in
+            "\$prefix"*) printf '%s\n' "\${line#"\$prefix"}" ;;
+          esac
+        fi
+        ;;
+    esac
+  done
 }
 WTDONE_END
   fi

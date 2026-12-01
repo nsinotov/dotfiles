@@ -64,6 +64,7 @@ PROJECT_1_TEST="echo 'quoted test'"
 PROJECT_1_APP="echo \"it's the app\""
 PROJECT_1_APP_PORT=39999
 PROJECT_1_PRETEST="true"
+PROJECT_1_WT_REPO="$HOME/projects/acme-core"
 NVIM_EXTRAS="lang.prisma"
 NVIM_PLUGINS="ThePrimeagen/vim-be-good"
 EOF
@@ -249,6 +250,19 @@ grep -q 'FAKE_CLAUDE dir=.claude-ci env=plain token=claude-secret-value leak=$' 
   die "default account did not pass config dir, env and secret (or leaked others)"
 zsh -i -c 'print -l $path' 2>/dev/null | grep -qx "$HOME/ci-path" || die "DOTFILES_PATH not on PATH"
 pass "no errors, aliases and local extensions loaded, secrets scoped, accounts work"
+
+step "wt-ls prints the names wt-done accepts"
+# The main repo is named acme-core on purpose: it shares the acme- prefix of its worktrees
+wt_root="$HOME/projects"
+git init -q "$wt_root/acme-core"
+git -C "$wt_root/acme-core" commit -q --allow-empty -m init
+git -C "$wt_root/acme-core" worktree add "$wt_root/acme-feature-login" -b feature/login > /dev/null 2>&1
+# Not named acme-<name>, so wt-done cannot address it and wt-ls must skip it
+git -C "$wt_root/acme-core" worktree add "$wt_root/elsewhere" -b other > /dev/null 2>&1
+wt_names="$(zsh -i -c acme-wt-ls 2>/dev/null)"
+[ "$wt_names" = "feature-login" ] || die "wt-ls printed: $wt_names"
+rm -rf "$wt_root"
+pass "only worktrees named acme-<name>, without the main repo"
 
 # ------------------------------------
 # VPN script

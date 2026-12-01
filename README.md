@@ -284,7 +284,7 @@ PROJECT_1_TMUX_WINDOWS="bash:4:tiled agent:1 code:1"
 ```
 
 - **Servers with ports.** `acme-app` kills whatever listens on the port (with its parent processes) before starting, so another worktree's server is replaced. Ctrl-C stops the whole process tree.
-- **Worktrees.** `acme-wt-new <branch> [base]` creates `acme-<branch>` next to the repo, copies `WT_ENV_FILES`, runs `WT_INSTALL`, and opens a tmux session laid out by `TMUX_WINDOWS`. `acme-wt-done <branch>` removes the worktree, its branch and its session.
+- **Worktrees.** `acme-wt-new <branch> [base]` creates `acme-<branch>` next to the repo, copies `WT_ENV_FILES`, runs `WT_INSTALL`, and opens a tmux session laid out by `TMUX_WINDOWS`. `acme-wt-done <branch>` removes the worktree, its branch and its session. `acme-wt-ls` lists the names `acme-wt-done` accepts, one per line.
 - **Modifiers.**
   - `PRETEST` runs before the app, api, test, storybook, install and reinstall commands (not e2e) and before `WT_INSTALL` in `wt-new`; a failure aborts the command (e.g. a malware scan).
   - `ENV` passes project-only variables.

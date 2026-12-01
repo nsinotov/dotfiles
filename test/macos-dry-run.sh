@@ -31,11 +31,13 @@ DOTFILES_MODULES="zsh git cli tmux nvim mermaid starship sesh ghostty aerospace 
 PROJECT_1_NAME=acme
 PROJECT_1_APP="yarn start"
 PROJECT_1_APP_PORT=3000
-PROJECT_1_WT_REPO="$HOME/projects/acme"
 PROJECT_1_TMUX_WINDOWS="bash:2 code:1"
 CLAUDE_ACCOUNT_1_NAME=work
 NVIM_EXTRAS="lang.prisma"
 EOF
+# The worktree repo lives in the temp dir, so the wt-ls step can create it.
+# It is named acme-core on purpose: it shares the acme- prefix of its worktrees.
+echo "PROJECT_1_WT_REPO=\"$CONF/projects/acme-core\"" >> "$CONF/dotfiles/config.sh"
 printf '[[on-window-detected]]\nif.app-id = "com.example.app"\nrun = "layout floating"\n' \
   > "$CONF/dotfiles/aerospace.local.toml"
 # A pinned app, one more floating app, a wider gap and a keybind
@@ -157,6 +159,19 @@ listing="$(env -i HOME="$BUILD" PATH="$PATH" zsh -fc "
 [[ "$listing" == *compress-pdf* ]] || die "listing misses media commands"
 [[ "$listing" == *Examples*"acme-wt-new feature/login"* ]] || die "per-command docs missing"
 pass "listing and per-command docs"
+
+step "wt-ls prints the names wt-done accepts"
+wt_root="$CONF/projects"
+git init -q "$wt_root/acme-core"
+git -C "$wt_root/acme-core" -c user.name=ci -c user.email=ci@example.com -c commit.gpgsign=false \
+  commit -q --allow-empty -m init
+git -C "$wt_root/acme-core" worktree add "$wt_root/acme-feature-login" -b feature/login > /dev/null 2>&1
+# Not named acme-<name>, so wt-done cannot address it and wt-ls must skip it
+git -C "$wt_root/acme-core" worktree add "$wt_root/elsewhere" -b other > /dev/null 2>&1
+wt_names="$(env -i HOME="$BUILD" PATH="$PATH" zsh -fc "
+  source '$BUILD/.aliases.d/project-acme.sh'; acme-wt-ls")"
+[ "$wt_names" = "feature-login" ] || die "wt-ls printed: $wt_names"
+pass "only worktrees named acme-<name>, without the main repo"
 
 step "wm exists only in comparison mode (both window managers enabled)"
 # Last step: a second dry run rebuilds build/ with HyprMac as the only window manager
