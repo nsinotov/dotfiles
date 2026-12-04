@@ -78,6 +78,10 @@ jq -e '.gapSize == 12 and .windowRules == [{bundleID: "com.example.app", workspa
   and .keybinds == [{keyCode: 4, modifiers: 9, action: {toggleSplit: {}}}]' \
   "$hyprmac_json" > /dev/null || die "hyprmac.local.json not merged"
 grep -q '^source-file -q ~/.config/dotfiles/tmux.local.conf$' "$BUILD/.tmux.conf" || die "tmux.local.conf include missing"
+grep -qF 'config-file = ?~/.config/dotfiles/ghostty.local.conf' "$BUILD/.config/ghostty/config" ||
+  die "ghostty.local.conf include missing"
+grep -q '^font-family = MonaspiceNe Nerd Font Mono$' "$BUILD/.config/ghostty/config" ||
+  die "Ghostty font-family is not the name the Monaspice cask installs (MonaspiceNe, no space)"
 grep -q '"lang.prisma"' "$BUILD/.local/state/dotfiles/settings.lua" || die "NVIM_EXTRAS missing from settings.lua"
 grep -q '"mermaid"' "$BUILD/.local/state/dotfiles/settings.lua" || die "mermaid module missing from settings.lua"
 pass "all module outputs present"

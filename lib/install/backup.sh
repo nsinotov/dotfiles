@@ -41,6 +41,7 @@ if [ "$TEST_MODE" = false ]; then
   _backup_file "$DOTFILES_CONFIG_HOME/aerospace.local.toml"            "aerospace.local.toml"
   _backup_file "$DOTFILES_CONFIG_HOME/hyprmac.local.json"              "hyprmac.local.json"
   _backup_file "$DOTFILES_CONFIG_HOME/tmux.local.conf"                 "tmux.local.conf"
+  _backup_file "$DOTFILES_CONFIG_HOME/ghostty.local.conf"              "ghostty.local.conf"
 
   if module_enabled claude; then
     _backup_file "$HOME/.claude/settings.json"                         "claude/settings.json"

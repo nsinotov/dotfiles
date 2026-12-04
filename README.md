@@ -105,6 +105,7 @@ The personal layer is these files in `~/.config/dotfiles/`:
 | `starship.local.toml`, `aerospace.local.toml` | Per-machine additions appended to the tracked Starship and AeroSpace configs (extra `[tables]` only) |
 | `hyprmac.local.json` | Per-machine HyprMac settings, merged over the tracked config (see [Window Managers](#window-managers)) |
 | `tmux.local.conf` | Per-machine tmux bindings, loaded by `.tmux.conf` when present (`prefix r` reloads it) |
+| `ghostty.local.conf` | Per-machine Ghostty settings such as the font and its size, loaded by the Ghostty config when present (see [Terminal font](#terminal-font)) |
 | `local/` | Local extensions (see [below](#local-extensions)) |
 
 `.zshrc` loads `config.sh` and `.secrets` as shell variables without exporting them; list names that child processes need in `DOTFILES_EXPORT`.
@@ -119,6 +120,23 @@ The personal layer is these files in `~/.config/dotfiles/`:
 | `TMUX_NESTED_TOGGLE=false` | Drop the F12 nested-session toggle (set it on servers) |
 | `CLAUDE_STATUSLINE=false` | Don't add the status line to Claude accounts |
 | `EDITOR`, `TMUX_SESSION_WINDOWS` | Override the defaults |
+
+### Terminal font
+
+The `ghostty` module sets Monaspice Nerd Font at size 14 (Neon, with Radon for italics). To use another font or size on one machine, put plain [Ghostty settings](https://ghostty.org/docs/config/reference) into the untracked `~/.config/dotfiles/ghostty.local.conf`. Ghostty reads it after the tracked config, so its values win:
+
+```
+# font-family is a list of fallbacks: the empty value drops the tracked font first
+font-family = ""
+font-family = JetBrainsMono Nerd Font
+font-size = 16
+
+# The tracked italics use another Monaspice face; empty values return them to the new font
+font-family-italic = ""
+font-family-bold-italic = ""
+```
+
+Install the font yourself, then reload the config (`cmd-shift-,`) and open a new window. Neovim in the terminal uses the same font.
 
 ### Secrets
 
@@ -316,6 +334,7 @@ dotfiles-private/              (your private repo)
   aerospace.local.toml         per-machine AeroSpace rules, symlinked into ~/.config/dotfiles/
   hyprmac.local.json           per-machine HyprMac settings, symlinked into ~/.config/dotfiles/
   tmux.local.conf              per-machine tmux bindings, symlinked into ~/.config/dotfiles/
+  ghostty.local.conf           per-machine Ghostty font and settings, symlinked into ~/.config/dotfiles/
   secrets.op.env               password-manager references for .secrets, never the values
   local/                       a local extensions dir: *.sh, bin/, nvim/
   setup.sh                     one-time laptop setup: apps, macOS defaults, links above
@@ -413,7 +432,7 @@ This removes every symlink into the repo, the generated files (`~/.gitconfig`, `
 
 Before changing anything, `install.sh` snapshots the untracked files into `~/.config/dotfiles/backups/<timestamp>/` (owner-only, newest 5 kept):
 
-- `config.sh`, `.secrets`, `local/` and the per-machine files (`starship.local.toml`, `aerospace.local.toml`, `hyprmac.local.json`, `tmux.local.conf`).
+- `config.sh`, `.secrets`, `local/` and the per-machine files (`starship.local.toml`, `aerospace.local.toml`, `hyprmac.local.json`, `tmux.local.conf`, `ghostty.local.conf`).
 - With the `claude` module: each account's `settings.json`, plus the Claude Desktop configs on macOS.
 
 To restore, copy the files back and re-run `install.sh`.

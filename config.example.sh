@@ -92,6 +92,9 @@ DOTFILES_MODULES="zsh git cli tmux nvim starship sesh ghostty aerospace"
 #   ~/.config/dotfiles/aerospace.local.toml  e.g. [[on-window-detected]] rules
 # Per-machine tmux bindings, loaded by .tmux.conf when the file exists:
 #   ~/.config/dotfiles/tmux.local.conf       e.g. bind-key i run-shell "my-script"
+# Per-machine Ghostty settings such as the font, loaded by the Ghostty config
+# when the file exists (README § Terminal font shows how to replace the font):
+#   ~/.config/dotfiles/ghostty.local.conf    e.g. font-size = 16
 # Per-machine HyprMac settings (JSON), merged over tools/hyprmac.jq:
 #   ~/.config/dotfiles/hyprmac.local.json    e.g. { "gapSize": 12 }
 

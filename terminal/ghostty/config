@@ -6,10 +6,14 @@
 # Font
 # ------------------------------------
 
-font-family = Monaspice Ne Nerd Font Mono
+# Family names exactly as the Monaspice cask installs them (no space in
+# "MonaspiceNe"); an unknown name silently falls back to the built-in font
+font-family = MonaspiceNe Nerd Font Mono
 font-size = 14
-font-style-italic = Monaspice Rn Nerd Font Mono Italic
-font-style-bold-italic = Monaspice Rn Nerd Font Mono Bold Italic
+
+# Italics use the handwriting face (Radon)
+font-family-italic = MonaspiceRn Nerd Font Mono
+font-family-bold-italic = MonaspiceRn Nerd Font Mono
 
 # All ligatures disabled — render every character as typed
 font-feature = -calt
@@ -87,6 +91,13 @@ macos-option-as-alt = left
 # Linked by install.sh only with the keyboard-ua-ru module; "?" skips it otherwise.
 # Resolved next to ~/.config/ghostty/config, not inside the repo.
 config-file = ?keyboard-ua-ru
+
+# ------------------------------------
+# Per-machine settings (optional)
+# ------------------------------------
+# Untracked file for one machine's taste, e.g. another font or size; "?" skips
+# it when absent. Ghostty reads includes after this whole file, so it wins.
+config-file = ?~/.config/dotfiles/ghostty.local.conf
 
 # ------------------------------------
 # Keybindings

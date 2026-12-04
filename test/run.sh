@@ -307,6 +307,8 @@ set_modules "zsh git cli tmux nvim starship sesh ghostty vpn claude keyboard-ua-
   die "tmux Cyrillic include not linked"
 [ "$(readlink "$HOME/.config/ghostty/keyboard-ua-ru")" = "$REPO/terminal/ghostty/keyboard-ua-ru" ] ||
   die "Ghostty Cyrillic include not linked"
+grep -qF 'config-file = ?~/.config/dotfiles/ghostty.local.conf' "$HOME/.config/ghostty/config" ||
+  die "ghostty.local.conf include missing"
 TERM=xterm-256color tmux -L ci -f "$HOME/.tmux.conf" new-session -d
 [[ "$(tmux -L ci list-keys -T prefix)" == *" е "* ]] || die "tmux did not load Cyrillic bindings"
 [[ "$(tmux -L ci list-keys -T prefix)" == *"local-binding-ok"* ]] || die "tmux did not load tmux.local.conf"
@@ -314,7 +316,7 @@ tmux -L ci kill-server
 nvim_kbd="$(nvim --headless -u NONE --cmd "set rtp+=$HOME/.config/nvim" \
   -c 'lua io.write(tostring(require("lib.dotfiles").module("keyboard-ua-ru")))' -c 'qa!' 2>&1)"
 [ "$nvim_kbd" = true ] || die "nvim does not see keyboard-ua-ru ($nvim_kbd)"
-pass "tmux loads Cyrillic and tmux.local.conf bindings, Ghostty include linked, nvim flag on"
+pass "tmux loads Cyrillic and tmux.local.conf bindings, Ghostty includes in place, nvim flag on"
 
 step "TMUX_NESTED_TOGGLE=false removes the F12 include"
 echo "TMUX_NESTED_TOGGLE=false" >> "$CONFIG"
