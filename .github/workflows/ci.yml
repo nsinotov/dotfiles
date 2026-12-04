@@ -19,7 +19,7 @@ jobs:
       - name: Lint
         run: |
           shellcheck -x -S warning install.sh check.sh uninstall.sh \
-            tools/vpn tools/wm tools/claude-statusline.sh test/run.sh test/macos-dry-run.sh
+            tools/vpn tools/wm tools/claude-statusline.sh tools/claude-bell.sh test/run.sh test/macos-dry-run.sh
 
   fresh-install:
     name: Fresh install (Ubuntu in Docker)

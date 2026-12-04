@@ -54,6 +54,48 @@ ensure_statusline() {
   success "$file" "statusLine"
 }
 
+# Attention bell: register tools/claude-bell.sh as a Stop and a Notification
+# hook in each account's settings.json, so the terminal bell rings when Claude
+# finishes a turn or waits for you. Other hooks in the file are kept;
+# CLAUDE_BELL=false removes the two entries again
+ensure_bell() {
+  local file label tmp
+  file="$(target_path "$1")/settings.json"
+  label="$file (bell hooks)"
+  if ! have jq; then
+    info "$label" "skipped (jq not installed)"
+    return 0
+  fi
+  if [ -f "$file" ] && ! jq empty "$file" > /dev/null 2>&1; then
+    fail "$label" "not valid JSON — hooks not changed"
+    return 0
+  fi
+  tmp="$(mktemp)"
+  if [ "${CLAUDE_BELL:-true}" = false ]; then
+    if [ -f "$file" ] && claude_bell present "$file" > /dev/null 2>&1; then
+      if claude_bell remove "$file" > "$tmp"; then
+        cat "$tmp" > "$file"  # rewrite in place: keeps the file's permissions and symlinks
+        info "$label" "removed (CLAUDE_BELL=false)"
+      fi
+    fi
+  elif [ -f "$file" ] && claude_bell installed "$file" > /dev/null 2>&1; then
+    success "$label" ""
+  else
+    if [ ! -f "$file" ]; then
+      mkdir -p "$(dirname "$file")"
+      echo '{}' > "$file"
+    fi
+    if claude_bell add "$file" > "$tmp" 2> /dev/null; then
+      cat "$tmp" > "$file"
+      success "$label" ""
+    else
+      fail "$label" "its hooks key is not an object — not changed"
+    fi
+  fi
+  rm -f "$tmp"
+  return 0
+}
+
 account_names=()
 link_home_account=""
 for i in $(seq 1 99); do
@@ -128,6 +170,7 @@ for i in $(seq 1 99); do
     mkdir -p "$(target_path "$config_dir")"
   fi
   ensure_statusline "$config_dir"
+  ensure_bell "$config_dir"
 
   account_names+=("$name")
   success "Account: claude-${name}" ""

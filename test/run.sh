@@ -196,7 +196,12 @@ accounts="$HOME/.aliases.d/claude-accounts.sh"
 [ -f "$HOME/.ci-hook-ran" ] || die "local install.sh hook did not run"
 [ "$(jq -r '.statusLine.command' "$HOME/.claude-ci/settings.json")" = "$REPO/tools/claude-statusline.sh" ] ||
   die "status line not added to claude-ci settings.json"
-pass "no plaintext secret, config dirs created, status line set, hook ran"
+for event in Stop Notification; do
+  [ "$(jq -r --arg e "$event" '.hooks[$e][0].hooks[0].command' "$HOME/.claude-other/settings.json")" = \
+    "$REPO/tools/claude-bell.sh" ] || die "bell hook not added to $event in claude-other settings.json"
+done
+[ "$("$REPO/tools/claude-bell.sh" | jq -j '.terminalSequence')" = $'\a' ] || die "claude-bell.sh does not return a bell"
+pass "no plaintext secret, config dirs created, status line and bell hooks set, hook ran"
 
 step "zsh is the login shell"
 [ "$(getent passwd "$(id -un)" | cut -d: -f7)" = "$(command -v zsh)" ] || die "login shell was not changed to zsh"
@@ -326,6 +331,32 @@ echo "TMUX_NESTED_TOGGLE=false" >> "$CONFIG"
 sed -i '/^TMUX_NESTED_TOGGLE=false$/d' "$CONFIG"
 pass "F12 include removed, tmux config kept"
 
+step "CLAUDE_BELL=false removes the bell hooks and keeps the user's own"
+ci_settings="$HOME/.claude-ci/settings.json"
+jq '.hooks.Stop += [{hooks: [{type: "command", command: "true"}]}]' "$ci_settings" > "$ci_settings.tmp"
+mv "$ci_settings.tmp" "$ci_settings"
+echo "CLAUDE_BELL=false" >> "$CONFIG"
+"$REPO/install.sh" --yes > /dev/null
+[ "$(jq -c '.hooks' "$ci_settings")" = '{"Stop":[{"hooks":[{"type":"command","command":"true"}]}]}' ] ||
+  die "opting out did not leave only the user's hook: $(jq -c '.hooks' "$ci_settings")"
+[ "$(jq 'has("hooks")' "$HOME/.claude-other/settings.json")" = false ] || die "an empty hooks key was left behind"
+sed -i '/^CLAUDE_BELL=false$/d' "$CONFIG"
+"$REPO/install.sh" --yes > /dev/null
+[ "$(jq -c '[.hooks.Stop[].hooks[].command]' "$ci_settings")" = "[\"true\",\"$REPO/tools/claude-bell.sh\"]" ] ||
+  die "bell hook not added back next to the user's hook: $(jq -c '.hooks.Stop' "$ci_settings")"
+pass "bell hooks removed on opt-out and added back, the user's hook untouched"
+
+step "A bell in another tmux session is listed in the status bar"
+TERM=xterm-256color tmux -L ci -f "$HOME/.tmux.conf" new-session -d -s here
+tmux -L ci new-session -d -s waiting
+printf '\a' > "$(tmux -L ci display-message -p -t waiting: '#{pane_tty}')"
+sleep 1
+bar="$(tmux -L ci display-message -p -t here: "$(tmux -L ci show -gv status-right)")"
+tmux -L ci kill-server
+[[ "$bar" == *" waiting:1 "* ]] || die "the status bar does not list the session and window with a bell: $bar"
+[[ "$bar" != *" here:"* ]] || die "the status bar lists a session without a bell: $bar"
+pass "the session with a bell is listed with its window, the quiet one is not"
+
 step "macOS-only window managers set up nothing on Linux"
 set_modules "zsh git cli tmux nvim starship sesh ghostty vpn claude keyboard-ua-ru aerospace hyprmac"
 "$REPO/install.sh" --yes > /dev/null
@@ -421,6 +452,7 @@ if find "$HOME" -maxdepth 3 -name '*.bak.*' | grep -q .; then
   die "re-run backed up files it had already installed"
 fi
 [ "$(readlink "$HOME/.zshrc")" = "$REPO/shell/.zshrc" ] || die "~/.zshrc link changed on re-run"
+[ "$(jq '.hooks.Notification | length' "$HOME/.claude-ci/settings.json")" = 1 ] || die "bell hook added twice on re-run"
 pass "second run changed nothing"
 
 # ------------------------------------
@@ -436,6 +468,9 @@ left="$(find "$HOME" -maxdepth 4 -type l -lname "$REPO/*" 2>/dev/null)"
 [ ! -e "$HOME/.config/starship.toml" ] || die "generated starship.toml not removed"
 [ -f "$CONFIG" ] && [ -f "$SECRETS" ] && [ -f "$LOCAL/ci.sh" ] || die "config, secrets or local files were removed"
 [ "$(jq 'has("statusLine")' "$HOME/.claude-ci/settings.json")" = false ] || die "status line entry not removed"
+[ "$(jq -c '[.hooks[][].hooks[].command]' "$HOME/.claude-ci/settings.json")" = '["true"]' ] ||
+  die "bell hooks not removed, or the user's own hook was"
+[ "$(jq 'has("hooks")' "$HOME/.claude-other/settings.json")" = false ] || die "bell hooks not removed from claude-other"
 pass "links and generated files gone, config and local files kept"
 
 printf '\n\033[1;32mAll fresh-install checks passed.\033[0m\n'

@@ -120,3 +120,36 @@ claude_config_dir() {
   dir="$(claude_account "$1" CONFIG_DIR)"
   printf '%s' "${dir:-$HOME/.claude-$(claude_account "$1" NAME)}"
 }
+
+# claude_bell <installed|present|add|remove> <settings.json> — the attention
+# bell: tools/claude-bell.sh as a Stop and a Notification hook of a Claude
+# account. "installed" and "present" test whether every / any of the two events
+# has the hook; "add" and "remove" print the changed settings. Entries are
+# recognised by the script path, so the user's own hooks are never touched;
+# "remove" also drops the groups, events and hooks key it leaves empty.
+claude_bell() {
+  jq -e --arg op "$1" --arg cmd "$DOTFILES_DIR/tools/claude-bell.sh" '
+    def ours: type == "object" and .command == $cmd;
+    def has_bell: any(.[]? | objects | .hooks[]?; ours);
+    ["Stop", "Notification"] as $events
+    | if $op == "installed" then . as $s | $events | all(. as $e | $s.hooks[$e] | has_bell)
+      elif $op == "present" then [.hooks[]?] | any(has_bell)
+      elif $op == "add" then
+        reduce $events[] as $e (.;
+          if .hooks[$e] | has_bell then .
+          else .hooks[$e] = (.hooks[$e] // []) + [{hooks: [{type: "command", command: $cmd}]}]
+          end)
+      elif (.hooks | type) != "object" then .
+      else
+        .hooks |= with_entries(.value |= (
+          if type != "array" then .
+          else
+            map(if type == "object" and (.hooks | type) == "array"
+                then .hooks |= map(select(ours | not)) else . end)
+            | map(select((type == "object" and .hooks == []) | not))
+          end))
+        | .hooks |= with_entries(select(.value != []))
+        | if .hooks == {} then del(.hooks) else . end
+      end
+  ' "$2"
+}

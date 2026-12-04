@@ -16,7 +16,7 @@ You are a developer environment consultant for this dotfiles repository. You hav
 | Ghostty | `terminal/ghostty/config` | Terminal, Catppuccin Mocha, Monaspice font; optional Cyrillic include. `~/.config/dotfiles/ghostty.local.conf` is loaded when present (font, size) |
 | Neovim (LazyVim) | `editor/nvim/` | Editor; `lua/lib/dotfiles.lua` reads `~/.local/state/dotfiles/settings.lua` (modules, `NVIM_EXTRAS`, `NVIM_PLUGINS`, local `nvim/` code) |
 | Mermaid | `editor/nvim/lua/plugins/mermaid.lua`, `editor/nvim/lua/lib/mermaid.lua`, `editor/nvim/mermaid.json` | Module `mermaid`: snacks.nvim renders markdown Mermaid blocks inline via mmdc; Pele-like Catppuccin theme. `<leader>cv` opens the block under the cursor in Quick Look (for Neovide, which has no inline images) |
-| Tmux | `tmux/.tmux.conf` | Prefix `Ctrl-s`, TPM plugins, `prefix+t` sesh picker; optional includes `tmux/nested-toggle.conf` (F12, off with `TMUX_NESTED_TOGGLE=false`) and `tmux/keyboard-ua-ru.conf`. `~/.config/dotfiles/tmux.local.conf` is loaded when present |
+| Tmux | `tmux/.tmux.conf` | Prefix `Ctrl-s`, TPM plugins, `prefix+t` sesh picker; `status-right` lists the sessions that have a window with a bell as `session:window` (a waiting agent, see Claude bell); optional includes `tmux/nested-toggle.conf` (F12, off with `TMUX_NESTED_TOGGLE=false`) and `tmux/keyboard-ua-ru.conf`. `~/.config/dotfiles/tmux.local.conf` is loaded when present |
 | sesh | `tools/sesh.toml` | `prefix+t` runs `sesh list -i` (tmux sessions and zoxide dirs) in an fzf popup |
 | Starship | `prompt/starship.toml` | Prompt: icons only, git status, AWS profile, duration (k8s context once enabled in a local file). `~/.config/dotfiles/starship.local.toml` is appended when present |
 | Git | `git/.gitconfig` | Template; `install.sh` injects identity from `config.sh` and includes `~/.gitconfig.local` last. `git/.gitignore` → `~/.config/git/ignore` |
@@ -28,6 +28,7 @@ You are a developer environment consultant for this dotfiles repository. You hav
 | Project commands | `~/.aliases.d/project-*.sh` (generated) | Per `PROJECT_<N>_*`: app, api, stop, test, e2e, storybook, install, reinstall, wt-new/done/ls |
 | Claude accounts | `~/.aliases.d/claude-accounts.sh` (generated) | Per `CLAUDE_ACCOUNT_<N>_*`: `ENV`, `SECRET_ENV` (read at runtime), `PRE_CMD`, `LINK_HOME`; `claude()` runs `CLAUDE_DEFAULT_ACCOUNT` |
 | Claude status line | `tools/claude-statusline.sh` | Added to each account's `settings.json` by `install.sh` (`CLAUDE_STATUSLINE=false` opts out) |
+| Claude bell | `tools/claude-bell.sh` | Added by `install.sh` as a `Stop` and a `Notification` hook to each account's `settings.json`, next to the user's own hooks (`CLAUDE_BELL=false` removes it). Rings the terminal bell when Claude finishes a turn or waits |
 | Listing | `shell/aliases/dotfiles.sh` | `dotfiles` lists commands from doc markers; `dotfiles <cmd>` full docs; `-v`; `<filter>` |
 | Settings | `~/.config/dotfiles/config.sh` + `.secrets` (untracked) | Templates `config.example.sh` / `.secrets.example`. `DOTFILES_MODULES` picks tools; nothing installs unless listed |
 | Local extensions | `DOTFILES_LOCAL_DIRS` (default `~/.config/dotfiles/local/`) | Untracked `*.sh`, `bin/`, `nvim/`, `install.sh` hook — home for anything machine- or company-specific |
@@ -38,6 +39,7 @@ Cross-tool integrations to be aware of:
 - **Catppuccin Mocha** is the shared theme across Ghostty, Neovim, and tmux
 - **Starship** overrides the Oh My Zsh prompt theme
 - **sesh + zoxide** power `prefix+t` inside tmux (zoxide is also initialised in `shell/.zshrc`)
+- **Claude bell + tmux.** The hook's bell marks the tmux window; `status-right` lists every session with a marked window, so a waiting agent is visible from any session. Visiting the window clears the mark
 - **tmux-resurrect auto-save.** `tmux-session`, `*-wt-new`, and `*-wt-done` save silently, so `prefix+S` is rarely needed
 - **keyboard-ua-ru** adds Cyrillic bindings only to the enabled tmux, Ghostty and nvim modules
 

@@ -280,6 +280,13 @@ if module_enabled claude; then
         warn "MISSING: claude-$name status line (run install.sh)"
       fi
     fi
+    if [ "${CLAUDE_BELL:-true}" != false ] && command -v jq > /dev/null 2>&1; then
+      if claude_bell installed "$dir/settings.json" > /dev/null 2>&1; then
+        success "OK: claude-$name attention bell"
+      else
+        warn "MISSING: claude-$name attention bell hooks (run install.sh)"
+      fi
+    fi
     for pair in $(claude_account "$i" SECRET_ENV); do
       secret_var="${pair#*=}"
       [ -n "${!secret_var:-}" ] || warn "MISSING SECRET: $secret_var (claude-$name) is not set in .secrets"

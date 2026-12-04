@@ -84,6 +84,12 @@ grep -q '^font-family = MonaspiceNe Nerd Font Mono$' "$BUILD/.config/ghostty/con
   die "Ghostty font-family is not the name the Monaspice cask installs (MonaspiceNe, no space)"
 grep -q '"lang.prisma"' "$BUILD/.local/state/dotfiles/settings.lua" || die "NVIM_EXTRAS missing from settings.lua"
 grep -q '"mermaid"' "$BUILD/.local/state/dotfiles/settings.lua" || die "mermaid module missing from settings.lua"
+# Attention bell: the hook in the account settings, and the tmux status bar that shows it
+bell_cmd="$REPO/tools/claude-bell.sh"
+jq -e --arg cmd "$bell_cmd" '[.hooks.Stop, .hooks.Notification] | all(.[0].hooks[0].command == $cmd)' \
+  "$BUILD/.claude-work/settings.json" > /dev/null || die "bell hooks missing from the Claude account settings"
+[ "$("$bell_cmd" | jq -j '.terminalSequence')" = $'\a' ] || die "claude-bell.sh does not return a bell"
+grep -qF '#{?session_alerts,' "$BUILD/.tmux.conf" || die "tmux status bar does not list sessions with a bell"
 pass "all module outputs present"
 
 step "Keyboard bundle and shell syntax"

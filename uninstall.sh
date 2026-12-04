@@ -177,6 +177,23 @@ if command -v jq > /dev/null 2>&1; then
   done
 fi
 
+# Claude bell hooks that point at this repo's script (other hooks are kept)
+if command -v jq > /dev/null 2>&1; then
+  for i in $(seq 1 99); do
+    [ -z "$(claude_account "$i" NAME)" ] && break
+    settings="$(claude_config_dir "$i")/settings.json"
+    claude_bell present "$settings" > /dev/null 2>&1 || continue
+    if [ "$DRY_RUN" = true ]; then
+      info "$settings" "would remove bell hooks"
+    else
+      tmp="$(mktemp)"
+      claude_bell remove "$settings" > "$tmp" && cat "$tmp" > "$settings"
+      rm -f "$tmp"
+      success "$settings" "bell hooks removed"
+    fi
+  done
+fi
+
 # ------------------------------------
 # Keyboard layout copy (macOS)
 # ------------------------------------

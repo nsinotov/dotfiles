@@ -12,7 +12,7 @@ installer sets them up with their packages.
 - **Opt-in modules.** Nothing is installed unless you list it. Each module brings its own packages and bindings.
 - **Three layers.** Generic modules live in this repo. Your settings, per-machine tweaks and local code stay untracked, best kept in a [private companion repo](#private-companion-repo-optional). Secrets live in a password manager and never in a repository.
 - **Project commands.** Each project gets generated commands: start servers (freeing the port first), run tests, and create or remove git worktrees with ready tmux sessions.
-- **Several Claude Code accounts.** Isolated accounts with per-account env, secrets read at launch, and a status line.
+- **Several Claude Code accounts.** Isolated accounts with per-account env, secrets read at launch, a status line, and a bell that shows in tmux which session has an agent waiting for you.
 - **Self-documenting.** `dotfiles` lists every command with its parameters; `dotfiles <command>` shows full docs and examples.
 - **Tested.** CI replays a fresh install on Ubuntu, dry-runs every module on macOS with the stock bash 3.2, and lints the bash scripts.
 
@@ -81,7 +81,7 @@ Files that `install.sh` replaces are backed up next to the original as `<file>.b
 | `hyprmac` | HyprMac tiling window manager with Hyprland's dwindle layout (macOS). Choose it or `aerospace`, see [Window Managers](#window-managers) | HyprMac (cask), jq |
 | `vpn` | `vpn` OpenVPN manager in `~/bin` | openvpn, fzf |
 | `media` | `compress-pdf`, `compress-mov`, `compress-mp4` | ghostscript, ffmpeg |
-| `claude` | Claude Code account functions and status line | Claude Code (cask), jq |
+| `claude` | Claude Code account functions, status line and attention bell | Claude Code (cask), jq |
 | `keyboard-ua-ru` | UA-RU layout (macOS), plus Cyrillic bindings for the enabled tmux, Ghostty and nvim modules | macism (macOS) |
 
 Some modules and features depend on others: `claude`, projects and local `*.sh` extensions need `zsh`; `sesh` and `PROJECT_<N>_TMUX_WINDOWS` need `tmux`; `mermaid` needs `nvim`; `PROJECT_<N>_GIT_EMAIL` needs `git`. `install.sh` warns about each and asks whether to set it up for that run, and `check.sh` reports them.
@@ -119,6 +119,7 @@ The personal layer is these files in `~/.config/dotfiles/`:
 | `NVIM_PLUGINS` | Extra Neovim plugins as `owner/repo`, e.g. `"ThePrimeagen/vim-be-good"` |
 | `TMUX_NESTED_TOGGLE=false` | Drop the F12 nested-session toggle (set it on servers) |
 | `CLAUDE_STATUSLINE=false` | Don't add the status line to Claude accounts |
+| `CLAUDE_BELL=false` | Don't add the attention-bell hooks to Claude accounts, and remove them when present |
 | `EDITOR`, `TMUX_SESSION_WINDOWS` | Override the defaults |
 
 ### Terminal font
@@ -374,6 +375,8 @@ Each account uses `~/.claude-<name>` unless `CONFIG_DIR` says otherwise; an acco
 
 The status line shows the model, account, folder and branch on the left. On the right, pie glyphs show context-window usage and the 5-hour and weekly subscription limits; they turn yellow at 70% and red at 90%. The limits appear only for claude.ai Pro/Max logins.
 
+`install.sh` also registers [`tools/claude-bell.sh`](tools/claude-bell.sh) as a `Stop` and a `Notification` hook in each account's `settings.json`, next to any hooks of your own. The terminal bell then rings when Claude finishes a turn or waits for a permission. In tmux the bell marks the window, and the status bar lists every session with a marked window in yellow before the clock as `session:window` (`myapp:2`), so from any session you see where an agent waits for you. Visiting that window clears the mark. `CLAUDE_BELL=false` removes the hooks.
+
 ## Updating
 
 ```bash
@@ -426,7 +429,7 @@ Configs are symlinked, so pulled changes apply at once. Re-running `install.sh` 
 ./uninstall.sh             # remove after one confirmation (--yes: no prompts)
 ```
 
-This removes every symlink into the repo, the generated files (`~/.gitconfig`, `~/.aliases.d`, the merged Starship and AeroSpace configs, HyprMac's config link, `~/.local/state/dotfiles`) and the Claude status line entries it added, and asks before removing the UA-RU keyboard layout. It offers to restore the `.bak` backups `install.sh` made. Installed packages, Oh My Zsh, TPM, Claude account dirs and `~/.config/dotfiles` are kept.
+This removes every symlink into the repo, the generated files (`~/.gitconfig`, `~/.aliases.d`, the merged Starship and AeroSpace configs, HyprMac's config link, `~/.local/state/dotfiles`) and the Claude status line and bell hook entries it added, and asks before removing the UA-RU keyboard layout. It offers to restore the `.bak` backups `install.sh` made. Installed packages, Oh My Zsh, TPM, Claude account dirs and `~/.config/dotfiles` are kept.
 
 ## Backups
 
@@ -452,7 +455,7 @@ terminal/ghostty/                    Ghostty config + optional Cyrillic include
 prompt/                              Starship config
 git/                                 gitconfig template, global ignore
 tools/                               AeroSpace, HyprMac, wm (switches between them), sesh, vpn,
-                                     Claude status line
+                                     Claude status line and bell hook
 keyboards/                           UA-RU macOS keyboard layout
 test/                                Docker fresh-install test, macOS dry run
 .github/workflows/ci.yml             CI: ShellCheck, both tests

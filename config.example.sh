@@ -38,7 +38,7 @@ GIT_USER_EMAIL="your@email.com"
 #   vpn        tools/vpn OpenVPN manager in ~/bin, openvpn, fzf
 #   media      compress-pdf/-mov/-mp4 aliases, ghostscript, ffmpeg
 #   claude     Claude Code + account functions (CLAUDE_ACCOUNT_<N>_*, needs zsh),
-#              status line, jq
+#              status line, attention bell, jq
 #   keyboard-ua-ru  UA-RU layout (macOS) + Cyrillic bindings for the enabled
 #                   tmux / ghostty / nvim modules, macism
 # When a module or feature needs another module (claude, projects and local
@@ -85,6 +85,12 @@ DOTFILES_MODULES="zsh git cli tmux nvim starship sesh ghostty aerospace"
 # tools/claude-statusline.sh is added to every Claude account's settings.json
 # (an existing, different statusLine is never replaced); false opts out
 # CLAUDE_STATUSLINE=false
+
+# tools/claude-bell.sh is added to every Claude account's settings.json as a
+# Stop and a Notification hook, next to your own hooks: the terminal bell rings
+# when Claude finishes a turn or waits for you, and the tmux status bar lists
+# that session; false removes the two hooks
+# CLAUDE_BELL=false
 
 # Per-machine additions appended to tracked configs (untracked files, only
 # extra [tables] — top-level keys would land in the previous table):
