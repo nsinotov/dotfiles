@@ -266,8 +266,18 @@ git -C "$wt_root/acme-core" worktree add "$wt_root/acme-feature-login" -b featur
 git -C "$wt_root/acme-core" worktree add "$wt_root/elsewhere" -b other > /dev/null 2>&1
 wt_names="$(zsh -i -c acme-wt-ls 2>/dev/null)"
 [ "$wt_names" = "feature-login" ] || die "wt-ls printed: $wt_names"
-rm -rf "$wt_root"
 pass "only worktrees named acme-<name>, without the main repo"
+
+step "wt-new checks out a branch that already exists locally"
+git init -q --bare "$wt_root/origin.git"
+git -C "$wt_root/acme-core" remote add origin "$wt_root/origin.git"
+git -C "$wt_root/acme-core" push -q origin HEAD:main
+git -C "$wt_root/acme-core" branch existing/local
+zsh -i -c 'acme-wt-new existing/local' > /dev/null 2>&1 || die "wt-new failed on an existing local branch"
+[ "$(git -C "$wt_root/acme-existing-local" branch --show-current)" = "existing/local" ] ||
+  die "wt-new did not check out the existing local branch"
+rm -rf "$wt_root"
+pass "existing local branch reused"
 
 # ------------------------------------
 # VPN script

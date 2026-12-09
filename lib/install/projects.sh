@@ -292,7 +292,7 @@ WTHELPEOF
     [ -n "$wt_install" ] && doc_wt_install="detail:Installs dependencies: ${wt_install}"
     [ -n "$wt_tmux" ] && doc_wt_tmux="detail:Opens tmux session ${name}-<branch> with windows: ${wt_tmux}"
     emit_doc "Create a worktree and branch, ready to work in" "<branch> [base-branch]" \
-      "arg:<branch>       Branch to create; an existing origin/<branch> is checked out instead" \
+      "arg:<branch>       Branch to create; an existing local or origin/<branch> is checked out instead" \
       "arg:[base-branch]  Branch to start from (default: ${wt_branch})" \
       "detail:Worktree: ${wt_parent}/${name}-<branch> (slashes become dashes)." \
       "$doc_wt_env" "$doc_pretest" "$doc_wt_install" "$doc_wt_tmux" \
@@ -310,7 +310,7 @@ Create a git worktree for ${name} at ${wt_parent}/${name}-<branch>
 dependencies and open a tmux session when configured.
 
 Arguments:
-  <branch>       Branch to create; an existing origin/<branch> is checked out instead
+  <branch>       Branch to create; an existing local or origin/<branch> is checked out instead
   [base-branch]  Branch to start from (default: ${wt_branch})
 
 Examples:
@@ -331,7 +331,14 @@ HELP
   local wt_path="\$(dirname "\$project_dir")/${name}-\$sanitized"
   local actual_base="\$base_branch"
   git -C "\$project_dir" fetch origin
-  if git -C "\$project_dir" rev-parse --verify "origin/\$branch" >/dev/null 2>&1; then
+  # An existing local branch is checked out as is; -b would refuse to recreate it
+  if git -C "\$project_dir" show-ref --verify --quiet "refs/heads/\$branch"; then
+    actual_base="\$branch (local)"
+    if ! git -C "\$project_dir" worktree add "\$wt_path" "\$branch"; then
+      _wt_log_red "Failed to create worktree" "branch: \$branch"
+      return 1
+    fi
+  elif git -C "\$project_dir" rev-parse --verify "origin/\$branch" >/dev/null 2>&1; then
     actual_base="\$branch (remote)"
     if ! git -C "\$project_dir" worktree add "\$wt_path" -b "\$branch" "origin/\$branch"; then
       _wt_log_red "Failed to create worktree" "branch: \$branch"

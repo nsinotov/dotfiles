@@ -183,6 +183,11 @@ wt_names="$(env -i HOME="$BUILD" PATH="$PATH" zsh -fc "
 [ "$wt_names" = "feature-login" ] || die "wt-ls printed: $wt_names"
 pass "only worktrees named acme-<name>, without the main repo"
 
+step "wt-new reuses an existing local branch"
+grep -q 'show-ref --verify --quiet "refs/heads/$branch"' "$BUILD/.aliases.d/project-acme.sh" ||
+  die "wt-new does not check for an existing local branch"
+pass "local branch check generated"
+
 step "wm exists only in comparison mode (both window managers enabled)"
 # Last step: a second dry run rebuilds build/ with HyprMac as the only window manager
 sed -i '' 's/ aerospace hyprmac / hyprmac /' "$CONF/dotfiles/config.sh"
