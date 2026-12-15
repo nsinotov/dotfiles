@@ -266,6 +266,26 @@ if module_enabled omarchy && is_omarchy; then
     nojq) warn "MISSING: jq, needed for my extras in $NVIM_EXTRAS_FILE" ;;
     invalid) warn "BROKEN: $NVIM_EXTRAS_FILE is not a valid lazyvim.json (repair it, then run install.sh)" ;;
   esac
+
+  if module_enabled keyboard-ua-ru; then
+    for xkb_file in $XKB_FILES; do
+      check_symlink "$HOME/.config/xkb/$xkb_file" "$DOTFILES_DIR/omarchy/xkb/$xkb_file"
+    done
+    if command -v xkbcli > /dev/null 2>&1 && ! keyboard_compiles; then
+      warn "BROKEN: the keyboard layout ua_ru does not compile (is /etc/xkb/rules/evdev there?)"
+    fi
+    if keyboard_choice_is_ours "$KEYBOARD_CHOICE_FILE"; then
+      success "OK: $KEYBOARD_CHOICE_FILE (us,ua_ru)"
+    elif [ -f "$KEYBOARD_CHOICE_BEFORE" ]; then
+      info "$KEYBOARD_CHOICE_FILE has another layout choice than us,ua_ru"
+    else
+      warn "MISSING: the layout us,ua_ru in $KEYBOARD_CHOICE_FILE (run install.sh)"
+    fi
+  fi
+fi
+
+if is_omarchy && ! include_wanted keyboard-ua-ru && keyboard_installed; then
+  warn "LEFTOVER: parts of the keyboard layout ua_ru in ~/.config/xkb or its saved state (run install.sh)"
 fi
 
 # ------------------------------------

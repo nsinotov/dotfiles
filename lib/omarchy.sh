@@ -1,6 +1,7 @@
 # shellcheck shell=bash
 # ===========================================
-# lib/omarchy.sh — include lines and LazyVim extras of the module omarchy
+# lib/omarchy.sh — include lines, LazyVim extras and the keyboard layout of the
+# module omarchy
 # (install.sh, check.sh, uninstall.sh)
 # ===========================================
 # Omarchy's own configs stay regular files. Each gets one line that loads a
@@ -223,4 +224,102 @@ nvim_extras_remove() {
     nvim_extras_set "$NVIM_EXTRAS_FILE" "$NVIM_EXTRAS_RECORD" '[]' || return 1
   fi
   rm -f "$NVIM_EXTRAS_RECORD"
+}
+
+# ------------------------------------
+# Keyboard layout (with the module keyboard-ua-ru)
+# ------------------------------------
+# The UA-RU layout is three links in ~/.config/xkb, where libxkbcommon looks
+# first. It is chosen in the file that Omarchy's own menu writes. The choice is
+# made once: what was there before is saved, and from then on the file is the
+# user's. The saved file is empty when there was none, which means the same, and
+# has ".tmp" in its name while the choice is being made or undone, so that an
+# interrupted run is not taken for a choice of the user.
+# A layout that is chosen but not linked has no keymap, so the choice comes after
+# the links and goes before them.
+
+# With rules/evdev and no types/dotfiles no layout at all has a keymap, not even
+# us, so the rules are linked last and removed first
+# shellcheck disable=SC2034  # used by the scripts that source this file
+XKB_FILES="types/dotfiles symbols/ua_ru rules/evdev"
+XKB_FILES_REMOVAL="rules/evdev symbols/ua_ru types/dotfiles"
+KEYBOARD_CHOICE_FILE="$HOME/.config/omarchy/keyboard-layouts"
+KEYBOARD_CHOICE_BEFORE="${XDG_STATE_HOME:-$HOME/.local/state}/dotfiles/keyboard-layouts.before"
+
+# keyboard_compiles — true when xkbcli can build the layout, also before it is
+# linked. rules/evdev is used for every layout: were it broken, none would work.
+keyboard_compiles() {
+  xkbcli compile-keymap --include "$DOTFILES_DIR/omarchy/xkb" --include-defaults --layout us,ua_ru \
+    < /dev/null > /dev/null 2>&1
+}
+
+# xkb_linked <file> — true when this one of XKB_FILES is linked by install.sh
+xkb_linked() { [ "$(readlink "$HOME/.config/xkb/$1")" = "$DOTFILES_DIR/omarchy/xkb/$1" ]; }
+
+# keyboard_installed — true when install.sh chose the layout or linked any part of it
+keyboard_installed() {
+  local file
+  if [ -f "$KEYBOARD_CHOICE_BEFORE" ] || [ -f "$KEYBOARD_CHOICE_BEFORE.tmp" ]; then return 0; fi
+  for file in $XKB_FILES_REMOVAL; do
+    if xkb_linked "$file"; then return 0; fi
+  done
+  return 1
+}
+
+# keyboard_choice — the file as Omarchy's menu writes it for these two layouts
+keyboard_choice() { printf 'XKBLAYOUT=us,ua_ru\nXKBVARIANT=,\n'; }
+
+# keyboard_choice_is_ours <file>
+keyboard_choice_is_ours() { keyboard_choice | cmp -s - "$1"; }
+
+# keyboard_choice_has_ua_ru <file> — true when ua_ru is in the list, in any place
+keyboard_choice_has_ua_ru() {
+  grep -Eqs '^[[:space:]]*XKBLAYOUT[[:space:]]*=(.*[^A-Za-z0-9_])?ua_ru([^A-Za-z0-9_]|$)' "$1"
+}
+
+# keyboard_choice_make <file> <before> — save the file and choose the layout
+keyboard_choice_make() {
+  local file="$1" before="$2" earlier="$1"
+  mkdir -p "$(dirname "$file")" "$(dirname "$before")" || return 1
+  if keyboard_choice_has_ua_ru "$file"; then
+    # An earlier run was interrupted after its choice, or the state dir was lost.
+    # The list stays as it is. Without a saved file it is nothing to go back to,
+    # because the layout goes with the links.
+    [ -f "$before.tmp" ] || : > "$before.tmp" || return 1
+  else
+    [ -f "$file" ] || earlier=/dev/null
+    cat "$earlier" > "$before.tmp" || return 1
+    if ! { [ -f "$file" ] || : > "$file"; } || ! stock_rewrite "$file" keyboard_choice; then
+      [ -s "$file" ] || [ -L "$file" ] || rm -f "$file"
+      rm -f "$before.tmp"
+      return 1
+    fi
+  fi
+  mv -f "$before.tmp" "$before"
+}
+
+# keyboard_choice_restore — put the earlier file back, unless the user has chosen
+# something else since
+keyboard_choice_restore() {
+  local saved="$KEYBOARD_CHOICE_BEFORE.tmp"
+  if [ -f "$KEYBOARD_CHOICE_BEFORE" ]; then mv -f "$KEYBOARD_CHOICE_BEFORE" "$saved" || return 1; fi
+  if keyboard_choice_is_ours "$KEYBOARD_CHOICE_FILE"; then
+    if [ -s "$saved" ]; then
+      stock_rewrite "$KEYBOARD_CHOICE_FILE" cat "$saved"
+    elif [ -L "$KEYBOARD_CHOICE_FILE" ]; then
+      stock_rewrite "$KEYBOARD_CHOICE_FILE" true # empty, so that the link stays
+    else
+      rm -f "$KEYBOARD_CHOICE_FILE"
+    fi || {
+      [ ! -f "$saved" ] || mv -f "$saved" "$KEYBOARD_CHOICE_BEFORE"
+      return 1
+    }
+  fi
+  rm -f "$saved"
+}
+
+# hypr_reload — let a running Hyprland read the layout choice again
+hypr_reload() {
+  if [ -z "${HYPRLAND_INSTANCE_SIGNATURE:-}" ] || ! command -v hyprctl > /dev/null; then return 0; fi
+  hyprctl reload > /dev/null 2>&1
 }

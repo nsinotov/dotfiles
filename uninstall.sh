@@ -97,6 +97,59 @@ elif ! confirm "Remove dotfiles links and generated files from $HOME?"; then
   exit 0
 fi
 
+# shellcheck source=lib/dotfiles.sh
+source "$DOTFILES_DIR/lib/dotfiles.sh"
+# shellcheck source=lib/omarchy.sh
+source "$DOTFILES_DIR/lib/omarchy.sh"
+
+# ------------------------------------
+# Keyboard layout (Omarchy)
+# ------------------------------------
+# The choice goes before the links, and the links go in an order of their own:
+# at no moment may the chosen layout be without a keymap
+
+if keyboard_installed; then
+  echo ""
+  if [ "$DRY_RUN" = true ]; then
+    if keyboard_choice_is_ours "$KEYBOARD_CHOICE_FILE"; then
+      info "$KEYBOARD_CHOICE_FILE" "would restore the earlier layout choice"
+    fi
+  elif keyboard_choice_restore; then
+    if keyboard_choice_has_ua_ru "$KEYBOARD_CHOICE_FILE"; then
+      info "$KEYBOARD_CHOICE_FILE" "your own choice, kept, but ua_ru is gone: choose again (omarchy setup keyboard)"
+    else
+      success "$KEYBOARD_CHOICE_FILE" "without ua_ru"
+    fi
+    hypr_reload || info "Hyprland" "not reloaded; log in again"
+    xkb_removed=" "
+    for xkb_file in $XKB_FILES_REMOVAL; do
+      xkb_linked "$xkb_file" || continue
+      remove_path "$HOME/.config/xkb/$xkb_file"
+      xkb_removed+="$xkb_file "
+    done
+    # Backups only now, the rules last: those of another copy of this repo work
+    # only with its types/dotfiles, so without that file they are not offered
+    for xkb_file in $XKB_FILES; do
+      [[ "$xkb_removed" == *" $xkb_file "* ]] || continue
+      if [ "$xkb_file" = rules/evdev ] && [ ! -e "$HOME/.config/xkb/types/dotfiles" ] &&
+         grep -qs '+dotfiles' "$HOME/.config/xkb/rules/evdev".bak.*; then
+        info "$HOME/.config/xkb/rules/evdev" "backup not restored: without types/dotfiles no layout would work"
+        continue
+      fi
+      restore_backup "$HOME/.config/xkb/$xkb_file"
+    done
+  else
+    echo "The earlier layout choice could not be restored, so nothing was removed." >&2
+    if [ -s "$KEYBOARD_CHOICE_BEFORE" ]; then
+      echo "Put it back with this command, then run this again:" >&2
+      echo "  cp -f \"$KEYBOARD_CHOICE_BEFORE\" \"$KEYBOARD_CHOICE_FILE\"" >&2
+    else
+      echo "Delete $KEYBOARD_CHOICE_FILE and run this again." >&2
+    fi
+    exit 1
+  fi
+fi
+
 # ------------------------------------
 # Symlinks into the repo
 # ------------------------------------
@@ -150,10 +203,6 @@ if [ -d "$HOME/.aliases.d" ] && [ -z "$(ls -A "$HOME/.aliases.d")" ] && [ "$DRY_
   success "$HOME/.aliases.d" "removed (empty)"
 fi
 
-# shellcheck source=lib/dotfiles.sh
-source "$DOTFILES_DIR/lib/dotfiles.sh"
-# shellcheck source=lib/omarchy.sh
-source "$DOTFILES_DIR/lib/omarchy.sh"
 load_config
 
 # HyprMac's config links to a generated file in the state dir removed below

@@ -5,7 +5,8 @@
 # Runs install.sh in a temporary home that holds Omarchy's stock files
 # (test/fixtures/omarchy). A version file stands in for Omarchy itself, and
 # stubs that only log stand in for its command and for everything that could
-# change the machine. Needs git, jq and tmux; without nvim its checks are skipped.
+# change the machine. Needs git, jq and tmux; without nvim or xkbcli its checks are
+# skipped.
 
 # shellcheck disable=SC2088  # "~" in messages is display text, not a path
 
@@ -50,7 +51,7 @@ die() {
 mkdir "$TMP/bin"
 # Stubs record the call in $CALLS: omarchy its arguments, the others also their name
 printf '#!/bin/sh\necho "$*" >> "$CALLS"\n' > "$TMP/bin/omarchy"
-for tool in brew apt-get sudo chsh curl xcode-select; do
+for tool in brew apt-get sudo chsh curl xcode-select hyprctl; do
   printf '#!/bin/sh\necho "%s $*" >> "$CALLS"\n' "$tool" > "$TMP/bin/$tool"
 done
 chmod +x "$TMP"/bin/*
@@ -59,6 +60,7 @@ for tool in jq git tmux nvim; do
   tool_path="$(command -v "$tool")" && ln -s "$tool_path" "$TMP/bin/$tool"
 done
 echo "4.6.1" > "$TMP/version"
+export XKB_CONFIG_EXTRA_PATH="$FIXTURES/etc-xkb" # stands in for /etc/xkb
 
 # new_home — switch to a fresh home with the stock files, on a fake Omarchy
 new_home() {
@@ -264,7 +266,7 @@ cmp "$FIXTURES/.config/hypr/bindings.lua" "$HOME/.config/hypr/bindings.lua" || d
 cmp "$FIXTURES/.config/ghostty/config" "$HOME/.config/ghostty/config" || die "ghostty keeps the keyboard line"
 grep -q "$mark" "$HOME/.bashrc" || die ".bashrc lost its line with the keyboard module"
 "$BASH" "$REPO/check.sh" > "$LOG" 2>&1 || die "check.sh failed"
-if grep -Eq "LOST|bindings.lua" "$LOG"; then die "check.sh asks for the line of a disabled module"; fi
+if grep -Eq "LOST|hypr/bindings.lua" "$LOG"; then die "check.sh asks for the line of a disabled module"; fi
 config "cli"
 run_install > "$LOG" 2>&1 || die "install failed"
 for f in $included; do cmp "$FIXTURES/$f" "$HOME/$f" || die "$f keeps a line after omarchy was removed"; done
@@ -891,6 +893,324 @@ run_install > "$LOG" 2>&1 || die "install failed"
 "$BASH" "$REPO/uninstall.sh" --yes > "$LOG" 2>&1 || die "uninstall failed"
 [ ! -L "$twins" ] || die "uninstall left the twins"
 pass "unlinked with either module and by uninstall.sh"
+
+step "Keyboard layout"
+xkb_files="types/dotfiles symbols/ua_ru rules/evdev"
+# keyboard_home — a fresh home with both modules on and no layout chosen yet
+keyboard_home() {
+  new_home
+  config "omarchy cli keyboard-ua-ru"
+  choice="$HOME/.config/omarchy/keyboard-layouts"
+  before="$HOME/.local/state/dotfiles/keyboard-layouts.before"
+  mkdir "$HOME/.config/omarchy"
+}
+# xkb_links <there|gone> — check all three links
+xkb_links() {
+  local file
+  for file in $xkb_files; do
+    if [ "$1" = there ]; then
+      [ "$(readlink "$HOME/.config/xkb/$file")" = "$REPO/omarchy/xkb/$file" ] || die "$file is not linked"
+    else
+      [ ! -L "$HOME/.config/xkb/$file" ] || die "the link $file stays"
+    fi
+  done
+}
+our_choice="XKBLAYOUT=us,ua_ru
+XKBVARIANT=,"
+uninstall() { "$BASH" "$REPO/uninstall.sh" --yes > "$LOG" 2>&1; }
+
+keyboard_home
+run_install > "$LOG" 2>&1 || die "install failed"
+xkb_links there
+if ! command -v xkbcli > /dev/null; then
+  echo "skipped: xkbcli not found"
+else
+  # Another model than the default one brings rules of its own
+  for model in pc105 applealu_iso; do
+    xkbcli compile-keymap --layout us,ua_ru --model "$model" --options omarchy:shift_caps_compose \
+      < /dev/null > "$TMP/keymap" 2> "$LOG" || die "the layout does not compile"
+    grep -q Multi_key "$TMP/keymap" || die "Omarchy's own XKB option is lost"
+    python3 "$REPO/test/xkb_layout.py" "$REPO/keyboards/UA-RU-layout.bundle/Contents/Resources/UA-RU-layout.keylayout" \
+      "$TMP/keymap" > "$LOG" 2>&1 || die "the layout differs from the macOS one ($model)"
+  done
+  pass "the same characters as on macOS, Alt and Omarchy's option as before"
+fi
+
+# A layout that does not compile could leave the desktop without a keyboard
+keyboard_home
+failing xkbcli 'exit 1'
+run_install > "$LOG" 2>&1 || die "install failed"
+grep -q "ua_ru does not compile" "$LOG" || die "install.sh does not report the broken layout"
+[ ! -e "$choice" ] || die "a layout that does not compile was chosen"
+xkb_links gone
+"$BASH" "$REPO/check.sh" > "$LOG" 2>&1 || die "check.sh failed"
+grep -q "BROKEN.*ua_ru" "$LOG" || die "check.sh does not report the broken layout"
+pass "not set up when it does not compile"
+
+# The same after an earlier install, as when an update of Omarchy drops its rules
+for later in "" "XKBLAYOUT=us,fr"; do
+  keyboard_home
+  echo "XKBLAYOUT=us,de" > "$choice"
+  run_install > "$LOG" 2>&1 || die "install failed"
+  [ -z "$later" ] || echo "$later" > "$choice"
+  failing xkbcli 'exit 1'
+  run_install > "$LOG" 2>&1 || die "install failed"
+  xkb_links gone
+  [ "$(cat "$choice")" = "${later:-XKBLAYOUT=us,de}" ] || die "the choice is wrong after the layout was taken out"
+  grep -q "xkb/rules/evdev.*unlinked (it does not compile)" "$LOG" || die "the removal is not reported"
+  failing xkbcli 'exit 0'
+  run_install > "$LOG" 2>&1 || die "install failed"
+  xkb_links there
+  [ "$(cat "$choice")" = "${later:-$our_choice}" ] || die "the choice is wrong after the layout compiles again"
+done
+pass "taken out when it no longer compiles, and back when it does"
+
+step "Keyboard layout choice"
+keyboard_home
+"$BASH" "$REPO/install.sh" --dry-run > "$LOG" 2>&1 < /dev/null || die "the dry run failed"
+[ "$(cat "$REPO/build/.config/omarchy/keyboard-layouts")" = "$our_choice" ] || die "the dry run shows no choice"
+[ ! -e "$choice" ] && [ ! -e "$HOME/.config/xkb" ] && [ ! -e "$HOME/.local" ] || die "the dry run wrote into the home"
+# What Hyprland would find at the moment it is reloaded
+failing hyprctl 'echo "$1 $(grep -c ua_ru "$HOME/.config/omarchy/keyboard-layouts" 2> /dev/null || :) $(cd "$HOME/.config/xkb" && ls */* | wc -l | tr -d " ")" >> "$CALLS"'
+export HYPRLAND_INSTANCE_SIGNATURE=test
+run_install > "$LOG" 2>&1 || die "install failed"
+[ "$(cat "$choice")" = "$our_choice" ] || die "not selected"
+[ "$(grep '^reload' "$CALLS")" = "reload 1 3" ] || die "Hyprland must be reloaded once, with the choice and the links"
+"$BASH" "$REPO/check.sh" > "$LOG" 2>&1 || die "check.sh failed"
+[ "$(grep -Ec "OK: .*(/xkb/|keyboard-layouts)" "$LOG")" = 4 ] || die "check.sh does not report the layout"
+: > "$CALLS"
+snapshot > "$TMP/a"
+run_install > "$LOG" 2>&1 || die "install failed"
+snapshot > "$TMP/b"
+cmp "$TMP/a" "$TMP/b" || die "the second run changed a file"
+if grep -q '^reload' "$CALLS"; then die "Hyprland was reloaded without a change"; fi
+"$BASH" "$REPO/uninstall.sh" --dry-run > "$LOG" 2>&1 || die "uninstall --dry-run failed"
+grep -q "keyboard-layouts.*would restore" "$LOG" || die "uninstall --dry-run does not name the choice"
+[ "$(cat "$choice")" = "$our_choice" ] || die "uninstall --dry-run changed the choice"
+uninstall || die "uninstall failed"
+[ ! -e "$choice" ] || die "uninstall left the choice"
+xkb_links gone
+[ "$(grep '^reload' "$CALLS")" = "reload  3" ] || die "the choice must go before the links: $(cat "$CALLS")"
+unset HYPRLAND_INSTANCE_SIGNATURE
+: > "$CALLS"
+run_install > "$LOG" 2>&1 || die "install failed"
+if grep -q '^reload' "$CALLS"; then die "hyprctl was called although Hyprland does not run"; fi
+pass "made once, after the links; removed before them"
+
+for later in "XKBLAYOUT=us,de" "XKBLAYOUT=us,ua_ru,de" ""; do
+  keyboard_home
+  run_install > "$LOG" 2>&1 || die "install failed"
+  if [ -n "$later" ]; then echo "$later" > "$choice"; else rm "$choice"; fi
+  run_install > "$LOG" 2>&1 || die "install failed"
+  grep -q "keyboard-layouts.*another layout choice" "$LOG" || die "a later choice is not reported"
+  "$BASH" "$REPO/check.sh" > "$LOG" 2>&1 || die "check.sh failed"
+  grep -q "keyboard-layouts has another" "$LOG" || die "check.sh does not report a later choice"
+  # The state dir is lost, too: a list with ua_ru in it is still the user's
+  case "$later" in *ua_ru*)
+    rm -r "$HOME/.local/state/dotfiles"
+    run_install > "$LOG" 2>&1 || die "install failed"
+  esac
+  [ "$(cat "$choice" 2> /dev/null || :)" = "$later" ] || die "my later choice was overwritten"
+  uninstall || die "uninstall failed"
+  [ "$(cat "$choice" 2> /dev/null || :)" = "$later" ] || die "uninstall changed my later choice"
+  case "$later" in *ua_ru*) grep -q "ua_ru is gone" "$LOG" || die "uninstall does not warn about ua_ru" ;; esac
+done
+pass "a later choice of mine is kept"
+
+# An earlier choice, through a link, and both modules turned off and on
+for modules in "cli keyboard-ua-ru" "omarchy cli"; do
+  keyboard_home
+  printf '# mine\nXKBLAYOUT="us,de"' > "$HOME/real"
+  cp "$HOME/real" "$TMP/a"
+  ln -s "$HOME/real" "$choice"
+  run_install > "$LOG" 2>&1 || die "install failed"
+  [ "$(cat "$HOME/real")" = "$our_choice" ] && [ -L "$choice" ] || die "not selected through the link"
+  config "$modules"
+  run_install > "$LOG" 2>&1 || die "install failed"
+  cmp "$TMP/a" "$HOME/real" || die "the earlier choice is not back with the modules $modules"
+  [ -L "$choice" ] && [ ! -e "$before" ] || die "the link is lost or the saved file stays"
+  xkb_links gone
+  run_install > "$LOG" 2>&1 || die "install failed"
+  if grep -q "keyboard-layouts" "$LOG"; then die "a home without the layout is mentioned"; fi
+  config "omarchy cli keyboard-ua-ru"
+  run_install > "$LOG" 2>&1 || die "install failed"
+  [ "$(cat "$HOME/real")" = "$our_choice" ] || die "not selected again"
+  uninstall || die "uninstall failed"
+  cmp "$TMP/a" "$HOME/real" || die "uninstall did not restore the earlier choice"
+done
+pass "the earlier choice comes back with a disabled module and with uninstall.sh"
+
+keyboard_home
+run_install > "$LOG" 2>&1 || die "install failed"
+rm -r "$HOME/.local/state/dotfiles"
+uninstall || die "uninstall failed"
+[ ! -e "$choice" ] || die "without the saved file the choice stays, and its layout is gone"
+pass "also when the state dir is lost"
+
+# Without types/dotfiles the rules leave no layout at all, so they must go first
+for script in install uninstall; do
+  keyboard_home
+  run_install > "$LOG" 2>&1 || die "install failed"
+  config "omarchy cli"
+  failing rm 'for arg in "$@"; do case "$arg" in */.config/xkb/*) echo "${arg##*/.config/xkb/}" >> "$CALLS" ;; esac; done'
+  : > "$CALLS"
+  if [ "$script" = install ]; then run_install > "$LOG" 2>&1; else uninstall; fi || die "$script failed"
+  [ "$(cat "$CALLS")" = "rules/evdev
+symbols/ua_ru
+types/dotfiles" ] || die "$script removes the links in the wrong order: $(cat "$CALLS")"
+done
+# What an interrupted removal may leave
+for script in install uninstall; do
+  keyboard_home
+  config "omarchy cli"
+  mkdir -p "$HOME/.config/xkb/rules"
+  ln -s "$REPO/omarchy/xkb/rules/evdev" "$HOME/.config/xkb/rules/evdev"
+  "$BASH" "$REPO/check.sh" > "$LOG" 2>&1 || die "check.sh failed"
+  grep -q "LEFTOVER.*ua_ru" "$LOG" || die "check.sh does not report a leftover link"
+  if [ "$script" = install ]; then run_install > "$LOG" 2>&1; else uninstall; fi || die "$script failed"
+  xkb_links gone
+done
+pass "the rules go first, and a half-done removal is finished"
+
+# Killed before the choice is written (cp) or before its saved file is final (mv)
+for tool in cp mv; do
+  keyboard_home
+  echo "XKBLAYOUT=us,de" > "$choice"
+  failing "$tool" 'case "$*" in *omarchy/keyboard-layouts\ */old | *keyboard-layouts.before.tmp\ *)
+    if mkdir "$HOME/killed" 2> /dev/null; then kill -9 $PPID; exit 1; fi ;; esac'
+  if { run_install > "$LOG" 2>&1; } 2> /dev/null; then die "the install was not killed"; fi
+  [ -d "$HOME/killed" ] || die "the install was not killed at $tool"
+  run_install > "$LOG" 2>&1 || die "install failed"
+  [ "$(cat "$choice")" = "$our_choice" ] || die "an install interrupted at $tool is not finished"
+  echo "XKBLAYOUT=us,de" > "$choice"
+  run_install > "$LOG" 2>&1 || die "install failed"
+  [ "$(cat "$choice")" = "XKBLAYOUT=us,de" ] || die "going back to the earlier choice does not count as mine"
+  echo "$our_choice" > "$choice"
+  uninstall || die "uninstall failed"
+  [ "$(cat "$choice")" = "XKBLAYOUT=us,de" ] || die "the earlier choice is lost after an interrupt at $tool"
+done
+pass "an interrupted install is finished by the next one"
+
+keyboard_home
+mkdir -p "$HOME/.config/xkb/rules" "$HOME/.config/xkb/symbols"
+echo 'my rules' > "$HOME/.config/xkb/rules/evdev"
+ln -s /my/symbols "$HOME/.config/xkb/symbols/ua_ru"
+run_install > "$LOG" 2>&1 || die "install failed"
+xkb_links there
+uninstall || die "uninstall failed"
+[ "$(cat "$HOME/.config/xkb/rules/evdev")" = 'my rules' ] &&
+  [ "$(readlink "$HOME/.config/xkb/symbols/ua_ru")" = /my/symbols ] || die "my own XKB files are lost"
+pass "XKB files of my own are set aside and restored"
+
+# Backups that are links to another copy of the repo: its rules need its types
+other="$TMP/other-xkb"
+cp -R "$REPO/omarchy/xkb" "$other"
+for answers in yes "no to the types"; do
+  keyboard_home
+  run_install > "$LOG" 2>&1 || die "install failed"
+  for file in types/dotfiles rules/evdev; do ln -s "$other/$file" "$HOME/.config/xkb/$file.bak.20200101000000"; done
+  failing mv 'case "$*" in *rules/evdev.bak.*) readlink "$HOME/.config/xkb/types/dotfiles" >> "$CALLS" ;; esac'
+  : > "$CALLS"
+  if [ "$answers" = yes ]; then
+    uninstall || die "uninstall failed"
+    [ "$(cat "$CALLS")" = "$other/types/dotfiles" ] || die "the rules were restored before their types: $(cat "$CALLS")"
+    [ "$(readlink "$HOME/.config/xkb/rules/evdev")" = "$other/rules/evdev" ] || die "the rules were not restored"
+  else
+    printf 'y\nn\ny\n' | "$BASH" "$REPO/uninstall.sh" > "$LOG" 2>&1 || die "uninstall failed"
+    [ ! -e "$HOME/.config/xkb/types/dotfiles" ] || die "the types were restored after a no"
+    [ ! -e "$HOME/.config/xkb/rules/evdev" ] || die "rules without their types were restored"
+    grep -q "backup not restored" "$LOG" || die "uninstall does not say why the rules stay a backup"
+  fi
+done
+pass "restored after the removal, rules never without their types"
+
+# The first cat into the file writes half of it and fails
+half_write='case "$1" in */new) if mkdir "$HOME/failed" 2> /dev/null; then head -c 5 "$1"; exit 1; fi ;; esac'
+for earlier in "XKBLAYOUT=us,de" ""; do
+  keyboard_home
+  [ -z "$earlier" ] || echo "$earlier" > "$choice"
+  failing cat "case \"\$(/bin/cat \"\$1\" 2> /dev/null)\" in *ua_ru*) $half_write ;; esac"
+  run_install > "$LOG" 2>&1 || die "install failed"
+  [ -d "$HOME/failed" ] || die "the write did not fail"
+  grep -q "layout choice could not be written" "$LOG" || die "the failed write is not reported"
+  [ "$(cat "$choice" 2> /dev/null || :)" = "$earlier" ] && [ ! -e "$before" ] || die "a failed write left traces"
+  run_install > "$LOG" 2>&1 || die "install failed"
+  [ "$(cat "$choice")" = "$our_choice" ] || die "not selected after a failed write"
+done
+keyboard_home
+echo "XKBLAYOUT=us,de" > "$choice"
+run_install > "$LOG" 2>&1 || die "install failed"
+for script in install uninstall; do
+  rm -rf "$HOME/failed"
+  failing cat "case \"\$(/bin/cat \"\$1\" 2> /dev/null)\" in *us,de*) $half_write ;; esac"
+  if [ "$script" = install ]; then
+    config "omarchy cli"
+    run_install > "$LOG" 2>&1 || die "install failed"
+  elif uninstall; then
+    die "uninstall must stop when the choice cannot be restored"
+  fi
+  [ -d "$HOME/failed" ] || die "the write did not fail"
+  grep -q "could not be restored" "$LOG" || die "$script: the failed restore is not reported"
+  [ "$(cat "$choice")" = "$our_choice" ] || die "$script: a failed restore damaged the choice"
+  xkb_links there
+done
+uninstall || die "uninstall failed"
+[ "$(cat "$choice")" = "XKBLAYOUT=us,de" ] || die "not restored after a failed write"
+if [ "$(id -u)" != 0 ]; then # root can write to any file
+  keyboard_home
+  echo "XKBLAYOUT=us,de" > "$choice"
+  run_install > "$LOG" 2>&1 || die "install failed"
+  chmod 400 "$choice"
+  if uninstall; then die "uninstall must stop when the choice cannot be written"; fi
+  restore_cmd="$(grep '^  cp ' "$LOG")" || die "uninstall does not say how to keep the earlier choice"
+  "$BASH" -c "$restore_cmd" > "$LOG" 2>&1 || die "the printed command fails"
+  uninstall || die "uninstall failed"
+  [ "$(cat "$choice")" = "XKBLAYOUT=us,de" ] || die "the printed command does not bring the earlier choice back"
+fi
+pass "a failed write keeps the file, and the layout it names"
+
+step "Keyboard switch"
+if ! command -v nvim > /dev/null; then
+  echo "skipped: nvim not found"
+else
+  keyboard_home
+  run_install > "$LOG" 2>&1 || die "install failed"
+  # Stand-ins for Omarchy's helpers that print each call; arg[2] is the dictation
+  # they know: installed, removed, or a helper that another version lacks
+  cat > "$TMP/switch.lua" <<'LUA'
+local function log(name)
+  return function(...)
+    local words = { name }
+    for _, value in ipairs({ ... }) do
+      if type(value) == "table" then
+        local set = {}
+        for key, on in pairs(value) do set[#set + 1] = key .. "=" .. tostring(on) end
+        table.sort(set)
+        value = table.concat(set, " ")
+      end
+      words[#words + 1] = value
+    end
+    io.write(table.concat(words, "|"), "\n")
+  end
+end
+hl = { unbind = log("unbind") }
+o = { rebind = log("rebind"), bind_hold = log("hold") }
+o.dictation_installed = function() return arg[2] ~= "removed" end
+if arg[2] ~= "installed" then o[arg[2]] = nil end
+dofile(arg[1])
+LUA
+  switch="rebind|CTRL + SPACE|Switch input language|omarchy-input-method cycle"
+  for dictation in installed removed dictation_installed bind_hold; do
+    expected="$switch"
+    [ "$dictation" != installed ] || expected="$switch
+unbind|ALT + Alt_R
+hold|ALT + Alt_R|Start dictation (push-to-talk)|omarchy-dictation start|Stop dictation (push-to-talk)|omarchy-dictation stop|ignore_mods=true long_press=true non_consuming=true"
+    nvim --clean --headless -l "$TMP/switch.lua" "$HOME/.config/hypr/bindings.lua" "$dictation" > "$LOG" 2>&1 ||
+      die "bindings.lua fails (dictation: $dictation)"
+    [ "$(cat "$LOG")" = "$expected" ] || die "wrong bindings (dictation: $dictation)"
+  done
+  pass "Ctrl+Space, and dictation only while Right Alt is held alone"
+fi
 
 step "Neovim: LazyVim extras"
 # has_extra <name> — true when LazyVim's list holds the extra exactly once

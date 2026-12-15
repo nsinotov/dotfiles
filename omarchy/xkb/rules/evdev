@@ -1,0 +1,8 @@
+// XKB rules of the UA-RU layout (modules: omarchy, keyboard-ua-ru).
+// Linked to ~/.config/xkb/rules/evdev, where it hides Omarchy's file of the same
+// name in /etc/xkb, so that one is read first. It is used for every layout.
+! include %E/evdev
+
+// symbols/ua_ru needs a key type, and only a rule can load one
+! model = types
+  * = +dotfiles

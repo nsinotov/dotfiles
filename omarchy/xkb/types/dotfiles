@@ -1,0 +1,30 @@
+// Key type of the UA-RU layout (modules: omarchy, keyboard-ua-ru).
+// Linked to ~/.config/xkb/types/dotfiles, loaded by rules/evdev next to it.
+default partial xkb_types "default" {
+    virtual_modifiers Alt, LevelThree;
+
+    // A letter with a second letter on either Option key. Caps Lock swaps small
+    // and capital on both. LevelThree is AltGr, for layouts that have one.
+    type "DOTFILES_ALT_LEVEL3" {
+        modifiers = Shift + Lock + Alt + LevelThree;
+
+        map[None] = Level1;
+        map[Shift+Lock] = Level1;
+
+        map[Shift] = Level2;
+        map[Lock] = Level2;
+
+        map[Alt] = Level3;
+        map[LevelThree] = Level3;
+        map[Shift+Lock+Alt] = Level3;
+
+        map[Shift+Alt] = Level4;
+        map[Shift+LevelThree] = Level4;
+        map[Lock+Alt] = Level4;
+
+        level_name[Level1] = "Base";
+        level_name[Level2] = "Shift";
+        level_name[Level3] = "Option";
+        level_name[Level4] = "Shift Option";
+    };
+};
