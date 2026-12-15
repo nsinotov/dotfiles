@@ -4,8 +4,9 @@
 # ===========================================
 # Runs install.sh --dry-run with every module enabled under the system bash
 # (3.2 on macOS, what a fresh Mac has), then checks the generated files in
-# build/, the keyboard bundle and the `dotfiles` command. Uses a temporary
-# config dir, so the real ~/.config/dotfiles is never read.
+# build/, the keyboard bundle and the `dotfiles` command, and runs
+# test/omarchy.sh, which needs tmux. Uses a temporary config dir, so the real
+# ~/.config/dotfiles is never read.
 
 # shellcheck disable=SC2088  # "~" in messages is display text, not a path
 
@@ -189,12 +190,16 @@ grep -q 'show-ref --verify --quiet "refs/heads/$branch"' "$BUILD/.aliases.d/proj
 pass "local branch check generated"
 
 step "wm exists only in comparison mode (both window managers enabled)"
-# Last step: a second dry run rebuilds build/ with HyprMac as the only window manager
+# After the steps that read build/: a second dry run rebuilds it with HyprMac as the only window manager
 sed -i '' 's/ aerospace hyprmac / hyprmac /' "$CONF/dotfiles/config.sh"
 env -i HOME="$HOME" PATH="$PATH" XDG_CONFIG_HOME="$CONF" /bin/bash "$REPO/install.sh" --dry-run > /dev/null
 [ ! -e "$BUILD/bin/wm" ] || die "wm was installed with a single window manager"
 [ ! -e "$BUILD/.aerospace.toml" ] || die "AeroSpace config generated although the module is off"
 [ -e "$BUILD/Library/Application Support/HyprMac/config.json" ] || die "HyprMac config missing"
 pass "no wm with one window manager"
+
+step "Module omarchy"
+# Last, because its dry runs rebuild build/ too
+/bin/bash "$REPO/test/omarchy.sh" || die "the Omarchy checks failed"
 
 printf '\n\033[1;32mAll macOS checks passed.\033[0m\n'

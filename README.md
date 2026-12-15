@@ -14,7 +14,7 @@ installer sets them up with their packages.
 - **Project commands.** Each project gets generated commands: start servers (freeing the port first), run tests, and create or remove git worktrees with ready tmux sessions.
 - **Several Claude Code accounts.** Isolated accounts with per-account env, secrets read at launch, a status line, and a bell that shows in tmux which session has an agent waiting for you.
 - **Self-documenting.** `dotfiles` lists every command with its parameters; `dotfiles <command>` shows full docs and examples.
-- **Tested.** CI replays a fresh install on Ubuntu, dry-runs every module on macOS with the stock bash 3.2, and lints the bash scripts.
+- **Tested.** CI replays a fresh install on Ubuntu, dry-runs every module on macOS with the stock bash 3.2, checks the `omarchy` module against Omarchy's stock files, and lints the bash scripts.
 
 ## Contents
 
@@ -23,6 +23,7 @@ installer sets them up with their packages.
 [Configuration](#configuration) ·
 [Keybindings](#keybindings) ·
 [Window Managers](#window-managers) ·
+[Omarchy](#omarchy) ·
 [Commands](#commands) ·
 [Projects](#projects) ·
 [Local Extensions](#local-extensions) ·
@@ -60,7 +61,7 @@ exec zsh
 
 Files that `install.sh` replaces are backed up next to the original as `<file>.bak.<timestamp>`. Move personal git settings from the old `~/.gitconfig` into `~/.gitconfig.local`; it is included last, so it wins.
 
-**Requirements:** macOS with Xcode Command Line Tools and Homebrew (`install.sh` offers both), or Linux with apt. git is the only prerequisite. Tools without an apt package (starship, sesh, lazygit, mermaid-cli, Ghostty, Claude Code) are listed by `install.sh` for manual installation.
+**Requirements:** macOS with Xcode Command Line Tools and Homebrew (`install.sh` offers both), Linux with apt, or Omarchy (see [Omarchy](#omarchy)). git is the only prerequisite. Tools without an apt package (starship, sesh, lazygit, mermaid-cli, Ghostty, Claude Code) are listed by `install.sh` for manual installation.
 
 ## Modules
 
@@ -82,9 +83,10 @@ Files that `install.sh` replaces are backed up next to the original as `<file>.b
 | `vpn` | `vpn` OpenVPN manager in `~/bin` | openvpn, fzf |
 | `media` | `compress-pdf`, `compress-mov`, `compress-mp4` | ghostscript, ffmpeg |
 | `claude` | Claude Code account functions, status line and attention bell | Claude Code (cask), jq |
-| `keyboard-ua-ru` | UA-RU layout (macOS), plus Cyrillic bindings for the enabled tmux, Ghostty and nvim modules | macism (macOS) |
+| `keyboard-ua-ru` | UA-RU layout (macOS, and Omarchy with `omarchy`), plus Cyrillic bindings for the enabled tmux, Ghostty and nvim modules | macism (macOS) |
+| `omarchy` | Commands, tmux keys, Neovim plugins and git identity on top of Omarchy's own configs. Replaces `zsh`, `git`, `tmux`, `nvim`, `starship`, `sesh`, `ghostty` and the window managers, see [Omarchy](#omarchy) | — |
 
-Some modules and features depend on others: `claude`, projects and local `*.sh` extensions need `zsh`; `sesh` and `PROJECT_<N>_TMUX_WINDOWS` need `tmux`; `mermaid` needs `nvim`; `PROJECT_<N>_GIT_EMAIL` needs `git`. `install.sh` warns about each and asks whether to set it up for that run, and `check.sh` reports them.
+Some modules and features depend on others: `claude`, projects and local `*.sh` extensions need `zsh`; `sesh` and `PROJECT_<N>_TMUX_WINDOWS` need `tmux`; `mermaid` needs `nvim`; `PROJECT_<N>_GIT_EMAIL` needs `git`. `install.sh` warns about each and asks whether to set it up for that run, and `check.sh` reports them. On Omarchy the `omarchy` module stands in for `zsh`, `git`, `tmux` and `nvim`.
 
 ## Configuration
 
@@ -260,6 +262,43 @@ wm off         # stop both
 - AeroSpace starts at login (`start-at-login` in its config). Keep "Launch at login" off in HyprMac's Settings while you compare, and start it with `wm hyprmac`.
 - Once you have chosen, remove the other module from `DOTFILES_MODULES` and re-run `install.sh`: it removes that module's config and the `wm` command. Then uninstall the app (`brew uninstall --cask aerospace` and `brew uninstall borders`, or `brew uninstall --cask hyprmac`).
 
+## Omarchy
+
+The `omarchy` module adds this setup to [Omarchy](https://github.com/omacom/omarchy) and leaves the rest as Omarchy ships it. Its configs stay regular files: `install.sh` adds one marked line to some of them, which loads a file of this repo, and puts links under names that Omarchy does not use.
+
+```bash
+DOTFILES_MODULES="omarchy cli mermaid media claude keyboard-ua-ru"
+```
+
+After `./install.sh`, open a new terminal, and press `prefix q` in a tmux that was already running.
+
+| Part | Added | Stays Omarchy's |
+| --- | --- | --- |
+| bash | `config.sh`, PATH, all [commands](#commands), [projects](#projects), Claude accounts, [local extensions](#local-extensions) | Prompt, history, completion, zoxide |
+| tmux | `Ctrl-s` as the only prefix, `Ctrl-h/j/k/l` between panes and Neovim splits, the list of sessions with a waiting agent | All other keys, status bar, theme |
+| Neovim | The plugins (without notebooks), options and keys of `editor/nvim`, `NVIM_PLUGINS`, and the extras merged into `lazyvim.json` | LazyVim config, theme |
+| git | `~/.gitconfig` with your identity and per-project emails, the global ignore file | All other settings |
+| `keyboard-ua-ru` | The UA-RU layout with letters on both Option keys, `Ctrl-Space` to switch, Cyrillic bindings for tmux, Ghostty and Neovim | The other layouts, `Super-I` |
+
+- **Conflicts.** The module replaces `zsh`, `git`, `tmux`, `nvim`, `starship`, `sesh`, `ghostty`, `aerospace` and `hyprmac`. With one of them in the list, `install.sh` stops and names it. On any other system `omarchy` is skipped with a message.
+- **Packages** come from `omarchy pkg add`; openvpn for the `vpn` module is left to you.
+- **Not tried on a running Omarchy yet.** The module is written for Omarchy 4.6.1 and tested with copies of its stock files.
+
+**After a refresh.** Omarchy's commands that reset configs (`omarchy-refresh-config`, `omarchy-refresh-tmux`, `omarchy-refresh-hyprland`, `omarchy-nvim-refresh`, `omarchy-reinstall-configs`) write the stock files anew, without these additions. `./check.sh` then reports them as `LOST` or `MISSING`, and `./install.sh` puts them back.
+
+Good to know:
+
+- **Ports.** Omarchy does not include `lsof`, and without it the project commands free no ports: `omarchy pkg add lsof`.
+- **Aliases.** The git aliases of Oh My Zsh (`gst`, `gco`) do not exist in bash. Aliases in `PRETEST`, `PRE_CMD` and `WT_INSTALL` do not expand; use commands or functions there.
+- **Git settings.** What `git config --global` or `gh auth setup-git` writes into `~/.gitconfig` is moved to `~/.gitconfig.local` by the next `install.sh`. Only name and email always come from `config.sh`.
+- **LazyVim extras.** One of these extras that you turn off in `:LazyExtras` comes back with the next `install.sh`. Remove it from `NVIM_EXTRAS`, or from `editor/nvim/lazyvim.json` when the repo lists it.
+- **Clear screen.** `Ctrl-l` moves to the right pane in tmux; `prefix Ctrl-l` clears the screen.
+- **Layout choice.** `install.sh` selects `us,ua_ru` once. If you choose other layouts in Omarchy's menu later, it keeps your choice.
+- **Dictation.** With `keyboard-ua-ru`, Omarchy's dictation on right Option starts only after the key is held alone for a moment, because the key also types letters.
+- **Per-machine files.** `tmux.local.conf`, `ghostty.local.conf` and `starship.local.toml` are not loaded; change Omarchy's own files instead.
+
+`./uninstall.sh` takes the lines, links and extras out again and restores the layout choice from before, unless you have changed it since. Removing `omarchy` from `DOTFILES_MODULES` and re-running `install.sh` takes them out too.
+
 ## Commands
 
 `dotfiles` lists every custom command with its parameters: repo aliases, generated project and Claude commands, scripts, and your local extensions.
@@ -402,7 +441,7 @@ Configs are symlinked, so pulled changes apply at once. Re-running `install.sh` 
 2. Edit the tracked configs directly. They are symlinked, so changes are live and show up in `git diff`.
 3. Keep anything personal out of the repo: settings in `config.sh`, tokens in `.secrets`, code in a local extension dir.
 4. Add a tool as a module: link it with `link_if` in `lib/install/links.sh`, add its packages to `DEPS` in `lib/install/deps.sh`, check it in `check.sh`, and document it in `config.example.sh` and this README.
-5. Before pushing, run the tests: `docker build -f test/Dockerfile -t dotfiles-test . && docker run --rm dotfiles-test` (Linux fresh install) and `test/macos-dry-run.sh` (macOS).
+5. Before pushing, run the tests: `docker build -f test/Dockerfile -t dotfiles-test . && docker run --rm dotfiles-test` (Linux fresh install), `test/macos-dry-run.sh` (macOS, needs tmux) and `test/omarchy.sh` (the `omarchy` module, on Linux or macOS; the macOS dry run includes it).
 
 ## Troubleshooting
 
@@ -429,7 +468,7 @@ Configs are symlinked, so pulled changes apply at once. Re-running `install.sh` 
 ./uninstall.sh             # remove after one confirmation (--yes: no prompts)
 ```
 
-This removes every symlink into the repo, the generated files (`~/.gitconfig`, `~/.aliases.d`, the merged Starship and AeroSpace configs, HyprMac's config link, `~/.local/state/dotfiles`) and the Claude status line and bell hook entries it added, and asks before removing the UA-RU keyboard layout. It offers to restore the `.bak` backups `install.sh` made. Installed packages, Oh My Zsh, TPM, Claude account dirs and `~/.config/dotfiles` are kept.
+This removes every symlink into the repo, the generated files (`~/.gitconfig`, `~/.aliases.d`, the merged Starship and AeroSpace configs, HyprMac's config link, `~/.local/state/dotfiles`) and the Claude status line and bell hook entries it added, and asks before removing the UA-RU keyboard layout. On Omarchy it also removes what it added to [Omarchy's configs](#omarchy). It offers to restore the `.bak` backups `install.sh` made. Installed packages, Oh My Zsh, TPM, Claude account dirs, `~/.gitconfig.local` and `~/.config/dotfiles` are kept.
 
 ## Backups
 
@@ -437,6 +476,7 @@ Before changing anything, `install.sh` snapshots the untracked files into `~/.co
 
 - `config.sh`, `.secrets`, `local/` and the per-machine files (`starship.local.toml`, `aerospace.local.toml`, `hyprmac.local.json`, `tmux.local.conf`, `ghostty.local.conf`).
 - With the `claude` module: each account's `settings.json`, plus the Claude Desktop configs on macOS.
+- On Omarchy, in `omarchy/`: its configs that get a line, `lazyvim.json` and the keyboard layout choice.
 
 To restore, copy the files back and re-run `install.sh`.
 
@@ -446,8 +486,9 @@ To restore, copy the files back and re-run `install.sh`.
 install.sh, check.sh, uninstall.sh   install, verify, remove
 config.example.sh, .secrets.example  templates for ~/.config/dotfiles/config.sh and .secrets
 lib/dotfiles.sh                      config loading and module helpers (shared)
-lib/install/*.sh                     install phases: config, backup, deps, links, gitconfig,
-                                     projects, claude, keyboard, hooks
+lib/omarchy.sh                       include lines, LazyVim extras and layout choice on Omarchy
+lib/install/*.sh                     install phases: config, backup, deps, omarchy-withdraw,
+                                     links, omarchy, gitconfig, projects, claude, keyboard, hooks
 shell/                               .zshrc, aliases/ (incl. dotfiles command), templates/
 editor/nvim/                         Neovim (LazyVim) config
 tmux/                                .tmux.conf + optional includes (Cyrillic, F12 toggle)
@@ -456,9 +497,11 @@ prompt/                              Starship config
 git/                                 gitconfig template, global ignore
 tools/                               AeroSpace, HyprMac, wm (switches between them), sesh, vpn,
                                      Claude status line and bell hook
+omarchy/                             what is loaded into Omarchy's bash, tmux, Neovim and Hyprland,
+                                     UA-RU layout for XKB
 keyboards/                           UA-RU macOS keyboard layout
-test/                                Docker fresh-install test, macOS dry run
-.github/workflows/ci.yml             CI: ShellCheck, both tests
+test/                                Docker fresh-install test, macOS dry run, Omarchy checks
+.github/workflows/ci.yml             CI: ShellCheck, all tests
 docs/screenshots/                    images used in this README
 ```
 

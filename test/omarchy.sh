@@ -817,8 +817,10 @@ t copy-mode -t =one:
 press C-h
 eventually in_pane 1 || die "C-h does not leave a pane in copy mode"
 mkdir "$TMP/editor"
-ln -s "$(command -v cat)" "$TMP/editor/vim"
-t respawn-pane -k -t =one:.1 "echo started; exec '$TMP/editor/vim'"
+# A process named vim that leaves the terminal's echo on. Not a link to cat: in
+# newer Ubuntu that is one binary for all coreutils, which looks at its own name
+ln -s "$BASH" "$TMP/editor/vim"
+t respawn-pane -k -t =one:.1 "echo started; exec '$TMP/editor/vim' -c 'while read -r _; do :; done'"
 eventually shows one started || die "the editor did not start"
 press C-l
 eventually shows one '^L' || die "C-l does not reach Neovim"
