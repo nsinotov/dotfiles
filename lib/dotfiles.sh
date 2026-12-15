@@ -11,7 +11,7 @@ CONFIG_FILE="$DOTFILES_CONFIG_HOME/config.sh"
 SECRETS_FILE="$DOTFILES_CONFIG_HOME/.secrets"
 
 # Every tool is a module; nothing is set up unless listed in DOTFILES_MODULES:
-#   zsh git cli tmux nvim mermaid starship sesh ghostty aerospace hyprmac vpn media claude keyboard-ua-ru
+#   zsh git cli tmux nvim mermaid starship sesh ghostty aerospace hyprmac vpn media claude keyboard-ua-ru omarchy
 
 # load_config — source config.sh, then .secrets (both optional; later wins)
 load_config() {
@@ -28,6 +28,25 @@ load_config() {
 # module_enabled <name> — true when the module is listed in DOTFILES_MODULES
 module_enabled() {
   [[ " $DOTFILES_MODULES " == *" $1 "* ]]
+}
+
+# Module omarchy: my additions on top of Omarchy's own configs. Omarchy already
+# sets up the tools of OMARCHY_COVERS, so nothing has to ask for those modules;
+# the modules of OMARCHY_CONFLICTS would replace its configs.
+OMARCHY_COVERS="zsh git tmux nvim"
+OMARCHY_CONFLICTS="zsh git tmux nvim starship sesh ghostty aerospace hyprmac"
+
+# is_omarchy — true on Omarchy. Not read from /etc/os-release, which keeps the
+# name of Arch Linux ARM on Apple Silicon. Tests set OMARCHY_VERSION_FILE.
+is_omarchy() {
+  [ -e "${OMARCHY_VERSION_FILE:-/usr/share/omarchy/version}" ]
+}
+
+# module_covered <name> — true when the module is enabled, or when the module
+# omarchy stands in for it (only on Omarchy; elsewhere that module is skipped)
+module_covered() {
+  module_enabled "$1" && return 0
+  module_enabled omarchy && is_omarchy && [[ " $OMARCHY_COVERS " == *" $1 "* ]]
 }
 
 # missing_requirements — one "required|needed-by|reason" line per module that
@@ -47,19 +66,19 @@ missing_requirements() {
     done
   done
 
-  if ! module_enabled zsh; then
+  if ! module_covered zsh; then
     module_enabled claude && echo "zsh|claude|Claude account functions are loaded by .zshrc"
     [ "$has_projects" = true ] && echo "zsh|projects|PROJECT_<N>_* commands are loaded by .zshrc"
     [ "$has_local_sh" = true ] && echo "zsh|local extensions|local *.sh files are sourced by .zshrc"
   fi
-  if ! module_enabled tmux; then
+  if ! module_covered tmux; then
     module_enabled sesh && echo "tmux|sesh|the sesh picker is a tmux binding (prefix+t)"
     [ "$has_tmux_windows" = true ] && echo "tmux|projects|PROJECT_<N>_TMUX_WINDOWS creates tmux sessions"
   fi
-  if ! module_enabled nvim; then
+  if ! module_covered nvim; then
     module_enabled mermaid && echo "nvim|mermaid|diagrams are rendered inside Neovim"
   fi
-  if ! module_enabled git && [ "$has_git_emails" = true ]; then
+  if ! module_covered git && [ "$has_git_emails" = true ]; then
     echo "git|projects|PROJECT_<N>_GIT_EMAIL is applied through the generated ~/.gitconfig"
   fi
   return 0

@@ -4,6 +4,9 @@
 # shellcheck source=lib/dotfiles.sh
 source "$DOTFILES_DIR/lib/dotfiles.sh"
 
+# Already true on a real Omarchy; a test can fake one on a Mac
+if is_omarchy; then OS=Linux; fi
+
 # First run: create both files from the templates, then stop so the user can
 # fill in the git identity and pick modules before anything is generated
 if [ ! -f "$CONFIG_FILE" ] && [ ! -f "$SECRETS_FILE" ]; then
@@ -37,6 +40,28 @@ if [ -z "$DOTFILES_MODULES" ]; then
   exit 1
 fi
 
+# The module omarchy works only on Omarchy; elsewhere the run goes on without it
+if module_enabled omarchy && ! is_omarchy; then
+  info "Module 'omarchy'" "skipped (this system is not Omarchy)"
+  other_modules=""
+  for module in $DOTFILES_MODULES; do
+    [ "$module" = omarchy ] || other_modules="$other_modules $module"
+  done
+  DOTFILES_MODULES="${other_modules# }"
+fi
+
+# omarchy replaces these modules: enabling both would set the same tool up twice
+if module_enabled omarchy; then
+  conflicts=""
+  for module in $OMARCHY_CONFLICTS; do
+    module_enabled "$module" && conflicts="$conflicts $module"
+  done
+  if [ -n "$conflicts" ]; then
+    fail "Module 'omarchy' conflicts with:$conflicts" "remove one side from DOTFILES_MODULES in $CONFIG_FILE"
+    exit 1
+  fi
+fi
+
 # Modules needed by other modules or configured features: warn and offer to
 # add them for this run (add them to config.sh to stop the prompt)
 added_modules=""
@@ -57,7 +82,7 @@ if [ -n "$added_modules" ]; then
 fi
 info "Modules" "$DOTFILES_MODULES"
 
-if module_enabled git &&
+if module_covered git &&
    { [ -z "${GIT_USER_NAME:-}" ] || [ -z "${GIT_USER_EMAIL:-}" ] ||
      [ "$GIT_USER_EMAIL" = "your@email.com" ]; }; then
   fail "Git identity not set" "fill in GIT_USER_NAME / GIT_USER_EMAIL in $CONFIG_FILE"
