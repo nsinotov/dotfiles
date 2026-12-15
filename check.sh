@@ -35,6 +35,8 @@ done
 
 # shellcheck source=lib/dotfiles.sh
 source "$DOTFILES_DIR/lib/dotfiles.sh"
+# shellcheck source=lib/omarchy.sh
+source "$DOTFILES_DIR/lib/omarchy.sh"
 load_config
 
 # ------------------------------------
@@ -235,6 +237,26 @@ for local_dir in $DOTFILES_LOCAL_DIRS; do
     warn "MISSING: local extensions dir $local_dir"
   fi
 done
+
+# ------------------------------------
+# Check the include lines in Omarchy's configs (module: omarchy)
+# ------------------------------------
+
+if module_enabled omarchy && is_omarchy; then
+  echo ""
+  info "=== Omarchy ==="
+  echo ""
+
+  while IFS='|' read -r file _ line module; do
+    include_wanted "$module" || continue
+    case "$(include_state "$file" "$line")" in
+      ok) success "OK: $file (include line)" ;;
+      lost) warn "LOST: $file has no include line (run install.sh)" ;;
+      stale) warn "STALE: $file has another include line (run install.sh)" ;;
+      nofile) warn "MISSING: $file (restore Omarchy's file, then run install.sh)" ;;
+    esac
+  done <<< "$(omarchy_includes)"
+fi
 
 # ------------------------------------
 # Check Claude Code accounts (module: claude)

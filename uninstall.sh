@@ -110,6 +110,7 @@ links="$(
     find "$HOME" -maxdepth 1 -type l
     [ -d "$HOME/.config" ] && find "$HOME/.config" -maxdepth 3 -type l
     [ -d "$HOME/bin" ] && find "$HOME/bin" -maxdepth 1 -type l
+    true  # a missing dir is not an error
   } 2>/dev/null | while IFS= read -r link; do
     if [[ "$(readlink "$link")" == "$DOTFILES_DIR"/* ]]; then
       printf '%s\n' "$link"
@@ -148,6 +149,8 @@ fi
 
 # shellcheck source=lib/dotfiles.sh
 source "$DOTFILES_DIR/lib/dotfiles.sh"
+# shellcheck source=lib/omarchy.sh
+source "$DOTFILES_DIR/lib/omarchy.sh"
 load_config
 
 # HyprMac's config links to a generated file in the state dir removed below
@@ -155,6 +158,18 @@ if [ -L "$HYPRMAC_CONFIG_LINK" ] && [ "$(readlink "$HYPRMAC_CONFIG_LINK")" = "$H
   remove_path "$HYPRMAC_CONFIG_LINK"
   restore_backup "$HYPRMAC_CONFIG_LINK"
 fi
+
+# Include lines in Omarchy's configs, whatever the modules are now
+while IFS='|' read -r file _; do
+  include_present "$file" || continue
+  if [ "$DRY_RUN" = true ]; then
+    info "$file" "would remove the include line"
+  elif include_remove "$file"; then
+    success "$file" "include line removed"
+  else
+    info "$file" "the include line could not be removed"
+  fi
+done <<< "$(omarchy_includes)"
 
 state_dir="${XDG_STATE_HOME:-$HOME/.local/state}/dotfiles"
 [ -d "$state_dir" ] && remove_path "$state_dir"

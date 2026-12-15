@@ -59,6 +59,16 @@ if [ "$TEST_MODE" = false ]; then
     fi
   fi
 
+  # Omarchy's configs that get an include line, or are about to lose it
+  if is_omarchy; then
+    while IFS='|' read -r _file _; do
+      if module_enabled omarchy || include_present "$_file"; then
+        _backup_file "$_file"                                          "omarchy/${_file#"$HOME/"}"
+      fi
+    done <<< "$(omarchy_includes)"
+    unset _file
+  fi
+
   echo ""
   success "Backup saved to $_BACKUP_DIR" ""
 

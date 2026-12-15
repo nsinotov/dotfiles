@@ -77,6 +77,8 @@ source "$DOTFILES_DIR/lib/install/backup.sh"
 source "$DOTFILES_DIR/lib/install/deps.sh"
 # shellcheck source=lib/install/links.sh
 source "$DOTFILES_DIR/lib/install/links.sh"
+# shellcheck source=lib/install/omarchy.sh
+source "$DOTFILES_DIR/lib/install/omarchy.sh"
 # shellcheck source=lib/install/gitconfig.sh
 source "$DOTFILES_DIR/lib/install/gitconfig.sh"
 # shellcheck source=lib/install/projects.sh

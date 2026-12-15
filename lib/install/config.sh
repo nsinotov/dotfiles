@@ -3,6 +3,8 @@
 
 # shellcheck source=lib/dotfiles.sh
 source "$DOTFILES_DIR/lib/dotfiles.sh"
+# shellcheck source=lib/omarchy.sh
+source "$DOTFILES_DIR/lib/omarchy.sh"
 
 # Already true on a real Omarchy; a test can fake one on a Mac
 if is_omarchy; then OS=Linux; fi
