@@ -8,7 +8,7 @@
 # Secrets are referenced by variable name and read from .secrets at runtime,
 # so the generated file never contains a token.
 
-{ module_enabled claude && module_enabled zsh; } || return 0
+{ module_enabled claude && module_covered zsh; } || return 0
 
 echo ""
 echo "Generating Claude Code accounts..."

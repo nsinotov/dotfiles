@@ -75,7 +75,11 @@ feature_link "$nested_toggle" "$DOTFILES_DIR/tmux/nested-toggle.conf" "$HOME/.co
 [ "$TEST_MODE" = false ] && rm -f "${XDG_STATE_HOME:-$HOME/.local/state}/dotfiles/modules"
 
 # Git's default global ignore path, so a personal ~/.gitignore stays untouched
-link_if git      "$DOTFILES_DIR/git/.gitignore"               "$HOME/.config/git/ignore"
+if module_covered git; then
+  link_file "$DOTFILES_DIR/git/.gitignore" "$HOME/.config/git/ignore"
+else
+  link_if git "$DOTFILES_DIR/git/.gitignore" "$HOME/.config/git/ignore" # removes an old link
+fi
 # Migration: drop the old ~/.gitignore link from earlier versions of this repo
 if [ "$TEST_MODE" = false ] && [ -L "$HOME/.gitignore" ] &&
    [ "$(readlink "$HOME/.gitignore")" = "$DOTFILES_DIR/git/.gitignore" ]; then

@@ -5,7 +5,9 @@
 # Runs install.sh in a temporary home that holds Omarchy's stock files
 # (test/fixtures/omarchy). A version file stands in for Omarchy itself, and
 # stubs that only log stand in for its command and for everything that could
-# change the machine. Needs git and jq.
+# change the machine. Needs git, jq and tmux.
+
+# shellcheck disable=SC2088  # "~" in messages is display text, not a path
 
 set -euo pipefail
 
@@ -17,9 +19,20 @@ fi
 
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
 FIXTURES="$REPO/test/fixtures/omarchy"
-TMP="$(mktemp -d)"
+TMP="$(cd "$(mktemp -d)" && pwd -P)" # git compares real paths; macOS's temp dir is behind a link
 LOG="$TMP/output.log"
-trap 'rm -rf "$TMP"' EXIT
+# A tmux server of its own: the default socket lives in the temp dir
+mkdir "$TMP/t"
+export TMUX_TMPDIR="$TMP/t" SHELL=/bin/sh
+cleanup() {
+  local pid
+  # Only children of this script that still run, so never a reused PID
+  for pid in $(jobs -rp); do kill "$pid" 2> /dev/null || true; done
+  # By its path, so this can never be the user's server
+  tmux -S "$TMP/t/tmux-$(id -u)/default" kill-server 2> /dev/null || true
+  rm -rf "$TMP"
+}
+trap cleanup EXIT
 
 step() { printf '\n\033[1;34m== %s ==\033[0m\n' "$1"; }
 pass() { printf '\033[1;32m✓ %s\033[0m\n' "$1"; }
@@ -93,6 +106,38 @@ failing() {
   chmod +x "$HOME.stubs/$1"
   case "$PATH" in "$HOME.stubs:"*) ;; *) PATH="$HOME.stubs:$PATH" ;; esac
 }
+
+# in_bash <code> — run the code in an interactive bash, which reads ~/.bashrc
+in_bash() { OMARCHY_PATH="$TMP/omarchy" "$BASH" -i -c "$1" < /dev/null; }
+
+# What my files meet in Omarchy's rc: an alias bash expands while it reads a
+# function (cd as in Omarchy, with zoxide), an editor and a late ~/.local/bin
+mkdir -p "$TMP/omarchy/default/bash"
+cat > "$TMP/omarchy/default/bash/rc" <<'RC'
+alias ls='eza -lh'
+alias cd=zd
+zd() {
+  echo "zd $*" >> "$CALLS"
+  if [ $# = 0 ]; then builtin cd ~; elif [ -d "$1" ]; then builtin cd "$1"; else z "$@"; fi
+}
+export EDITOR=stock-editor
+PATH="$PATH:$HOME/.local/bin"
+RC
+
+# Shell code for tests of the port commands: whatever they find, no signal
+# leaves for a process that is not in $killable
+bounded_kill='
+kill() {
+  local arg
+  for arg in "$@"; do
+    case " -0 -9 $killable " in
+      *" $arg "*) ;;
+      *) echo "refused kill $*" >> "$CALLS"; return 1 ;;
+    esac
+  done
+  builtin kill "$@"
+}
+'
 
 # ------------------------------------
 # Checks
@@ -359,5 +404,366 @@ config "cli"
 "$BASH" "$REPO/install.sh" --dry-run > "$LOG" 2>&1 < /dev/null || die "the dry run failed"
 cmp "$TMP/a" "$HOME/.bashrc" || die "the dry run removed the include of a disabled module"
 pass "only build/ changes in a dry run, nothing outside Omarchy"
+
+step "Commands load in bash"
+new_home
+config "omarchy cli claude media"
+mkdir -p "$HOME/.local/bin" "$HOME/bin" "$HOME/path-a" "$HOME/path-b" "$HOME/.config/dotfiles/local/bin"
+cat >> "$HOME/.config/dotfiles/config.sh" <<'CONFIG'
+PROJECT_1_WT_REPO="$HOME/acme/core"
+PROJECT_1_WT_INSTALL="touch installed"
+PROJECT_1_TMUX_WINDOWS="bash:2:tiled code:1"
+PROJECT_1_APP="echo \"it's the app\""
+PROJECT_2_NAME=shop
+PROJECT_2_APP="show-args app"
+PROJECT_2_APP_PORT=3001
+PROJECT_2_API="show-args api"
+PROJECT_2_API_PORT=3002
+PROJECT_2_TEST="show-args test"
+PROJECT_2_PRETEST="test ! -e ~/pretest-fails"
+PROJECT_3_NAME=site
+PROJECT_3_APP="show-args site"
+PROJECT_3_APP_PORT=3003
+CLAUDE_ACCOUNT_1_SECRET_ENV="CI_ACCOUNT_TOKEN=CI_CLAUDE_TOKEN"
+CI_PUBLIC_ONE=one
+CI_PUBLIC_TWO=two
+DOTFILES_EXPORT="CI_PUBLIC_ONE CI_PUBLIC_TWO"
+DOTFILES_PATH="$HOME/path-a $HOME/missing $HOME/path-b"
+CONFIG
+echo 'CI_CLAUDE_TOKEN=claude-secret-value' > "$HOME/.config/dotfiles/.secrets"
+printf '#!/bin/sh\nprintf "<%%s>" "$@"\n' > "$HOME/path-a/show-args"
+chmod +x "$HOME/path-a/show-args"
+echo 'ci-local() { cd ~; }' > "$HOME/.config/dotfiles/local/ci.sh"
+echo 'touch "$HOME/hook-sourced"' > "$HOME/.config/dotfiles/local/install.sh"
+printf '#!/bin/sh\necho "claude ${CLAUDE_CONFIG_DIR##*/} $CI_ACCOUNT_TOKEN $*"\n' > "$HOME/.config/dotfiles/local/bin/claude"
+chmod +x "$HOME/.config/dotfiles/local/bin/claude"
+run_install > "$LOG" 2>&1 || die "install failed"
+grep -q 'source ~/.bashrc' "$LOG" || die "install.sh does not name ~/.bashrc at the end"
+for c in dotfiles gs gamend tmux-session claude claude-work acme-app acme-wt-new acme-wt-done acme-wt-ls \
+  compress-pdf ci-local; do
+  in_bash "type $c" > "$LOG" 2>&1 || die "$c is not defined in bash"
+done
+in_bash "dotfiles tmux-session" > "$LOG" 2>&1 || die "dotfiles failed"
+grep -q '^tmux-session ' "$LOG" || die "dotfiles hides the tmux commands"
+[ "$(in_bash acme-app 2> "$LOG")" = "it's the app" ] || die "a project alias broke"
+[[ "$(in_bash 'claude a "b c"' 2> "$LOG")" == *"claude .claude-work claude-secret-value a b c" ]] ||
+  die "the default account does not get its config dir, secret and arguments"
+[ ! -e "$HOME/hook-sourced" ] || die "bash sourced the local install.sh hook"
+pass "static, generated and local commands"
+
+# With zoxide, Omarchy's cd may jump to another directory than the one named
+for c in acme-wt-new acme-wt-done tmux-session; do
+  in_bash "declare -f $c" > "$LOG" 2>&1 || die "$c is not a function"
+  if grep -qw zd "$LOG"; then die "Omarchy's alias for cd got into $c"; fi
+done
+in_bash 'declare -f ci-local' > "$LOG" 2>&1
+grep -qw zd "$LOG" || die "a local file does not see Omarchy's aliases"
+: > "$CALLS"
+in_bash 'cd ~/path-a' > "$LOG" 2>&1
+grep -qx "zd $HOME/path-a" "$CALLS" || die "Omarchy's aliases are off at the prompt"
+"$BASH" --noprofile --norc -c '. "$1"; ! shopt -q expand_aliases' _ "$REPO/omarchy/bashrc.sh" > "$LOG" 2>&1 ||
+  die "aliases were turned on in a shell that had them off"
+pass "Omarchy's aliases stay out of my functions and work at the prompt"
+
+local_bin="$HOME/.config/dotfiles/local/bin"
+bash_path="$(in_bash 'echo "$PATH"' 2> "$LOG")"
+[[ "$bash_path" == "$HOME/.local/bin:$HOME/bin:$local_bin:$HOME/path-a:$HOME/path-b:$TMP/bin:"* ]] ||
+  die "PATH order: $bash_path"
+[ "$(tr ':' '\n' <<< "$bash_path" | grep -cxF "$HOME/.local/bin")" = 1 ] || die "~/.local/bin is on PATH twice"
+in_bash env > "$LOG" 2>&1
+grep -qx 'CI_PUBLIC_ONE=one' "$LOG" || die "the first name in DOTFILES_EXPORT was not exported"
+grep -qx 'CI_PUBLIC_TWO=two' "$LOG" || die "the second name in DOTFILES_EXPORT was not exported"
+if grep -Eq 'claude-secret-value|^DOTFILES_MODULES=' "$LOG"; then die "an unlisted variable was exported"; fi
+if grep -r --exclude=.secrets 'claude-secret-value' "$HOME"; then die "a secret is in another file than .secrets"; fi
+grep -qx 'EDITOR=stock-editor' "$LOG" || die "Omarchy's editor was replaced"
+pass "PATH order, and only DOTFILES_EXPORT is exported"
+
+# .bashrc ends with my line: another status would mark the first prompt
+echo 'return 1' > "$HOME/.config/dotfiles/local/zz.sh"
+[ "$(in_bash '. ~/.bashrc; echo $?' 2> "$LOG")" = 0 ] || die "a failing local file reaches the prompt"
+mv "$HOME/.aliases.d" "$HOME/.config/dotfiles" "$TMP/"
+"$BASH" --noprofile --norc -c '. "$1"' _ "$REPO/omarchy/bashrc.sh" > "$LOG" 2>&1 || die "bashrc.sh fails in an empty home"
+[ ! -s "$LOG" ] || die "bashrc.sh is not silent in an empty home"
+mv "$TMP/.aliases.d" "$HOME/"
+mv "$TMP/dotfiles" "$HOME/.config/"
+pass "status 0 whatever happens inside"
+
+step "Worktree commands and tmux sessions in bash"
+git init -q --bare "$HOME/origin.git"
+git init -q "$HOME/acme/core"
+git -C "$HOME/acme/core" commit -q --allow-empty -m init
+git -C "$HOME/acme/core" remote add origin "$HOME/origin.git"
+git -C "$HOME/acme/core" push -q origin HEAD:main
+: > "$CALLS"
+in_bash "acme-wt-new demo" > "$LOG" 2>&1 || die "wt-new failed"
+[ "$(git -C "$HOME/acme/acme-demo" branch --show-current)" = demo ] || die "wt-new made no worktree"
+[ -e "$HOME/acme/acme-demo/installed" ] || die "wt-new did not run the install command in the worktree"
+[ "$(tmux list-windows -t =acme-demo -F '#{window_name}:#{window_panes}' | xargs)" = "bash:2 code:1" ] ||
+  die "wt-new made no session with the configured windows"
+[ "$(in_bash acme-wt-ls 2> "$LOG")" = demo ] || die "wt-ls does not list the worktree"
+git -C "$HOME/acme/acme-demo" commit -q --allow-empty -m demo
+git -C "$HOME/acme/acme-demo" push > "$LOG" 2>&1 || die "the first push from a new worktree is refused"
+[ "$(git -C "$HOME/origin.git" rev-parse demo)" = "$(git -C "$HOME/acme/acme-demo" rev-parse HEAD)" ] ||
+  die "the push did not create the branch on origin"
+in_bash "acme-wt-done demo" > "$LOG" 2>&1 || die "wt-done failed"
+[ ! -e "$HOME/acme/acme-demo" ] || die "wt-done left the worktree"
+if git -C "$HOME/acme/core" rev-parse -q --verify demo > /dev/null; then die "wt-done left the branch"; fi
+if tmux has-session -t =acme-demo 2> /dev/null; then die "wt-done left the session"; fi
+# There is no terminal to attach to, so only the session counts
+in_bash "tmux-session ~/acme/core 'one:2 two:1'" > "$LOG" 2>&1 || true
+[ "$(tmux list-windows -t =core -F '#{window_name}:#{window_panes}' | xargs)" = "one:2 two:1" ] ||
+  die "tmux-session made no session with the given windows"
+tmux kill-server
+if grep '^zd' "$CALLS"; then die "a command of mine ran Omarchy's cd"; fi
+pass "wt-new, wt-ls, wt-done and tmux-session"
+
+step "Freeing a port spares systemd"
+# systemd --user adopts orphaned servers; killing it would end the desktop session.
+# The "listener" is a sleep. Its parent takes it along on TERM, outlives it
+# otherwise, and ends by itself after a minute at the latest
+sh -c 'sleep 60 & trap "kill $! 2> /dev/null; exit" TERM; echo $! > "$1.new"; mv "$1.new" "$1"; wait; exec sleep 60' \
+  _ "$TMP/listener" > /dev/null 2>&1 < /dev/null &
+port_parent=$!
+for _ in 1 2 3 4 5 6 7 8 9 10; do [ -e "$TMP/listener" ] || sleep 0.2; done
+port_listener="$(cat "$TMP/listener")" || die "the listener did not start"
+killable="$port_listener $port_parent"
+export port_parent port_listener killable
+# The stubs know these two processes only, and the walk ends above the parent
+failing lsof 'kill -0 "$port_listener" 2> /dev/null || exit 1; echo "$port_listener"; exit 0'
+failing ps 'case "$2 $4" in
+  "ppid= $port_listener") echo "$port_parent" ;;
+  "ppid= $port_parent") echo 1 ;;
+  "comm= $port_parent") echo systemd ;;
+esac
+exit 0'
+"$BASH" --noprofile --norc -c "$bounded_kill"'
+  . "$HOME/.aliases.d/_port-helpers.sh"
+  _free_port 3000' > "$LOG" 2>&1 || true # its status is that of the last check of the port
+if grep '^refused' "$CALLS"; then die "_free_port signals a process it was not told about"; fi
+if kill -0 "$port_listener" 2> /dev/null; then die "_free_port left the listener"; fi
+[ "$(jobs -rp)" = "$port_parent" ] || die "_free_port killed systemd, the parent of the listener"
+kill "$port_parent"
+wait "$port_parent" 2> /dev/null || true
+pass "the listener is stopped, its parent systemd is not"
+
+step "Port, test and stop commands in bash"
+# The stubs know one listener on one port and one orphan of any command
+failing lsof '[ "$2" = ":$busy_port" ] && kill -0 "$port_listener" 2> /dev/null || exit 1; echo "$port_listener"; exit 0'
+failing pgrep 'echo "pgrep $*" >> "$CALLS"; kill -0 "$port_orphan" 2> /dev/null || exit 1; echo "$port_orphan"; exit 0'
+failing ps '[ "$2" != ppid= ] || echo 1; exit 0'
+# on_port <port> <command line> — run it in bash while the two processes exist
+on_port() {
+  sleep 60 > /dev/null 2>&1 &
+  port_listener=$!
+  sleep 60 > /dev/null 2>&1 &
+  port_orphan=$!
+  busy_port="$1" killable="$port_listener $port_orphan"
+  export busy_port port_listener port_orphan killable
+  : > "$CALLS"
+  in_bash "$bounded_kill$2" > "$LOG" 2>&1 || die "$2 failed"
+  if grep '^refused' "$CALLS"; then die "$2 signals a process it was not told about"; fi
+  [ -z "$(jobs -rp)" ] || die "$2 left the listener or the orphan"
+}
+on_port 3003 "site-app 'a b'"
+grep -qF '<site><a b>' "$LOG" || die "the app command did not run with its arguments"
+grep -qx 'pgrep -f show-args site a b' "$CALLS" || die "the app command does not look for its own orphans"
+on_port 3001 shop-app
+grep -qF '<app>' "$LOG" || die "the app command did not run after its pretest"
+grep -q '^pgrep -f .*show-args app$' "$CALLS" || die "the app runs outside _run_on_port when it has a pretest"
+[ "$(in_bash "${bounded_kill}shop-test 'a b'" 2> "$LOG")" = '<test><a b>' ] || die "the test command did not run"
+on_port 3002 shop-stop # the second of its two ports
+grep -q 'App and API servers stopped' "$LOG" || die "the stop command did not finish"
+[ "$(grep '^pgrep' "$CALLS")" = "pgrep -f show-args app
+pgrep -f show-args api" ] || die "the stop command does not look for the orphans of both servers"
+touch "$HOME/pretest-fails"
+killable="" # the two processes are gone, their PIDs may be reused
+for c in shop-app shop-test; do
+  if in_bash "$bounded_kill$c" > "$LOG" 2>&1; then die "$c hides a failed pretest"; fi
+  if grep -qF '<' "$LOG"; then die "$c ran after a failed pretest"; fi
+done
+if grep '^refused' "$CALLS"; then die "a command signals a process it was not told about"; fi
+pass "-app with and without a pretest, -test and -stop"
+
+step "Git: identity and ignore file only"
+[ "$(git config --global user.name)" = "CI Tester" ] || die "identity"
+if git config --file "$HOME/.gitconfig" --get init.defaultBranch; then die "my defaults override Omarchy's"; fi
+[ "$(git config --file "$HOME/.gitconfig" --name-only --list | sort | xargs)" = \
+  "include.path includeif.gitdir:$HOME/acme/.path user.email user.name" ] || die "more than the identity in ~/.gitconfig"
+[ "$(readlink "$HOME/.config/git/ignore")" = "$REPO/git/.gitignore" ] || die "ignore file"
+git init -q "$HOME/acme/x"
+[ "$(git -C "$HOME/acme/x" config user.email)" = "acme@example.com" ] || die "includeIf"
+"$BASH" "$REPO/check.sh" > "$LOG" 2>&1 || die "check.sh failed"
+for line in ".config/git/ignore → repo" "~/.gitconfig (generated)" "~/.aliases.d/ (" "claude-accounts.sh"; do
+  grep -qF "$line" "$LOG" || die "check.sh does not check $line"
+done
+pass "identity, includeIf, the local include and the ignore file"
+
+step "A home that had the modules zsh and git"
+new_home
+config "zsh git cli claude"
+run_install > "$LOG" 2>&1 || die "install failed"
+grep -q 'source ~/.zshrc' "$LOG" || die "install.sh does not name ~/.zshrc with the module zsh"
+git config --file "$HOME/.gitconfig" --get init.defaultBranch > /dev/null || die "the module git lost its settings"
+config "omarchy cli claude"
+run_install > "$LOG" 2>&1 || die "install failed"
+[ ! -L "$HOME/.zshrc" ] || die ".zshrc is still linked"
+if git config --file "$HOME/.gitconfig" --get init.defaultBranch; then die "the settings of the module git stayed"; fi
+[ -L "$HOME/.config/git/ignore" ] || die "the ignore file was unlinked"
+in_bash "type claude-work" > "$LOG" 2>&1 || die "claude-work is gone"
+[ -z "$(find "$HOME" -name '*.bak.*')" ] || die "a generated file was kept as a backup"
+config "cli"
+run_install > "$LOG" 2>&1 || die "install failed"
+[ ! -L "$HOME/.config/git/ignore" ] || die "the ignore file stays linked without git and omarchy"
+pass "replaced on the next run"
+
+step "Settings of other tools in the generated ~/.gitconfig"
+new_home
+config "zsh git cli"
+run_install > "$LOG" 2>&1 || die "install failed"
+git config --global push.default simple # my change of a setting of the module git
+git config --global user.email other@example.com
+sed -i.x 's/PROJECT_1_NAME=acme/PROJECT_1_NAME=renamed/; s/"zsh git cli"/"omarchy cli"/' "$HOME/.config/dotfiles/config.sh"
+mkdir "$HOME/private"
+printf '[core]\n\teditor = vi\n' > "$HOME/private/gitconfig"
+ln -s private/gitconfig "$HOME/.gitconfig.local"
+run_install > "$LOG" 2>&1 || die "install failed"
+[ "$(git config --file "$HOME/.gitconfig.local" --list)" = "core.editor=vi
+push.default=simple" ] || die "~/.gitconfig.local must get my change, and nothing that install.sh wrote"
+[ "$(git config --global user.email)" = ci@example.com ] || die "config.sh is not the source of the identity"
+pass "after the module git only my own change is moved"
+
+# What "gh auth setup-git" writes: an empty helper resets the inherited ones
+for host in github.com gist.github.com; do
+  git config --global --add "credential.https://$host.helper" ""
+  git config --global --add "credential.https://$host.helper" '!/usr/bin/gh auth git-credential'
+done
+git config --global core.editor ' my "editor" # \x'
+printf '[merge "own"]\n\tdriver = true\n\trecursive\n[include]\n\tpath = ~/mine\n' >> "$HOME/.gitconfig"
+# settings <file> — its settings for the keys above, with every value as it is
+settings() { git config --file "$1" --list -z | tr '\0\n' '\n=' | grep -E '^(credential|merge)|mine$|my '; }
+settings "$HOME/.gitconfig" | sed 's/^merge.own.recursive$/&=true/' > "$TMP/a"
+[ "$(wc -l < "$TMP/a" | tr -d ' ')" = 8 ] || die "the test wrote other settings than it thinks"
+cp "$HOME/.gitconfig" "$TMP/gitconfig"
+snapshot > "$TMP/c"
+"$BASH" "$REPO/install.sh" --dry-run > "$LOG" 2>&1 < /dev/null || die "the dry run failed"
+snapshot > "$TMP/d"
+cmp "$TMP/c" "$TMP/d" || die "the dry run changed a file in the home"
+run_install > "$LOG" 2>&1 || die "install failed"
+settings "$HOME/.gitconfig.local" > "$TMP/b"
+diff <(sort "$TMP/a") <(sort "$TMP/b") || die "a setting was lost or changed on its way to ~/.gitconfig.local"
+for host in github.com gist.github.com; do
+  [ "$(git config --file "$HOME/.gitconfig.local" --get-all "credential.https://$host.helper")" = "
+!/usr/bin/gh auth git-credential" ] || die "the order of the credential helpers changed"
+done
+grep -q 'credential\.….helper .*moved to ~/.gitconfig.local' "$LOG" || die "the move is not reported"
+if grep -q 'git-credential' "$LOG"; then die "a value is printed"; fi
+[ "$(git config --global --includes core.editor)" = ' my "editor" # \x' ] || die "an older value wins in ~/.gitconfig.local"
+if grep -Eq 'credential|merge|mine' "$HOME/.gitconfig"; then die "a moved setting is still in ~/.gitconfig"; fi
+[ "$(readlink "$HOME/.gitconfig.local")" = private/gitconfig ] || die "the link ~/.gitconfig.local was replaced"
+pass "moved as they were, through the link"
+
+cp "$HOME/private/gitconfig" "$TMP/a"
+run_install > "$LOG" 2>&1 || die "install failed"
+cmp "$TMP/a" "$HOME/private/gitconfig" || die "a second run changed ~/.gitconfig.local"
+cp "$TMP/gitconfig" "$HOME/.gitconfig" # the other tool writes the same again
+run_install > "$LOG" 2>&1 || die "install failed"
+cmp "$TMP/a" "$HOME/private/gitconfig" || die "a setting that is already there was added again"
+"$BASH" "$REPO/uninstall.sh" --yes > "$LOG" 2>&1 || die "uninstall failed"
+cmp "$TMP/a" "$HOME/private/gitconfig" || die "uninstall changed ~/.gitconfig.local"
+pass "nothing twice, kept by uninstall.sh"
+
+run_install > "$LOG" 2>&1 || die "install failed"
+git config --global alias.keep status
+cp "$HOME/.gitconfig" "$TMP/a"
+touch "$HOME/.gitconfig.local.lock" "$HOME/private/gitconfig.lock" # git cannot write the file now
+run_install > "$LOG" 2>&1 || die "install failed"
+cmp "$TMP/a" "$HOME/.gitconfig" || die "~/.gitconfig was overwritten before its settings were saved"
+grep -q 'gitconfig.*not changed' "$LOG" || die "the failure is not reported"
+rm "$HOME/.gitconfig.local.lock" "$HOME/private/gitconfig.lock" "$HOME/.gitconfig.local"
+run_install > "$LOG" 2>&1 || die "install failed"
+[ "$(git config --file "$HOME/.gitconfig.local" --list)" = "alias.keep=status" ] || die "a missing ~/.gitconfig.local was not created"
+failing mktemp 'case "$1" in -d) d="$(PATH="${PATH#*:}" mktemp -d)"; mkdir "$d/old" "$d/new"; echo "$d"; exit ;; esac'
+git config --global alias.keep log
+cp "$HOME/.gitconfig" "$TMP/a"
+run_install > "$LOG" 2>&1 || die "install failed"
+rm "$HOME.stubs/mktemp"
+cmp "$TMP/a" "$HOME/.gitconfig" || die "~/.gitconfig was overwritten although the comparison could not be written"
+pass "a failed write keeps ~/.gitconfig"
+
+git config --global --unset alias.keep
+rm "$HOME/.gitconfig.local"
+# The shell expands an unquoted "~", so git may store any of the three
+for path in "~/.gitconfig.local" "$HOME/.gitconfig.local" .gitconfig.local; do
+  git config --global --add include.path "$path"
+  git config --global --add "includeIf.gitdir:~/acme/.path" "$path"
+done
+run_install > "$LOG" 2>&1 || die "install failed"
+git -C "$HOME" config --global --includes --list > "$LOG" 2>&1 || die "git fails: ~/.gitconfig.local includes itself"
+[ ! -e "$HOME/.gitconfig.local" ] || die "an include of ~/.gitconfig.local was moved into it"
+printf '[user]\n\tname = Mine\n' > "$HOME/.gitconfig-mine"
+git config --global "includeIf.gitdir:~/mine/.path" "~/.gitconfig-mine"
+git config --global "includeIf.gitdir:~/gone/.path" "~/.gitconfig-gone" # no such file
+git config --global "includeIf.gitdir:~/acme/.path" "~/.gitconfig-acme" # of the renamed project
+run_install > "$LOG" 2>&1 || die "install failed"
+[ "$(git config --file "$HOME/.gitconfig.local" --list)" = "includeif.gitdir:~/mine/.path=~/.gitconfig-mine" ] ||
+  die "only the includeIf of a hand-written file must be moved"
+pass "includes: the local file never into itself, my own includeIf kept"
+
+git config --global "url.https://x:TOKEN@example.com/.insteadOf" https://example.com/
+run_install > "$LOG" 2>&1 || die "install failed"
+git config --file "$HOME/.gitconfig.local" --get "url.https://x:TOKEN@example.com/.insteadOf" > /dev/null ||
+  die "the url setting was not moved"
+if grep -q TOKEN "$LOG"; then die "a token in the name of a setting is printed"; fi
+grep -q 'url\.….insteadof .*moved' "$LOG" || die "the move of the url setting is not reported"
+# bash 5 takes the NUL after an incomplete character into the value
+printf '[alias]\n\tcafe = caf\351\n\tafter = status\n' >> "$HOME/.gitconfig"
+LC_ALL="$utf8" run_install > "$LOG" 2>&1 || die "install failed"
+[ "$(git config --file "$HOME/.gitconfig.local" --get alias.after)" = status ] || die "a setting after one that is not UTF-8 was lost"
+git config --file "$HOME/.gitconfig.local" --get alias.cafe > "$TMP/b"
+printf 'caf\351\n' | cmp - "$TMP/b" || die "a value that is not UTF-8 was changed"
+pass "no token in a name is printed, values that are not UTF-8 survive"
+
+git config --global alias.gone status
+config "git"
+run_install > "$LOG" 2>&1 || die "install failed"
+if grep -q gone "$HOME/.gitconfig" "$HOME/.gitconfig.local"; then die "the module git changed its behaviour"; fi
+pass "only with the module omarchy"
+
+step "uninstall.sh removes what was generated"
+new_home
+config "omarchy cli claude"
+mkdir -p "$HOME/.config/git"
+printf '[user]\n\tname = Mine\n' > "$HOME/.gitconfig"
+echo mine > "$HOME/.config/git/ignore"
+snapshot > "$TMP/a"
+run_install > "$LOG" 2>&1 || die "install failed"
+"$BASH" "$REPO/uninstall.sh" --yes > "$LOG" 2>&1 || die "uninstall failed"
+snapshot | grep -v ' ./.claude-work/' > "$TMP/b" # account dirs are kept
+cmp "$TMP/a" "$TMP/b" || die "uninstall left a file or did not restore one"
+[ ! -e "$HOME/.aliases.d" ] && [ ! -e "$HOME/.local/state/dotfiles" ] || die "uninstall left a generated dir"
+pass "the home is as before"
+
+step "Packages"
+# Linux may have the optional tools in /usr/bin, so link everything but them
+mkdir "$TMP/sys"
+for dir in /usr/bin /bin /usr/sbin /sbin; do
+  ln -s "$dir"/* "$TMP/sys/" 2> /dev/null || true # names that are in both /usr/bin and /bin
+done
+for tool in fzf fd fdfind rg jq gh mmdc magick convert gs ffmpeg claude openvpn; do rm -f "$TMP/sys/$tool"; done
+new_home
+config "omarchy cli mermaid media claude vpn" # openvpn has no package there
+# jq is linked among the stubs, git must not reach the network
+failing git 'case "$1" in clone) echo "git $*" >> "$CALLS"; exit 1 ;; esac'
+mkdir "$HOME.tools"
+for tool in "$TMP"/bin/*; do ln -s "$tool" "$HOME.tools/"; done
+rm "$HOME.tools/jq"
+PATH="$HOME.stubs:$HOME.tools:$TMP/sys"
+run_install > "$LOG" 2>&1 || die "install failed"
+[ ! -s "$CALLS" ] || die "something was installed without a yes"
+"$BASH" "$REPO/install.sh" --yes > "$LOG" 2>&1 < /dev/null || die "install failed"
+printf 'pkg add %s\n' claude-code fd ffmpeg fzf ghostscript github-cli imagemagick jq mermaid-cli ripgrep > "$TMP/a"
+sort "$CALLS" > "$TMP/b"
+diff "$TMP/a" "$TMP/b" || die "packages must go through omarchy pkg add, and nothing else"
+pass "installed by omarchy pkg add only"
 
 printf '\n\033[1;32mAll Omarchy checks passed.\033[0m\n'

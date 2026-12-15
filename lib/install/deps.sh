@@ -43,42 +43,43 @@ fi
 success "git" ""
 
 # Packages per module, offered only when the module is enabled.
-# Format: "module:detect:brew:apt"
+# Format: "module:detect:brew:apt:omarchy"
 #   detect  "|"-separated commands or absolute paths; empty = ask brew (macOS only)
 #   brew    formula, or cask/<name> for a cask; empty = not available via brew
 #   apt     package name; empty = not available via apt (install manually)
+#   omarchy package name for "omarchy pkg add"; empty = not offered there
 DEPS=(
-  "zsh:zsh:zsh:zsh"
-  "cli:fzf:fzf:fzf"
-  "cli:fd|fdfind:fd:fd-find"
-  "cli:rg:ripgrep:ripgrep"
-  "cli:jq:jq:jq"
-  "cli:gh:gh:gh"
-  "nvim:nvim:neovim:neovim"
-  "nvim:rg:ripgrep:ripgrep"
-  "nvim:fd|fdfind:fd:fd-find"
-  "nvim:lazygit:lazygit:"
-  "nvim:cc|gcc|clang::build-essential"
-  "mermaid:mmdc:mermaid-cli:"
-  "mermaid:magick|convert:imagemagick:imagemagick"
-  "tmux:tmux:tmux:tmux"
-  "starship:starship:starship:"
-  "sesh:sesh:sesh:"
-  "sesh:zoxide:zoxide:zoxide"
-  "sesh:fzf:fzf:fzf"
-  "ghostty:ghostty|/Applications/Ghostty.app:cask/ghostty:"
-  "ghostty::cask/font-monaspice-nerd-font:"
-  "aerospace:/Applications/AeroSpace.app:cask/nikitabobko/tap/aerospace:"
-  "aerospace:borders:felixkratz/formulae/borders:"
-  "hyprmac:/Applications/HyprMac.app:cask/hyprmac:"
-  "hyprmac:jq:jq:jq"
-  "vpn:openvpn|/opt/homebrew/opt/openvpn/sbin/openvpn|/usr/local/opt/openvpn/sbin/openvpn:openvpn:openvpn"
-  "vpn:fzf:fzf:fzf"
-  "media:ffmpeg:ffmpeg:ffmpeg"
-  "media:gs:ghostscript:ghostscript"
-  "claude:claude:cask/claude-code:"
-  "claude:jq:jq:jq"
-  "keyboard-ua-ru:macism:laishulu/homebrew/macism:"
+  "zsh:zsh:zsh:zsh:"
+  "cli:fzf:fzf:fzf:fzf"
+  "cli:fd|fdfind:fd:fd-find:fd"
+  "cli:rg:ripgrep:ripgrep:ripgrep"
+  "cli:jq:jq:jq:jq"
+  "cli:gh:gh:gh:github-cli"
+  "nvim:nvim:neovim:neovim:"
+  "nvim:rg:ripgrep:ripgrep:ripgrep"
+  "nvim:fd|fdfind:fd:fd-find:fd"
+  "nvim:lazygit:lazygit::"
+  "nvim:cc|gcc|clang::build-essential:"
+  "mermaid:mmdc:mermaid-cli::mermaid-cli"
+  "mermaid:magick|convert:imagemagick:imagemagick:imagemagick"
+  "tmux:tmux:tmux:tmux:"
+  "starship:starship:starship::"
+  "sesh:sesh:sesh::"
+  "sesh:zoxide:zoxide:zoxide:"
+  "sesh:fzf:fzf:fzf:fzf"
+  "ghostty:ghostty|/Applications/Ghostty.app:cask/ghostty::"
+  "ghostty::cask/font-monaspice-nerd-font::"
+  "aerospace:/Applications/AeroSpace.app:cask/nikitabobko/tap/aerospace::"
+  "aerospace:borders:felixkratz/formulae/borders::"
+  "hyprmac:/Applications/HyprMac.app:cask/hyprmac::"
+  "hyprmac:jq:jq:jq:jq"
+  "vpn:openvpn|/opt/homebrew/opt/openvpn/sbin/openvpn|/usr/local/opt/openvpn/sbin/openvpn:openvpn:openvpn:"
+  "vpn:fzf:fzf:fzf:fzf"
+  "media:ffmpeg:ffmpeg:ffmpeg:ffmpeg"
+  "media:gs:ghostscript:ghostscript:ghostscript"
+  "claude:claude:cask/claude-code::claude-code"
+  "claude:jq:jq:jq:jq"
+  "keyboard-ua-ru:macism:laishulu/homebrew/macism::"
 )
 
 # Modules that only exist on macOS
@@ -106,7 +107,7 @@ dep_present() {
 missing_deps=()
 seen_deps=" "
 for entry in "${DEPS[@]}"; do
-  IFS=':' read -r module detect brew_pkg apt_pkg <<< "$entry"
+  IFS=':' read -r module detect brew_pkg apt_pkg omarchy_pkg <<< "$entry"
   module_enabled "$module" || continue
   [ "$OS" != "Darwin" ] && [[ " $MACOS_ONLY_MODULES " == *" $module "* ]] && continue
   # Detection-less entries (fonts) can only be checked through brew
@@ -126,9 +127,15 @@ if [ ${#missing_deps[@]} -gt 0 ] && [ "$TEST_MODE" = false ]; then
   echo ""
   if confirm "Install missing tools?"; then
     for entry in "${missing_deps[@]}"; do
-      IFS=':' read -r module detect brew_pkg apt_pkg <<< "$entry"
+      IFS=':' read -r module detect brew_pkg apt_pkg omarchy_pkg <<< "$entry"
       label="$(dep_label "$detect" "$brew_pkg" "$apt_pkg")"
-      if [ "$OS" = "Darwin" ] && have brew; then
+      if module_enabled omarchy; then
+        if [ -z "$omarchy_pkg" ]; then
+          info "$label" "not offered on Omarchy — install manually"
+        elif confirm "Install $omarchy_pkg?"; then
+          omarchy pkg add "$omarchy_pkg" && success "$label" "installed"
+        fi
+      elif [ "$OS" = "Darwin" ] && have brew; then
         if [ -z "$brew_pkg" ]; then
           info "$label" "not available via Homebrew — install manually"
         elif [[ "$brew_pkg" == cask/* ]]; then

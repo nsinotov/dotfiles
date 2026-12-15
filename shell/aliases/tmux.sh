@@ -67,7 +67,8 @@ HELP
   fi
 
   local abs_dir
-  abs_dir="$(cd "$dir" && pwd)"
+  # Bash reads $(...) only when it runs, and cd may be an alias by then
+  abs_dir="$(builtin cd "$dir" && pwd)"
   local name
   name="$(basename "$abs_dir")"
 
