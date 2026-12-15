@@ -75,6 +75,8 @@ source "$DOTFILES_DIR/lib/install/config.sh"
 source "$DOTFILES_DIR/lib/install/backup.sh"
 # shellcheck source=lib/install/deps.sh
 source "$DOTFILES_DIR/lib/install/deps.sh"
+# shellcheck source=lib/install/omarchy-withdraw.sh
+source "$DOTFILES_DIR/lib/install/omarchy-withdraw.sh"
 # shellcheck source=lib/install/links.sh
 source "$DOTFILES_DIR/lib/install/links.sh"
 # shellcheck source=lib/install/omarchy.sh

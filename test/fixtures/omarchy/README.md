@@ -8,7 +8,7 @@ copy the files again and change the versions here.
 | --- | --- |
 | `.bashrc` | package `omarchy-settings` 4.6.1-1, installed as `/etc/skel/.bashrc` |
 | `.config/tmux/tmux.conf`, `.config/ghostty/config`, `.config/hypr/bindings.lua`, `.config/git/config` | package `omarchy-settings` 4.6.1-1, `/etc/skel/.config/` |
-| `.config/nvim/lazyvim.json` | package `omarchy-nvim` 2026.9.21-8, `/etc/skel/.config/nvim/` |
+| `.config/nvim/lazyvim.json`, `.config/nvim/lua/config/{options,keymaps,autocmds}.lua` | package `omarchy-nvim` 2026.9.21-8, `/etc/skel/.config/nvim/` |
 
 Omarchy (<https://github.com/omacom/omarchy>) is released under the MIT License,
 which both packages declare.

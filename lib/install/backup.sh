@@ -59,7 +59,7 @@ if [ "$TEST_MODE" = false ]; then
     fi
   fi
 
-  # Omarchy's configs that get an include line, or are about to lose it
+  # Omarchy's configs that get an include line or my extras, or are about to lose them
   if is_omarchy; then
     while IFS='|' read -r _file _; do
       if module_enabled omarchy || include_present "$_file"; then
@@ -67,6 +67,9 @@ if [ "$TEST_MODE" = false ]; then
       fi
     done <<< "$(omarchy_includes)"
     unset _file
+    if module_enabled omarchy || [ -f "$NVIM_EXTRAS_RECORD" ]; then
+      _backup_file "$NVIM_EXTRAS_FILE"                                 "omarchy/${NVIM_EXTRAS_FILE#"$HOME/"}"
+    fi
   fi
 
   echo ""

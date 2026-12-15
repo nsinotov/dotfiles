@@ -108,7 +108,10 @@ echo ""
 links="$(
   {
     find "$HOME" -maxdepth 1 -type l
-    [ -d "$HOME/.config" ] && find "$HOME/.config" -maxdepth 3 -type l
+    # Five levels for ~/.config/nvim/lua/plugins; the local extensions and
+    # backups in ~/.config/dotfiles are kept, so only three there
+    [ -d "$HOME/.config" ] &&
+      find "$HOME/.config" -maxdepth 5 -path "$HOME/.config/dotfiles/*/*/*" -prune -o -type l -print
     [ -d "$HOME/bin" ] && find "$HOME/bin" -maxdepth 1 -type l
     true  # a missing dir is not an error
   } 2>/dev/null | while IFS= read -r link; do
@@ -170,6 +173,18 @@ while IFS='|' read -r file _; do
     info "$file" "the include line could not be removed"
   fi
 done <<< "$(omarchy_includes)"
+
+# My extras in LazyVim's list, maybe in a config that was restored above; their
+# record is in the state dir removed below
+if [ -f "$NVIM_EXTRAS_RECORD" ] && ! nvim_extras_tracked "$NVIM_EXTRAS_FILE"; then
+  if [ "$DRY_RUN" = true ]; then
+    info "$NVIM_EXTRAS_FILE" "would remove my extras"
+  elif nvim_extras_remove; then
+    success "$NVIM_EXTRAS_FILE" "my extras removed"
+  else
+    info "$NVIM_EXTRAS_FILE" "my extras stay (no jq, or not a valid file); turn them off in :LazyExtras"
+  fi
+fi
 
 state_dir="${XDG_STATE_HOME:-$HOME/.local/state}/dotfiles"
 [ -d "$state_dir" ] && remove_path "$state_dir"

@@ -239,7 +239,7 @@ for local_dir in $DOTFILES_LOCAL_DIRS; do
 done
 
 # ------------------------------------
-# Check the include lines in Omarchy's configs (module: omarchy)
+# Check what is added to Omarchy's configs (module: omarchy)
 # ------------------------------------
 
 if module_enabled omarchy && is_omarchy; then
@@ -256,6 +256,16 @@ if module_enabled omarchy && is_omarchy; then
       nofile) warn "MISSING: $file (restore Omarchy's file, then run install.sh)" ;;
     esac
   done <<< "$(omarchy_includes)"
+
+  check_symlink "$HOME/.config/nvim/lua/plugins/dotfiles.lua" "$DOTFILES_DIR/omarchy/nvim.lua"
+  check_symlink "$HOME/.config/nvim/mermaid.json" "$DOTFILES_DIR/editor/nvim/mermaid.json"
+  case "$(nvim_extras_state "$NVIM_EXTRAS_FILE")" in
+    ok) success "OK: $NVIM_EXTRAS_FILE (my extras)" ;;
+    lost) warn "LOST: $NVIM_EXTRAS_FILE lacks some of my extras (run install.sh)" ;;
+    nofile) warn "MISSING: $NVIM_EXTRAS_FILE (restore Omarchy's file, then run install.sh)" ;;
+    nojq) warn "MISSING: jq, needed for my extras in $NVIM_EXTRAS_FILE" ;;
+    invalid) warn "BROKEN: $NVIM_EXTRAS_FILE is not a valid lazyvim.json (repair it, then run install.sh)" ;;
+  esac
 fi
 
 # ------------------------------------

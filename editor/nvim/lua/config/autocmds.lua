@@ -27,7 +27,8 @@ if not require("lib.dotfiles").module("keyboard-ua-ru") then
 end
 
 -- ---- Cyrillic command-line safety net ----
--- Switch to English layout when entering Ex command-line (:).
+-- Switch to English layout when entering Ex command-line (:), with macism on
+-- macOS and hyprctl on Hyprland, where 0 is the first layout of the list.
 -- Scoped to ':' only — search (/?) is excluded so Cyrillic searches still work.
 -- Nothing switches the input method when leaving Insert mode; langmap covers
 -- Normal mode, and this covers the Ex command line, where langmap does not apply.
@@ -43,8 +44,13 @@ end
 --     determines whether you get Latin or Cyrillic characters.
 vim.api.nvim_create_autocmd("CmdlineEnter", {
   callback = function()
-    if vim.fn.getcmdtype() == ":" and vim.fn.executable("macism") == 1 then
+    if vim.fn.getcmdtype() ~= ":" then
+      return
+    end
+    if vim.fn.executable("macism") == 1 then
       vim.fn.system("macism com.apple.keylayout.ABC")
+    elseif vim.fn.executable("hyprctl") == 1 then
+      vim.fn.system("hyprctl switchxkblayout all 0")
     end
   end,
 })

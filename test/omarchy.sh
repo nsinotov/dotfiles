@@ -5,7 +5,7 @@
 # Runs install.sh in a temporary home that holds Omarchy's stock files
 # (test/fixtures/omarchy). A version file stands in for Omarchy itself, and
 # stubs that only log stand in for its command and for everything that could
-# change the machine. Needs git, jq and tmux.
+# change the machine. Needs git, jq and tmux; without nvim its checks are skipped.
 
 # shellcheck disable=SC2088  # "~" in messages is display text, not a path
 
@@ -892,6 +892,264 @@ run_install > "$LOG" 2>&1 || die "install failed"
 [ ! -L "$twins" ] || die "uninstall left the twins"
 pass "unlinked with either module and by uninstall.sh"
 
+step "Neovim: LazyVim extras"
+# has_extra <name> — true when LazyVim's list holds the extra exactly once
+has_extra() {
+  jq -e --arg extra "lazyvim.plugins.extras.$1" '[.extras[] | select(. == $extra)] | length == 1' "$extras" > /dev/null
+}
+new_home
+extras="$HOME/.config/nvim/lazyvim.json"
+record="$HOME/.local/state/dotfiles/nvim-extras.json"
+config "omarchy cli"
+# One extra is Omarchy's already
+echo 'NVIM_EXTRAS="lang.prisma editor.neo-tree"' >> "$HOME/.config/dotfiles/config.sh"
+mode_and_inode "$extras" > "$TMP/a"
+run_install > "$LOG" 2>&1 || die "install failed"
+for extra in editor.neo-tree lang.typescript lang.prisma; do has_extra "$extra" || die "$extra is not merged"; done
+mode_and_inode "$extras" | cmp - "$TMP/a" || die "lazyvim.json was replaced or has another mode"
+jq --indent 2 -S . "$extras" > "$TMP/b"
+[ "$(cat "$TMP/b")" = "$(cat "$extras")" ] && [ -n "$(tail -c 1 "$extras")" ] || die "not formatted as LazyVim does"
+[ -f "$record" ] || die "nothing is recorded"
+if grep -q neo-tree "$record"; then die "Omarchy's extra is recorded as mine"; fi
+cmp "$FIXTURES/.config/nvim/lazyvim.json" \
+  "$(find "$HOME/.config/dotfiles/backups" -path "*/omarchy/.config/nvim/lazyvim.json")" || die "lazyvim.json was not backed up"
+"$BASH" "$REPO/check.sh" > "$LOG" 2>&1 || die "check.sh failed"
+grep -q "OK: .*lazyvim.json" "$LOG" || die "check.sh does not report the extras"
+snapshot > "$TMP/a"
+run_install > "$LOG" 2>&1 || die "install failed"
+snapshot | cmp - "$TMP/a" || die "the second run changed a file"
+pass "merged into Omarchy's list"
+
+# I add one of my own in :LazyExtras, and turn off one that came from my list
+jq '.extras += ["lazyvim.plugins.extras.lang.go"] | .extras -= ["lazyvim.plugins.extras.lang.yaml"]' "$extras" > "$TMP/a"
+cat "$TMP/a" > "$extras"
+"$BASH" "$REPO/check.sh" > "$LOG" 2>&1 || die "check.sh failed"
+grep -q "LOST.*lazyvim.json" "$LOG" || die "check.sh misses a lost extra"
+config "omarchy cli"
+echo 'NVIM_EXTRAS="lang.go"' >> "$HOME/.config/dotfiles/config.sh"
+run_install > "$LOG" 2>&1 || die "install failed"
+if has_extra lang.prisma; then die "an extra that is no longer wanted stays"; fi
+for extra in editor.neo-tree lang.go lang.yaml; do has_extra "$extra" || die "$extra is missing"; done
+if grep -q lang.go "$record"; then die "an extra of the user is recorded as mine"; fi
+# omarchy-nvim-refresh
+cp "$FIXTURES/.config/nvim/lazyvim.json" "$extras"
+run_install > "$LOG" 2>&1 || die "install failed"
+has_extra lang.yaml || die "the extras are not restored"
+jq '.extras += ["lazyvim.plugins.extras.lang.rust"]' "$extras" > "$TMP/a"
+cat "$TMP/a" > "$extras"
+"$BASH" "$REPO/uninstall.sh" --dry-run > "$LOG" 2>&1 || die "uninstall failed"
+grep -q "lazyvim.json.*would remove" "$LOG" || die "uninstall --dry-run does not name the extras"
+has_extra lang.yaml || die "uninstall --dry-run removed an extra"
+"$BASH" "$REPO/uninstall.sh" --yes > "$LOG" 2>&1 || die "uninstall failed"
+jq -S '.extras += ["lazyvim.plugins.extras.lang.rust"]' "$FIXTURES/.config/nvim/lazyvim.json" > "$TMP/a"
+jq -S . "$extras" | cmp - "$TMP/a" || die "uninstall must take out my extras and nothing else"
+pass "dropped, restored and withdrawn, the user's own stay"
+
+step "Neovim: lazyvim.json that cannot be changed"
+new_home
+extras="$HOME/.config/nvim/lazyvim.json"
+record="$HOME/.local/state/dotfiles/nvim-extras.json"
+config "omarchy cli"
+for text in 'not json' '' '[]' '{"extras": "x"}'; do
+  printf '%s' "$text" > "$extras"
+  run_install > "$LOG" 2>&1 || die "install failed"
+  [ "$(cat "$extras")" = "$text" ] || die "an invalid lazyvim.json was changed"
+  grep -q "lazyvim.json.*not a valid" "$LOG" || die "install.sh does not name the invalid file"
+  [ ! -e "$record" ] || die "extras were recorded but not added"
+done
+"$BASH" "$REPO/check.sh" > "$LOG" 2>&1 || die "check.sh failed"
+grep -q "BROKEN.*lazyvim.json" "$LOG" || die "check.sh does not name the invalid file"
+mv "$extras" "$HOME/real.json"
+cp "$FIXTURES/.config/nvim/lazyvim.json" "$HOME/real.json"
+ln -s "$HOME/real.json" "$extras"
+run_install > "$LOG" 2>&1 || die "install failed"
+[ -L "$extras" ] && grep -q lang.yaml "$HOME/real.json" || die "a symlinked lazyvim.json is not written through"
+cp "$extras" "$TMP/a"
+cp "$record" "$TMP/b"
+echo 'NVIM_EXTRAS="lang.prisma"' >> "$HOME/.config/dotfiles/config.sh"
+# The first cat into the file writes half of it and fails
+failing cat 'case "$1" in */new) if mkdir "$HOME/failed" 2> /dev/null; then head -c 20 "$1"; exit 1; fi ;; esac'
+run_install > "$LOG" 2>&1 || die "install failed"
+[ -d "$HOME/failed" ] || die "the write did not fail"
+cmp "$TMP/a" "$extras" || die "a failed write changed lazyvim.json"
+cmp "$TMP/b" "$record" || die "a failed write changed the record"
+grep -q "lazyvim.json.*could not be written" "$LOG" || die "the failed write is not reported"
+config "cli"
+run_install > "$LOG" 2>&1 || die "install failed"
+jq -S . "$FIXTURES/.config/nvim/lazyvim.json" > "$TMP/a"
+jq -S . "$extras" | cmp - "$TMP/a" || die "the extras stay after omarchy was removed"
+[ ! -e "$record" ] || die "the record stays after omarchy was removed"
+config "omarchy cli"
+rm -r "$HOME/.config/nvim"
+run_install > "$LOG" 2>&1 || die "install failed"
+grep -q "config/nvim[^/].*not found" "$LOG" || die "install.sh does not report the missing config"
+[ ! -e "$HOME/.config/nvim" ] || die "a config dir was made up: omarchy-nvim-setup would leave it as it is"
+pass "reported, and left as it was"
+
+step "Neovim: links"
+new_home
+config "omarchy cli"
+plugin_link="$HOME/.config/nvim/lua/plugins/dotfiles.lua"
+# Links of my own into the repo in a kept dir, as deep as the plugin file
+mkdir -p "$HOME/.config/dotfiles/local/nvim"
+ln -s "$REPO/editor" "$HOME/.config/dotfiles/local/nvim/mine"
+"$BASH" "$REPO/install.sh" --dry-run > "$LOG" 2>&1 < /dev/null || die "the dry run failed"
+[ -f "$REPO/build/.config/nvim/lua/plugins/dotfiles.lua" ] || die "the dry run shows no plugin file"
+grep -q lang.yaml "$REPO/build/.config/nvim/lazyvim.json" || die "the dry run shows no extras"
+cmp "$FIXTURES/.config/nvim/lazyvim.json" "$HOME/.config/nvim/lazyvim.json" || die "the dry run changed lazyvim.json"
+[ ! -e "$HOME/.local" ] && [ ! -e "$plugin_link" ] || die "the dry run wrote into the home"
+run_install > "$LOG" 2>&1 || die "install failed"
+[ "$(readlink "$plugin_link")" = "$REPO/omarchy/nvim.lua" ] || die "the plugin file is not linked"
+[ "$(readlink "$HOME/.config/nvim/mermaid.json")" = "$REPO/editor/nvim/mermaid.json" ] || die "mermaid.json is not linked"
+"$BASH" "$REPO/check.sh" > "$LOG" 2>&1 || die "check.sh failed"
+[ "$(grep -c "OK: .*nvim/.*→ repo" "$LOG")" = 2 ] || die "check.sh does not report the links"
+config "cli"
+run_install > "$LOG" 2>&1 || die "install failed"
+[ ! -L "$plugin_link" ] && [ ! -L "$HOME/.config/nvim/mermaid.json" ] || die "the links stay without omarchy"
+config "omarchy cli"
+run_install > "$LOG" 2>&1 || die "install failed"
+"$BASH" "$REPO/uninstall.sh" --yes > "$LOG" 2>&1 || die "uninstall failed"
+[ ! -L "$plugin_link" ] && [ ! -L "$HOME/.config/nvim/mermaid.json" ] || die "uninstall left the links"
+[ -L "$HOME/.config/dotfiles/local/nvim/mine" ] || die "uninstall removed a link of a local extension"
+pass "made, checked and removed"
+
+step "Switching between omarchy and the modules it replaces"
+# On a copy of the repo, because ~/.config/nvim becomes a link into it
+copy="$TMP/repo"
+mkdir "$copy"
+cp -R "$REPO"/[!.]* "$copy/"
+ln -s "$copy" "$TMP/repo-alias"
+run_copy() { "$BASH" "$copy/$1" "${@:2}" > "$LOG" 2>&1 < /dev/null || die "$1 failed"; }
+repo_unchanged() { diff -r "$REPO/editor" "$copy/editor" || die "the repo was changed: $1"; }
+# is_stock <dir or file> <path in the stock home>
+is_stock() { diff -r "$1" "$TMP/stock/$2" || die "$1 is not Omarchy's clean file"; }
+new_home
+mkdir "$HOME/.config/nvim/lua/plugins" # Omarchy has it, with files that no test needs
+cp -R "$HOME" "$TMP/stock"
+nvim_dir="$HOME/.config/nvim"
+record="$HOME/.local/state/dotfiles/nvim-extras.json"
+config "omarchy cli"
+run_copy install.sh
+config "nvim cli"
+run_copy install.sh
+repo_unchanged "omarchy to nvim"
+[ "$(readlink "$nvim_dir")" = "$copy/editor/nvim" ] || die "the module nvim is not linked"
+is_stock "$nvim_dir".bak.* .config/nvim
+[ ! -e "$record" ] || die "the record stays"
+config "omarchy cli"
+run_copy install.sh
+repo_unchanged "nvim to omarchy"
+[ ! -e "$nvim_dir" ] || die "Omarchy's config dir was made up"
+mv "$nvim_dir".bak.* "$nvim_dir"
+run_copy install.sh
+grep -q lang.yaml "$nvim_dir/lazyvim.json" || die "the extras are not back"
+pass "Omarchy's Neovim config is set aside clean, the repo's is never written"
+
+# The extras cannot be taken out, and then the link to the repo is in their place
+failing jq 'exit 1'
+config "nvim cli"
+run_copy install.sh
+rm "$HOME.stubs/jq"
+[ -f "$record" ] || die "the record is gone although the extras stay"
+cp "$record" "$TMP/a"
+run_copy install.sh
+repo_unchanged "install.sh with a leftover record"
+cmp "$TMP/a" "$record" || die "the record of the extras in the .bak dir is gone"
+grep -q "nvim-extras.json.*kept" "$LOG" || die "install.sh does not say that the record is kept"
+run_copy uninstall.sh --yes
+repo_unchanged "uninstall.sh with a leftover record"
+is_stock "$nvim_dir" .config/nvim
+[ ! -e "$record" ] || die "uninstall left the record"
+pass "a leftover record waits for the config it belongs to"
+
+# A link to the repo that install.sh and uninstall.sh do not recognise as theirs
+for modules in "omarchy cli" "cli"; do
+  for script in install.sh uninstall.sh; do
+    new_home
+    config "omarchy cli"
+    run_copy install.sh
+    rm -r "$HOME/.config/nvim"
+    ln -s "$TMP/repo-alias/editor/nvim" "$HOME/.config/nvim"
+    config "$modules"
+    if [ "$script" = install.sh ]; then run_copy install.sh; else run_copy uninstall.sh --yes; fi
+    repo_unchanged "$script, modules $modules, linked by another path"
+  done
+done
+pass "also when it is linked by another path"
+
+new_home
+config "omarchy cli keyboard-ua-ru"
+run_copy install.sh
+config "zsh tmux nvim ghostty cli keyboard-ua-ru"
+run_copy install.sh
+diff -r "$REPO/tmux" "$copy/tmux" && diff -r "$REPO/terminal" "$copy/terminal" && diff -r "$REPO/omarchy" "$copy/omarchy" ||
+  die "the repo was changed"
+for f in .bashrc .config/tmux/tmux.conf .config/hypr/bindings.lua; do is_stock "$HOME/$f" "$f"; done
+is_stock "$HOME/.config/ghostty/config".bak.* .config/ghostty/config
+[ "$(readlink "$HOME/.config/tmux/keyboard-ua-ru.conf")" = "$copy/tmux/keyboard-ua-ru.conf" ] || die "the twins are not those of the module tmux"
+pass "the include lines and the twins' link"
+
+step "Neovim: plugin file"
+if ! command -v nvim > /dev/null; then
+  echo "skipped: nvim not found"
+else
+  new_home
+  config "omarchy cli mermaid keyboard-ua-ru"
+  cat >> "$HOME/.config/dotfiles/config.sh" <<'CONFIG'
+NVIM_EXTRAS="lang.prisma"
+NVIM_PLUGINS="ci/plugin-one ci/plugin-two"
+CONFIG
+  mkdir -p "$HOME/.config/dotfiles/local/nvim/plugins"
+  echo 'return { "ci/local-plugin" }' > "$HOME/.config/dotfiles/local/nvim/plugins/ci.lua"
+  echo 'vim.g.ci_local_init = (vim.g.ci_local_init or 0) + 1' > "$HOME/.config/dotfiles/local/nvim/init.lua"
+  run_install > "$LOG" 2>&1 || die "install failed"
+  mkdir -p "$HOME.stubs"
+  for tool in hyprctl google-chrome-stable; do
+    printf '#!/bin/sh\necho "%s $*" >> "$CALLS"\n' "$tool" > "$HOME.stubs/$tool"
+  done
+  chmod +x "$HOME.stubs"/*
+  PATH="$HOME.stubs:$PATH"
+  lua_test() { nvim --clean --headless -l "$REPO/test/omarchy-nvim.lua" "$@" > "$LOG" 2>&1; }
+  : > "$CALLS"
+  CHROME="$HOME.stubs/google-chrome-stable" lua_test || die "plugin file"
+  [ "$(cat "$CALLS")" = "hyprctl switchxkblayout all 0" ] || die "':' must switch to the Latin layout once, with hyprctl"
+  printf '#!/bin/sh\necho "macism $*" >> "$CALLS"\n' > "$HOME.stubs/macism"
+  chmod +x "$HOME.stubs/macism"
+  : > "$CALLS"
+  PUPPETEER_EXECUTABLE_PATH=/mine CHROME=/mine lua_test || die "plugin file with macism"
+  [ "$(cat "$CALLS")" = "macism com.apple.keylayout.ABC" ] || die "':' must use macism when it is there"
+  pass "specs, options, keys and autocommands, in LazyVim's order"
+
+  # A copy of the repo with two files that fail
+  mkdir -p "$TMP/broken/editor" "$TMP/broken/omarchy"
+  cp -R "$REPO/editor/nvim" "$TMP/broken/editor/"
+  cp "$REPO/omarchy/nvim.lua" "$TMP/broken/omarchy/"
+  echo 'error("boom")' > "$TMP/broken/editor/nvim/lua/plugins/matchup.lua"
+  echo 'not lua' > "$TMP/broken/editor/nvim/lua/config/options.lua"
+  ln -sf "$TMP/broken/omarchy/nvim.lua" "$HOME/.config/nvim/lua/plugins/dotfiles.lua"
+  lua_test broken || die "a broken file"
+  pass "an error costs only the file it is in"
+fi
+
+step "Mermaid: the browser of mmdc"
+new_home
+config "omarchy cli mermaid"
+mkdir "$HOME.stubs"
+printf '#!/bin/sh\necho "${PUPPETEER_EXECUTABLE_PATH-unset}" >> "$CALLS"\n' > "$HOME.stubs/mmdc"
+printf '#!/bin/sh\n' > "$HOME.stubs/google-chrome-stable"
+chmod +x "$HOME.stubs"/*
+PATH="$HOME.stubs:$PATH"
+"$BASH" "$REPO/check.sh" > "$LOG" 2>&1 || die "check.sh failed"
+PUPPETEER_EXECUTABLE_PATH=/mine "$BASH" "$REPO/check.sh" > "$LOG" 2>&1 || die "check.sh failed"
+OMARCHY_VERSION_FILE=/nonexistent "$BASH" "$REPO/check.sh" > "$LOG" 2>&1 || die "check.sh failed"
+rm "$HOME.stubs/google-chrome-stable"
+"$BASH" "$REPO/check.sh" > "$LOG" 2>&1 || die "check.sh failed"
+[ "$(cat "$CALLS")" = "$HOME.stubs/google-chrome-stable
+/mine
+unset
+unset" ] || die "mmdc must get Chrome's path on Omarchy only, and only when none is set: $(cat "$CALLS")"
+pass "Google Chrome, unless another one is set"
+
 step "Packages"
 # Linux may have the optional tools in /usr/bin, so link everything but them
 mkdir "$TMP/sys"
@@ -913,6 +1171,7 @@ run_install > "$LOG" 2>&1 || die "install failed"
 printf 'pkg add %s\n' claude-code fd ffmpeg fzf ghostscript github-cli imagemagick jq mermaid-cli ripgrep > "$TMP/a"
 sort "$CALLS" > "$TMP/b"
 diff "$TMP/a" "$TMP/b" || die "packages must go through omarchy pkg add, and nothing else"
+grep -q "lazyvim.json.*jq not found" "$LOG" || die "install.sh does not say that the extras need jq"
 pass "installed by omarchy pkg add only"
 
 printf '\n\033[1;32mAll Omarchy checks passed.\033[0m\n'

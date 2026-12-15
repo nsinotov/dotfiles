@@ -99,9 +99,13 @@ hyprmac_config() {
 }
 
 # mermaid_renders — true when mmdc can render a diagram. It draws through puppeteer,
-# so this fails when its headless Chrome build is missing.
+# so this fails when its headless Chrome build is missing. On Omarchy it draws with
+# the installed Chrome; omarchy/nvim.lua sets the same variable for Neovim.
 mermaid_renders() {
-  local tmp status=1
+  local tmp chrome status=1
+  if is_omarchy && [ -z "${PUPPETEER_EXECUTABLE_PATH:-}" ] && chrome="$(command -v google-chrome-stable)"; then
+    local -x PUPPETEER_EXECUTABLE_PATH="$chrome"
+  fi
   tmp="$(mktemp -d)" || return 1
   printf 'graph TD\n  A --> B\n' > "$tmp/test.mmd"
   mmdc -q -i "$tmp/test.mmd" -o "$tmp/test.svg" > /dev/null 2>&1 && status=0
