@@ -778,7 +778,7 @@ tmux_keys > "$TMP/b"
 tmux_options > "$TMP/d"
 [ "$(t show-options -gv prefix)" = C-s ] && [ "$(t show-options -gv prefix2)" = None ] || die "prefix"
 printf '%s\n' '< copy-mode-vi C-h' '< copy-mode-vi C-j' '< prefix C-Space' '< prefix C-b' \
-  '> copy-mode-vi C-h' '> copy-mode-vi C-j' '> copy-mode-vi C-k' '> copy-mode-vi C-l' '> prefix C-s' \
+  '> copy-mode-vi C-h' '> copy-mode-vi C-j' '> copy-mode-vi C-k' '> copy-mode-vi C-l' '> prefix C-l' '> prefix C-s' \
   '> root C-h' '> root C-j' '> root C-k' '> root C-l' > "$TMP/expected"
 changed "$TMP/a" "$TMP/b" '$1, $4, $5' | diff "$TMP/expected" - || die "other keys than the planned ones differ from the stock config"
 printf '%s\n' @dotfiles_waiting prefix prefix2 status-right status-right-length > "$TMP/expected"
@@ -821,6 +821,11 @@ eventually shows one started || die "the editor did not start"
 press C-l
 eventually shows one '^L' || die "C-l does not reach Neovim"
 in_pane 1 || die "C-l leaves Neovim, which moves between its own splits"
+t respawn-pane -k -t =one:.1 'echo ready; exec cat'
+eventually shows one ready || die "the program did not start"
+press C-s C-l
+eventually shows one '^L' || die "prefix + C-l does not reach the program in the pane"
+in_pane 1 || die "prefix + C-l leaves the pane"
 pass "Ctrl+h/j/k/l between panes, in copy mode, and passed on to Neovim"
 
 step "tmux: sessions that wait"
