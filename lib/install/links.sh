@@ -52,7 +52,11 @@ elif [ "$TEST_MODE" = false ] && [ -L "$HYPRMAC_CONFIG_LINK" ] &&
 fi
 
 # Optional includes, loaded by the tracked configs only when linked
-kbd_link tmux    "$DOTFILES_DIR/tmux/keyboard-ua-ru.conf"     "$HOME/.config/tmux/keyboard-ua-ru.conf"
+kbd_tmux="$HOME/.config/tmux/keyboard-ua-ru.conf"
+# The phase omarchy links another file in this place, and that link stays
+if ! module_enabled omarchy || [ "$(readlink "$kbd_tmux")" != "$DOTFILES_DIR/omarchy/keyboard-ua-ru.tmux.conf" ]; then
+  kbd_link tmux  "$DOTFILES_DIR/tmux/keyboard-ua-ru.conf"     "$kbd_tmux"
+fi
 kbd_link ghostty "$DOTFILES_DIR/terminal/ghostty/keyboard-ua-ru" "$HOME/.config/ghostty/keyboard-ua-ru"
 # F12 nested-tmux toggle: for workstations that SSH into remote tmux; set
 # TMUX_NESTED_TOGGLE=false on servers so a double F12 can't lock both ends

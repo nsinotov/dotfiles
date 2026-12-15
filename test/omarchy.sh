@@ -743,6 +743,150 @@ cmp "$TMP/a" "$TMP/b" || die "uninstall left a file or did not restore one"
 [ ! -e "$HOME/.aliases.d" ] && [ ! -e "$HOME/.local/state/dotfiles" ] || die "uninstall left a generated dir"
 pass "the home is as before"
 
+step "tmux: prefix, navigation and stock keys"
+new_home
+config "omarchy cli"
+run_install > "$LOG" 2>&1 || die "install failed"
+stock_conf="$FIXTURES/.config/tmux/tmux.conf"
+tmux_conf="$HOME/.config/tmux/tmux.conf"
+# t <command> — tmux on the test's own server; -u, or it prints "_" for Cyrillic
+t() { tmux -u "$@"; }
+# tmux_start <config> — a fresh server with one session
+tmux_start() {
+  tmux kill-server 2> /dev/null || true
+  t -f "$1" new-session -d -s one -x 150 -y 10
+}
+tmux_keys() { t list-keys | awk '{ $1 = $1 } 1'; }
+tmux_options() { t show-options -g && t show-options -gw; }
+# changed <file> <file> <awk fields> — those fields of the lines that differ
+changed() { { diff "$1" "$2" || true; } | awk "/^[<>]/ { print $3 }" | LC_ALL=C sort -u; }
+# eventually <command> — wait until it succeeds, five seconds at most
+eventually() {
+  for _ in $(seq 25); do
+    "$@" && return 0
+    sleep 0.2
+  done
+  return 1
+}
+
+tmux_start "$stock_conf"
+tmux_keys > "$TMP/a"
+tmux_options > "$TMP/c"
+stock_right="$(t show-options -gv status-right)"
+tmux_start "$tmux_conf"
+tmux_keys > "$TMP/b"
+tmux_options > "$TMP/d"
+[ "$(t show-options -gv prefix)" = C-s ] && [ "$(t show-options -gv prefix2)" = None ] || die "prefix"
+printf '%s\n' '< copy-mode-vi C-h' '< copy-mode-vi C-j' '< prefix C-Space' '< prefix C-b' \
+  '> copy-mode-vi C-h' '> copy-mode-vi C-j' '> copy-mode-vi C-k' '> copy-mode-vi C-l' '> prefix C-s' \
+  '> root C-h' '> root C-j' '> root C-k' '> root C-l' > "$TMP/expected"
+changed "$TMP/a" "$TMP/b" '$1, $4, $5' | diff "$TMP/expected" - || die "other keys than the planned ones differ from the stock config"
+printf '%s\n' @dotfiles_waiting prefix prefix2 status-right status-right-length > "$TMP/expected"
+changed "$TMP/c" "$TMP/d" '$2' | diff "$TMP/expected" - || die "other options than the planned ones differ from the stock config"
+t source-file "$tmux_conf"
+tmux_keys | cmp - "$TMP/b" || die "a reload changes the keys"
+tmux_options | cmp - "$TMP/d" || die "a reload changes the options"
+[ "$(t show-options -gv status-right)" = "$(t show-options -gv @dotfiles_waiting)$stock_right" ] ||
+  die "the stock status bar was replaced, or the list is there twice"
+if grep -iE '#[0-9a-f]{6}' "$REPO/omarchy/tmux.conf"; then die "a fixed colour does not follow the theme"; fi
+pass "only the planned keys and options differ, also after a reload"
+
+# A client inside the same server: keys sent to its pane go through the bindings
+t new-session -d -s client -x 150 -y 10 'unset TMUX; exec tmux -u attach -t =one'
+press() { t send-keys -t =client: "$@"; }
+in_pane() { [ "$(t display-message -p -t =one: '#{pane_index}')" = "$1" ]; }
+# shows <session> <text> — its active pane shows the text
+shows() { t capture-pane -p -t "=$1:" | grep -F -e "$2" > /dev/null; }
+eventually shows client '1:' || die "no client"
+t split-window -h -t =one:
+t split-window -v -t =one:
+# tmux wraps around at the edge, so with two panes the wrong direction works too
+for pair in C-h:L C-j:D C-k:U C-l:R; do
+  for table in root copy-mode-vi; do
+    [[ "$(t list-keys -T "$table" "${pair%:*}" | tr -d '"')" == *"select-pane -${pair#*:}" ]] ||
+      die "${pair%:*} in the table $table has the wrong direction"
+  done
+done
+for move in C-h:1 C-l:3 C-k:2 C-j:3; do
+  press "${move%:*}"
+  eventually in_pane "${move#*:}" || die "${move%:*} does not go to pane ${move#*:}"
+done
+t copy-mode -t =one:
+press C-h
+eventually in_pane 1 || die "C-h does not leave a pane in copy mode"
+mkdir "$TMP/editor"
+ln -s "$(command -v cat)" "$TMP/editor/vim"
+t respawn-pane -k -t =one:.1 "echo started; exec '$TMP/editor/vim'"
+eventually shows one started || die "the editor did not start"
+press C-l
+eventually shows one '^L' || die "C-l does not reach Neovim"
+in_pane 1 || die "C-l leaves Neovim, which moves between its own splits"
+pass "Ctrl+h/j/k/l between panes, in copy mode, and passed on to Neovim"
+
+step "tmux: sessions that wait"
+waiting() { t display-message -p "$(t show-options -gv @dotfiles_waiting)"; }
+[ -z "$(waiting)" ] || die "a session without a bell is listed"
+t new-session -d -s two 'printf "\a"; exec sleep 60'
+lists_two() { [[ "$(waiting)" == *" two:1 "* ]]; }
+eventually lists_two || die "waiting list"
+eventually shows client ' two:1 ' || die "the status bar does not show the list"
+t switch-client -c "$(t list-clients -F '#{client_name}')" -t =two
+[ -z "$(waiting)" ] || die "a visited session is still listed"
+tmux kill-server
+pass "listed until visited"
+
+step "tmux: Cyrillic twins"
+twins="$HOME/.config/tmux/keyboard-ua-ru.conf"
+[ ! -e "$twins" ] || die "the twins are linked without keyboard-ua-ru"
+config "omarchy cli keyboard-ua-ru"
+run_install > "$LOG" 2>&1 || die "install failed"
+[ "$(readlink "$twins")" = "$REPO/omarchy/keyboard-ua-ru.tmux.conf" ] || die "the twins are not linked"
+run_install > "$LOG" 2>&1 || die "install failed"
+if grep -q 'keyboard-ua-ru.conf.*unlinked' "$LOG"; then die "a second run links the twins anew"; fi
+# Only the keys of the stock file, whatever letters a later Omarchy adds
+printf 'unbind-key -a -T prefix\nsource-file "%s"\n' "$stock_conf" > "$TMP/stock-only.conf"
+tmux_start "$TMP/stock-only.conf"
+letters="$(t list-keys -T prefix | awk '{ for (i = 2; $i != "prefix"; i++); print $(i + 1) }' | grep -x '[A-Za-z]')"
+[ -n "$letters" ] || die "no letters in the stock config"
+tmux_start "$tmux_conf"
+# key_command <table> <key> — its binding without the key itself
+key_command() { t list-keys -T "$1" "$2" | awk -v key="$2" '{ for (i = 1; $i != key; i++); $i = ""; print }'; }
+# same_command <table> <latin key> <cyrillic key>
+same_command() {
+  local command
+  command="$(key_command "$1" "$2")" && [ -n "$command" ] && [ "$command" = "$(key_command "$1" "$3")" ]
+}
+# The letters of the UA-RU layout that are typed without Option
+layout=" q:й w:ц e:у r:к t:е y:н u:г i:ш o:щ p:з a:ф s:і d:в f:а g:п h:р j:о k:л l:д z:я x:ч c:с v:м b:и n:т m:ь
+ Q:Й W:Ц E:У R:К T:Е Y:Н U:Г I:Ш O:Щ P:З A:Ф S:І D:В F:А G:П H:Р J:О K:Л L:Д Z:Я X:Ч C:С V:М B:И N:Т M:Ь "
+for key in $letters; do
+  twin="${layout#*" $key:"}"
+  same_command prefix "$key" "${twin%%[[:space:]]*}" || die "no twin for prefix $key"
+done
+for pair in v:м y:н h:р j:о k:л l:д w:ц b:и n:т N:Т q:й; do
+  same_command copy-mode-vi "${pair%:*}" "${pair#*:}" || die "no twin for $pair in copy mode"
+done
+if changed "$TMP/b" <(tmux_keys) '$1, $4, $5' | LC_ALL=C grep -v '^> [a-z-]* [^ -~]'; then die "the twins change another key"; fi
+tmux kill-server
+pass "every letter of the stock config, and copy mode"
+
+config "omarchy cli"
+run_install > "$LOG" 2>&1 || die "install failed"
+[ ! -L "$twins" ] || die "the twins stay linked without keyboard-ua-ru"
+config "omarchy cli keyboard-ua-ru"
+run_install > "$LOG" 2>&1 || die "install failed"
+config "cli keyboard-ua-ru"
+run_install > "$LOG" 2>&1 || die "install failed"
+[ ! -L "$twins" ] || die "the twins stay linked without omarchy"
+config "tmux keyboard-ua-ru"
+run_install > "$LOG" 2>&1 || die "install failed"
+[ "$(readlink "$twins")" = "$REPO/tmux/keyboard-ua-ru.conf" ] || die "the module tmux lost its own twins"
+config "omarchy cli keyboard-ua-ru"
+run_install > "$LOG" 2>&1 || die "install failed"
+"$BASH" "$REPO/uninstall.sh" --yes > "$LOG" 2>&1 || die "uninstall failed"
+[ ! -L "$twins" ] || die "uninstall left the twins"
+pass "unlinked with either module and by uninstall.sh"
+
 step "Packages"
 # Linux may have the optional tools in /usr/bin, so link everything but them
 mkdir "$TMP/sys"

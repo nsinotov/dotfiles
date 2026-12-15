@@ -5,7 +5,8 @@
 # Phase 2b: Omarchy (module: omarchy)
 # ===========================================
 # Adds one marked line to each stock file of the table in lib/omarchy.sh, and
-# restores it after "omarchy refresh". A disabled module loses its line.
+# restores it after "omarchy refresh". A disabled module loses its line. Then
+# links what those lines load from a place of its own.
 
 is_omarchy || return 0
 
@@ -43,3 +44,8 @@ while IFS='|' read -r file prefix line module; do
     fi
   fi
 done <<< "$(omarchy_includes)"
+
+# Without omarchy, links.sh takes care of this link
+if module_enabled omarchy; then
+  kbd_link omarchy "$DOTFILES_DIR/omarchy/keyboard-ua-ru.tmux.conf" "$HOME/.config/tmux/keyboard-ua-ru.conf"
+fi
