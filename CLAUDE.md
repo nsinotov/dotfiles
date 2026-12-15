@@ -28,7 +28,7 @@ You are a developer environment consultant for this dotfiles repository. You hav
 | Project commands | `~/.aliases.d/project-*.sh` (generated) | Per `PROJECT_<N>_*`: app, api, stop, test, e2e, storybook, install, reinstall, wt-new/done/ls |
 | Claude accounts | `~/.aliases.d/claude-accounts.sh` (generated) | Per `CLAUDE_ACCOUNT_<N>_*`: `ENV`, `SECRET_ENV` (read at runtime), `PRE_CMD`, `LINK_HOME`; `claude()` runs `CLAUDE_DEFAULT_ACCOUNT` |
 | Claude status line | `tools/claude-statusline.sh` | Added to each account's `settings.json` by `install.sh` (`CLAUDE_STATUSLINE=false` opts out) |
-| Claude bell | `tools/claude-bell.sh` | Added by `install.sh` as a `Stop` and a `Notification` hook to each account's `settings.json`, next to the user's own hooks (`CLAUDE_BELL=false` removes it). Rings the terminal bell when Claude finishes a turn or waits |
+| Claude bell | `tools/claude-bell.sh` | Added by `install.sh` as a `Stop` and a `Notification` hook to each account's `settings.json`, next to the user's own hooks (`CLAUDE_BELL=false` removes it). Rings the terminal bell when Claude finishes a turn or waits; silent while background work will wake Claude up (then the idle reminder rings a minute later). Checked by `test/claude-bell.sh` |
 | Listing | `shell/aliases/dotfiles.sh` | `dotfiles` lists commands from doc markers; `dotfiles <cmd>` full docs; `-v`; `<filter>` |
 | Settings | `~/.config/dotfiles/config.sh` + `.secrets` (untracked) | Templates `config.example.sh` / `.secrets.example`. `DOTFILES_MODULES` picks tools; nothing installs unless listed |
 | Local extensions | `DOTFILES_LOCAL_DIRS` (default `~/.config/dotfiles/local/`) | Untracked `*.sh`, `bin/`, `nvim/`, `install.sh` hook — home for anything machine- or company-specific |

@@ -200,7 +200,7 @@ for event in Stop Notification; do
   [ "$(jq -r --arg e "$event" '.hooks[$e][0].hooks[0].command' "$HOME/.claude-other/settings.json")" = \
     "$REPO/tools/claude-bell.sh" ] || die "bell hook not added to $event in claude-other settings.json"
 done
-[ "$("$REPO/tools/claude-bell.sh" | jq -j '.terminalSequence')" = $'\a' ] || die "claude-bell.sh does not return a bell"
+"$REPO/test/claude-bell.sh" || die "claude-bell.sh rings at the wrong moments"
 pass "no plaintext secret, config dirs created, status line and bell hooks set, hook ran"
 
 step "zsh is the login shell"

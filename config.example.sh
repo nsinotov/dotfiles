@@ -88,8 +88,9 @@ DOTFILES_MODULES="zsh git cli tmux nvim starship sesh ghostty aerospace"
 
 # tools/claude-bell.sh is added to every Claude account's settings.json as a
 # Stop and a Notification hook, next to your own hooks: the terminal bell rings
-# when Claude finishes a turn or waits for you, and the tmux status bar lists
-# that session; false removes the two hooks
+# when Claude finishes a turn or waits for you (not while background work will
+# wake it up again), and the tmux status bar lists that session; false removes
+# the two hooks
 # CLAUDE_BELL=false
 
 # Per-machine additions appended to tracked configs (untracked files, only

@@ -88,7 +88,7 @@ grep -q '"mermaid"' "$BUILD/.local/state/dotfiles/settings.lua" || die "mermaid 
 bell_cmd="$REPO/tools/claude-bell.sh"
 jq -e --arg cmd "$bell_cmd" '[.hooks.Stop, .hooks.Notification] | all(.[0].hooks[0].command == $cmd)' \
   "$BUILD/.claude-work/settings.json" > /dev/null || die "bell hooks missing from the Claude account settings"
-[ "$("$bell_cmd" | jq -j '.terminalSequence')" = $'\a' ] || die "claude-bell.sh does not return a bell"
+"$REPO/test/claude-bell.sh" || die "claude-bell.sh rings at the wrong moments"
 grep -qF '#{?session_alerts,' "$BUILD/.tmux.conf" || die "tmux status bar does not list sessions with a bell"
 pass "all module outputs present"
 

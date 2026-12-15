@@ -375,7 +375,7 @@ Each account uses `~/.claude-<name>` unless `CONFIG_DIR` says otherwise; an acco
 
 The status line shows the model, account, folder and branch on the left. On the right, pie glyphs show context-window usage and the 5-hour and weekly subscription limits; they turn yellow at 70% and red at 90%. The limits appear only for claude.ai Pro/Max logins.
 
-`install.sh` also registers [`tools/claude-bell.sh`](tools/claude-bell.sh) as a `Stop` and a `Notification` hook in each account's `settings.json`, next to any hooks of your own. The terminal bell then rings when Claude finishes a turn or waits for a permission. In tmux the bell marks the window, and the status bar lists every session with a marked window in yellow before the clock as `session:window` (`myapp:2`), so from any session you see where an agent waits for you. Visiting that window clears the mark. `CLAUDE_BELL=false` removes the hooks.
+`install.sh` also registers [`tools/claude-bell.sh`](tools/claude-bell.sh) as a `Stop` and a `Notification` hook in each account's `settings.json`, next to any hooks of your own. The terminal bell then rings when Claude finishes a turn or waits for a permission or an answer. A turn that ends while background work will wake Claude up again stays silent; if Claude is still idle a minute later (a dev server never finishes), the bell rings then. In tmux the bell marks the window, and the status bar lists every session with a marked window in yellow before the clock as `session:window` (`myapp:2`), so from any session you see where an agent waits for you. Visiting that window clears the mark. `CLAUDE_BELL=false` removes the hooks.
 
 ## Updating
 
