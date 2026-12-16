@@ -80,6 +80,7 @@ DEPS=(
   "claude:claude:cask/claude-code::claude-code"
   "claude:jq:jq:jq:jq"
   "keyboard-ua-ru:macism:laishulu/homebrew/macism::"
+  "omarchy:lsof:::lsof" # the project commands free ports with it
 )
 
 # Modules that only exist on macOS

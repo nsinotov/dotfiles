@@ -22,7 +22,7 @@ keyboard_undo() {
   fi
   for file in $XKB_FILES_REMOVAL; do
     link="$HOME/.config/xkb/$file"
-    xkb_linked "$file" || continue
+    xkb_ours "$file" || continue
     if ! rm "$link"; then
       fail "$link" "could not be removed, the next run tries again"
       return 0
@@ -63,6 +63,13 @@ module_enabled omarchy && return 0
 # link_if removes the link of a disabled module
 link_if omarchy "$DOTFILES_DIR/omarchy/nvim.lua" "$HOME/.config/nvim/lua/plugins/dotfiles.lua"
 link_if omarchy "$DOTFILES_DIR/editor/nvim/mermaid.json" "$HOME/.config/nvim/mermaid.json"
+# The same links from before this repo was moved
+for link in "$HOME/.config/nvim/lua/plugins/dotfiles.lua" "$HOME/.config/nvim/mermaid.json" \
+  "$HOME/.config/tmux/keyboard-ua-ru.conf"; do
+  moved_link "$link" || continue
+  rm "$link"
+  info "$link" "unlinked (module omarchy disabled)"
+done
 
 if [ ! -f "$NVIM_EXTRAS_RECORD" ]; then
   :

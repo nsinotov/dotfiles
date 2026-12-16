@@ -84,7 +84,7 @@ Files that `install.sh` replaces are backed up next to the original as `<file>.b
 | `media` | `compress-pdf`, `compress-mov`, `compress-mp4` | ghostscript, ffmpeg |
 | `claude` | Claude Code account functions, status line and attention bell | Claude Code (cask), jq |
 | `keyboard-ua-ru` | UA-RU layout (macOS, and Omarchy with `omarchy`), plus Cyrillic bindings for the enabled tmux, Ghostty and nvim modules | macism (macOS) |
-| `omarchy` | Commands, tmux keys, Neovim plugins and git identity on top of Omarchy's own configs. Replaces `zsh`, `git`, `tmux`, `nvim`, `starship`, `sesh`, `ghostty` and the window managers, see [Omarchy](#omarchy) | — |
+| `omarchy` | Commands, tmux keys, Neovim plugins and git identity on top of Omarchy's own configs. Replaces `zsh`, `git`, `tmux`, `nvim`, `starship`, `sesh`, `ghostty` and the window managers, see [Omarchy](#omarchy) | lsof |
 
 Some modules and features depend on others: `claude`, projects and local `*.sh` extensions need `zsh`; `sesh` and `PROJECT_<N>_TMUX_WINDOWS` need `tmux`; `mermaid` needs `nvim`; `PROJECT_<N>_GIT_EMAIL` needs `git`. `install.sh` warns about each and asks whether to set it up for that run, and `check.sh` reports them. On Omarchy the `omarchy` module stands in for `zsh`, `git`, `tmux` and `nvim`.
 
@@ -288,9 +288,9 @@ After `./install.sh`, open a new terminal, and press `prefix q` in a tmux that w
 
 Good to know:
 
-- **Ports.** Omarchy does not include `lsof`, and without it the project commands free no ports: `omarchy pkg add lsof`.
+- **Ports.** The project commands free ports with `lsof`, which Omarchy does not include and `install.sh` offers to install. Without it no port is freed, and `<project>-stop` reports success although the server still runs.
 - **Aliases.** The git aliases of Oh My Zsh (`gst`, `gco`) do not exist in bash. Aliases in `PRETEST`, `PRE_CMD` and `WT_INSTALL` do not expand; use commands or functions there.
-- **Git settings.** What `git config --global` or `gh auth setup-git` writes into `~/.gitconfig` is moved to `~/.gitconfig.local` by the next `install.sh`. Only name and email always come from `config.sh`.
+- **Git settings.** What `git config --global` or `gh auth setup-git` writes into `~/.gitconfig` is moved to `~/.gitconfig.local` by the next `install.sh` or by `uninstall.sh`, which prints how git loads that file again. Only name and email always come from `config.sh`.
 - **LazyVim extras.** One of these extras that you turn off in `:LazyExtras` comes back with the next `install.sh`. Remove it from `NVIM_EXTRAS`, or from `editor/nvim/lazyvim.json` when the repo lists it.
 - **Clear screen.** `Ctrl-l` moves to the right pane in tmux; `prefix Ctrl-l` clears the screen.
 - **Layout choice.** `install.sh` selects `us,ua_ru` once. If you choose other layouts in Omarchy's menu later, it keeps your choice.
@@ -419,7 +419,7 @@ The status line shows the model, account, folder and branch on the left. On the 
 ## Updating
 
 ```bash
-cd ~/.dotfiles && git pull && ./install.sh && exec zsh
+cd ~/.dotfiles && git pull && ./install.sh && exec zsh   # on Omarchy: exec bash
 ```
 
 Configs are symlinked, so pulled changes apply at once. Re-running `install.sh` installs the packages of new modules and regenerates project and Claude commands. In tmux, `prefix U` updates plugins.
@@ -447,7 +447,7 @@ Configs are symlinked, so pulled changes apply at once. Re-running `install.sh` 
 
 | Problem | Fix |
 | --- | --- |
-| Custom commands are missing | Check that `zsh` is in `DOTFILES_MODULES`, run `./check.sh`, then `exec zsh` |
+| Custom commands are missing | Check that `zsh` is in `DOTFILES_MODULES`, run `./check.sh`, then `exec zsh`. On Omarchy the module is `omarchy`: if `./check.sh` reports `~/.bashrc` as `LOST`, run `./install.sh`, then `exec bash` |
 | Icons show as boxes | Use a Nerd Font in your terminal (the `ghostty` module installs Monaspice) |
 | tmux plugins or theme missing | Press `prefix I` to install them |
 | Neovim errors on Linux | LazyVim needs Neovim 0.11+; Ubuntu's apt package is older. Install Neovim from its releases or Homebrew |
@@ -486,7 +486,8 @@ To restore, copy the files back and re-run `install.sh`.
 install.sh, check.sh, uninstall.sh   install, verify, remove
 config.example.sh, .secrets.example  templates for ~/.config/dotfiles/config.sh and .secrets
 lib/dotfiles.sh                      config loading and module helpers (shared)
-lib/omarchy.sh                       include lines, LazyVim extras and layout choice on Omarchy
+lib/omarchy.sh                       include lines, LazyVim extras, git settings and layout choice
+                                     on Omarchy
 lib/install/*.sh                     install phases: config, backup, deps, omarchy-withdraw,
                                      links, omarchy, gitconfig, projects, claude, keyboard, hooks
 shell/                               .zshrc, aliases/ (incl. dotfiles command), templates/

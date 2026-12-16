@@ -745,6 +745,71 @@ cmp "$TMP/a" "$TMP/b" || die "uninstall left a file or did not restore one"
 [ ! -e "$HOME/.aliases.d" ] && [ ! -e "$HOME/.local/state/dotfiles" ] || die "uninstall left a generated dir"
 pass "the home is as before"
 
+step "uninstall.sh and the git settings of other tools"
+gitconfig="$HOME/.gitconfig"
+# load_again — run the command that uninstall.sh prints
+load_again() {
+  local cmd
+  cmd="$(grep '^  git config ' "$LOG")" || die "uninstall does not say how git loads ~/.gitconfig.local again"
+  "$BASH" -c "$cmd" > "$LOG" 2>&1 || die "the printed command fails"
+  [ "$(git config alias.mine)" = secret-value ] || die "the printed command does not load ~/.gitconfig.local"
+}
+run_install > "$LOG" 2>&1 || die "install failed" # sets my own ~/.gitconfig aside
+git config --global alias.mine secret-value
+snapshot > "$TMP/a"
+"$BASH" "$REPO/uninstall.sh" --dry-run > "$LOG" 2>&1 || die "uninstall --dry-run failed"
+grep -q "gitconfig[^/]* would move .*~/.gitconfig.local" "$LOG" || die "uninstall --dry-run does not name the move"
+snapshot | cmp "$TMP/a" - || die "uninstall --dry-run changed a file"
+cp "$gitconfig" "$TMP/a"
+touch "$HOME/.gitconfig.local.lock" # git cannot write the file now
+"$BASH" "$REPO/uninstall.sh" --yes > "$LOG" 2>&1 || die "uninstall failed"
+cmp "$TMP/a" "$gitconfig" || die "~/.gitconfig was removed before its settings were saved"
+grep -q "gitconfig[^/]* kept: .*could not be moved" "$LOG" || die "uninstall does not say that ~/.gitconfig is kept"
+rm "$HOME/.gitconfig.local.lock"
+"$BASH" "$REPO/uninstall.sh" --yes > "$LOG" 2>&1 || die "uninstall failed"
+[ "$(git config --file "$HOME/.gitconfig.local" --list)" = "alias.mine=secret-value" ] || die "uninstall lost a setting of another tool"
+if grep -q secret-value "$LOG"; then die "uninstall prints a value"; fi
+grep -A 2 '^Kept' "$LOG" | grep -q '~/.gitconfig.local' || die "uninstall does not name ~/.gitconfig.local among the kept files"
+[ "$(git config user.name)" = Mine ] || die "my own ~/.gitconfig was not restored"
+load_again
+[ "$(git config user.name)" = Mine ] || die "the printed command damaged the restored ~/.gitconfig"
+# It loads the file itself now, so there is nothing to say
+run_install > "$LOG" 2>&1 || die "install failed"
+"$BASH" "$REPO/uninstall.sh" --yes > "$LOG" 2>&1 || die "uninstall failed"
+[ "$(git config alias.mine)" = secret-value ] || die "the restored ~/.gitconfig does not load the local file"
+if grep -q '^  git config ' "$LOG"; then die "uninstall says that git does not load a file that it loads"; fi
+pass "moved and kept, loaded again by a restored ~/.gitconfig"
+
+new_home
+config "omarchy cli"
+run_install > "$LOG" 2>&1 || die "install failed"
+git config --global alias.mine secret-value
+"$BASH" "$REPO/uninstall.sh" --yes > "$LOG" 2>&1 || die "uninstall failed"
+[ ! -e "$HOME/.gitconfig" ] || die "uninstall left ~/.gitconfig"
+load_again
+cmp "$FIXTURES/.config/git/config" "$HOME/.config/git/config" || die "the printed command changed Omarchy's git config"
+[ "$(git config init.defaultBranch)" = "$(git config --file "$HOME/.config/git/config" init.defaultBranch)" ] ||
+  die "Omarchy's git config is not read any more"
+new_home
+config "git"
+OMARCHY_VERSION_FILE=/nonexistent run_install > "$LOG" 2>&1 || die "install failed"
+git config --global alias.mine secret-value
+OMARCHY_VERSION_FILE=/nonexistent "$BASH" "$REPO/uninstall.sh" --yes > "$LOG" 2>&1 || die "uninstall failed"
+[ ! -e "$HOME/.gitconfig" ] && [ ! -e "$HOME/.gitconfig.local" ] || die "uninstall moves settings outside Omarchy"
+if grep -q 'gitconfig.local' "$LOG"; then die "uninstall has another output outside Omarchy"; fi
+pass "also without a ~/.gitconfig, and only on Omarchy"
+
+step "What uninstall.sh asks"
+echo n | "$BASH" "$REPO/uninstall.sh" > "$LOG" 2>&1 || die "uninstall failed"
+grep -q "and my lines, extras and layout choice from Omarchy's configs? \[y/N\]" "$LOG" || die "the question does not name the changes in Omarchy's configs"
+echo n | OMARCHY_VERSION_FILE=/nonexistent "$BASH" "$REPO/uninstall.sh" > "$LOG" 2>&1 || die "uninstall failed"
+[ "$(cat "$LOG")" = "  Remove dotfiles links and generated files from $HOME? [y/N] " ] || die "another question outside Omarchy"
+"$BASH" "$REPO/uninstall.sh" --help > "$LOG" 2>&1 || die "uninstall --help failed"
+for text in "Omarchy's configs" "layout choice" "~/.gitconfig.local"; do
+  grep -qF "$text" "$LOG" || die "uninstall --help does not name: $text"
+done
+pass "names what it changes in Omarchy's configs"
+
 step "tmux: prefix, navigation and stock keys"
 new_home
 config "omarchy cli"
@@ -1168,6 +1233,8 @@ if [ "$(id -u)" != 0 ]; then # root can write to any file
   "$BASH" -c "$restore_cmd" > "$LOG" 2>&1 || die "the printed command fails"
   uninstall || die "uninstall failed"
   [ "$(cat "$choice")" = "XKBLAYOUT=us,de" ] || die "the printed command does not bring the earlier choice back"
+else
+  echo "skipped: a choice that cannot be written (root can write to any file)"
 fi
 pass "a failed write keeps the file, and the layout it names"
 
@@ -1411,6 +1478,73 @@ is_stock "$HOME/.config/ghostty/config".bak.* .config/ghostty/config
 [ "$(readlink "$HOME/.config/tmux/keyboard-ua-ru.conf")" = "$copy/tmux/keyboard-ua-ru.conf" ] || die "the twins are not those of the module tmux"
 pass "the include lines and the twins' link"
 
+step "A repo that was moved"
+# moved_repo — install from a copy of the repo in a home with both modules, then move it
+moved_repo() {
+  keyboard_home
+  echo mine > "$HOME/.config/nvim/mermaid.json"
+  rm -rf "$TMP/old-place" "$TMP/new-place"
+  mkdir "$TMP/old-place"
+  cp -R "$REPO"/[!.]* "$TMP/old-place/"
+  copy="$TMP/old-place"
+  run_copy install.sh
+  # Older than a backup that the next run makes
+  mv "$HOME/.config/nvim/mermaid.json".bak.* "$HOME/.config/nvim/mermaid.json.bak.20200101000000"
+  mv "$TMP/old-place" "$TMP/new-place"
+  copy="$TMP/new-place"
+  failing rm 'for arg in "$@"; do case "$arg" in */.config/xkb/*) echo "xkb ${arg##*/.config/xkb/}" >> "$CALLS" ;; esac; done'
+  : > "$CALLS"
+}
+# old_links — the links to the old place under the names of the module omarchy
+old_links() {
+  find "$HOME/.config" -type l ! -path '*/.config/git/*' | while IFS= read -r f; do
+    case "$(readlink "$f")" in "$TMP/old-place"/*) echo "$f" ;; esac
+  done
+}
+rules_first() {
+  [ "$(grep '^xkb' "$CALLS" | head -n 3)" = "xkb rules/evdev
+xkb symbols/ua_ru
+xkb types/dotfiles" ] || die "the links are removed in the wrong order: $(cat "$CALLS")"
+}
+
+moved_repo
+[ "$(old_links | wc -l | tr -d ' ')" = 6 ] || die "the test expects six links: $(old_links)"
+run_copy uninstall.sh --dry-run
+[ "$(grep -Ec "/(dotfiles.lua|mermaid.json|keyboard-ua-ru.conf|types/dotfiles|ua_ru|evdev)[^/]* would remove" "$LOG")" = 6 ] ||
+  die "uninstall --dry-run does not name the links to the old place"
+run_copy uninstall.sh --yes
+[ -z "$(old_links)" ] || die "uninstall left links to the old place: $(old_links)"
+[ ! -e "$choice" ] || die "uninstall left the layout choice"
+rules_first
+[ "$(cat "$HOME/.config/nvim/mermaid.json")" = mine ] || die "uninstall did not restore my file"
+pass "uninstall.sh removes the links to the old place"
+
+moved_repo
+HYPRLAND_INSTANCE_SIGNATURE="test" run_copy install.sh
+grep -q '^hyprctl reload' "$CALLS" || die "Hyprland is not reloaded when the layout is linked anew"
+[ "$(readlink "$HOME/.config/nvim/lua/plugins/dotfiles.lua")" = "$copy/omarchy/nvim.lua" ] || die "the plugin file is not linked anew"
+[ -n "$(old_links)" ] || die "the test expects backups of the old links"
+run_copy uninstall.sh --yes
+[ -z "$(old_links)" ] || die "uninstall restored or left links to the old place: $(old_links)"
+[ "$(cat "$HOME/.config/nvim/mermaid.json")" = mine ] || die "uninstall did not restore my file from before the first install"
+pass "their backups are not restored, an older one of mine is"
+
+moved_repo
+config "cli"
+run_copy install.sh
+[ -z "$(old_links)" ] || die "links to the old place stay without omarchy: $(old_links)"
+[ ! -e "$choice" ] || die "the layout choice stays without omarchy"
+rules_first
+grep -q "dotfiles.lua.*unlinked (module omarchy disabled)" "$LOG" || die "the removal is not reported"
+# A link of mine that dangles, and one to a copy of the repo that is still there
+ln -s /gone/mermaid.json "$HOME/.config/nvim/mermaid.json"
+ln -s "$REPO/omarchy/nvim.lua" "$HOME/.config/nvim/lua/plugins/dotfiles.lua"
+run_copy install.sh
+run_copy uninstall.sh --yes
+[ "$(readlink "$HOME/.config/nvim/mermaid.json")" = /gone/mermaid.json ] &&
+  [ "$(readlink "$HOME/.config/nvim/lua/plugins/dotfiles.lua")" = "$REPO/omarchy/nvim.lua" ] || die "a foreign link was removed"
+pass "removed with the module omarchy, foreign links stay"
+
 step "Neovim: plugin file"
 if ! command -v nvim > /dev/null; then
   echo "skipped: nvim not found"
@@ -1478,7 +1612,7 @@ mkdir "$TMP/sys"
 for dir in /usr/bin /bin /usr/sbin /sbin; do
   ln -s "$dir"/* "$TMP/sys/" 2> /dev/null || true # names that are in both /usr/bin and /bin
 done
-for tool in fzf fd fdfind rg jq gh mmdc magick convert gs ffmpeg claude openvpn; do rm -f "$TMP/sys/$tool"; done
+for tool in fzf fd fdfind rg jq gh lsof mmdc magick convert gs ffmpeg claude openvpn; do rm -f "$TMP/sys/$tool"; done
 new_home
 config "omarchy cli mermaid media claude vpn" # openvpn has no package there
 # jq is linked among the stubs, git must not reach the network
@@ -1490,7 +1624,7 @@ PATH="$HOME.stubs:$HOME.tools:$TMP/sys"
 run_install > "$LOG" 2>&1 || die "install failed"
 [ ! -s "$CALLS" ] || die "something was installed without a yes"
 "$BASH" "$REPO/install.sh" --yes > "$LOG" 2>&1 < /dev/null || die "install failed"
-printf 'pkg add %s\n' claude-code fd ffmpeg fzf ghostscript github-cli imagemagick jq mermaid-cli ripgrep > "$TMP/a"
+printf 'pkg add %s\n' claude-code fd ffmpeg fzf ghostscript github-cli imagemagick jq lsof mermaid-cli ripgrep > "$TMP/a"
 sort "$CALLS" > "$TMP/b"
 diff "$TMP/a" "$TMP/b" || die "packages must go through omarchy pkg add, and nothing else"
 grep -q "lazyvim.json.*jq not found" "$LOG" || die "install.sh does not say that the extras need jq"
