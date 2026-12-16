@@ -2,8 +2,8 @@
 # Dotfiles configuration — settings, no secrets
 # ===========================================
 # install.sh copies this to ~/.config/dotfiles/config.sh on the first run.
-# Sourced by .zshrc, install.sh, check.sh, uninstall.sh and tools/vpn (zsh/bash
-# syntax). Re-run install.sh after changes. Tokens go to
+# Sourced by .zshrc (on Omarchy by ~/.bashrc), install.sh, check.sh, uninstall.sh
+# and tools/vpn (zsh/bash syntax). Re-run install.sh after changes. Tokens go to
 # ~/.config/dotfiles/.secrets and are referenced by name; neither file belongs
 # in a public repo, and token values belong in no repo at all.
 
@@ -17,7 +17,8 @@ GIT_USER_EMAIL="your@email.com"
 # ------------------------------------
 # Modules — what install.sh sets up (nothing unless listed)
 # ------------------------------------
-# Each module installs its own packages (Homebrew on macOS, apt on Linux):
+# Each module installs its own packages (Homebrew on macOS, apt on Linux,
+# `omarchy pkg add` on Omarchy):
 #   zsh        .zshrc, zsh, Oh My Zsh + plugins; loads projects, Claude
 #              accounts and local extensions
 #   git        generated ~/.gitconfig (identity below) + global ignore
@@ -40,10 +41,18 @@ GIT_USER_EMAIL="your@email.com"
 #   claude     Claude Code + account functions (CLAUDE_ACCOUNT_<N>_*, needs zsh),
 #              status line, attention bell, jq
 #   keyboard-ua-ru  UA-RU layout (macOS) + Cyrillic bindings for the enabled
-#                   tmux / ghostty / nvim modules, macism
+#                   tmux / ghostty / nvim modules, macism; with omarchy its own
+#                   XKB layout and Ctrl+Space to switch
+#   omarchy    commands, tmux keys, Neovim plugins and git identity on top of
+#              Omarchy's own configs (only on Omarchy, skipped elsewhere).
+#              Replaces zsh, git, tmux, nvim, starship, sesh, ghostty, aerospace
+#              and hyprmac: on Omarchy install.sh stops when one of them is
+#              listed too. A list for Omarchy:
+#              "omarchy cli mermaid media claude keyboard-ua-ru"
 # When a module or feature needs another module (claude, projects and local
 # *.sh → zsh; sesh and PROJECT_<N>_TMUX_WINDOWS → tmux; mermaid → nvim;
 # PROJECT_<N>_GIT_EMAIL → git), install.sh warns and asks before adding it.
+# On Omarchy the module omarchy stands in for zsh, git, tmux and nvim.
 # Removing a module removes its links on the next run.
 
 DOTFILES_MODULES="zsh git cli tmux nvim starship sesh ghostty aerospace"

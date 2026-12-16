@@ -20,7 +20,8 @@ jobs:
         run: |
           shellcheck -x -S warning install.sh check.sh uninstall.sh \
             tools/vpn tools/wm tools/claude-statusline.sh tools/claude-bell.sh \
-            test/run.sh test/macos-dry-run.sh test/claude-bell.sh
+            lib/omarchy.sh omarchy/bashrc.sh \
+            test/run.sh test/macos-dry-run.sh test/claude-bell.sh test/omarchy.sh
 
   fresh-install:
     name: Fresh install (Ubuntu in Docker)
@@ -35,12 +36,46 @@ jobs:
       - name: Run fresh-install test
         run: docker run --rm dotfiles-test
 
+  omarchy:
+    name: Omarchy module (Omarchy's stock files, Ubuntu 26.04)
+    runs-on: ubuntu-latest
+    # Omarchy's tmux config needs tmux 3.5+ and its Neovim files need 0.10+;
+    # ubuntu-latest is 24.04, where apt has older ones
+    container: ubuntu:26.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash # with pipefail
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install tools
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            git jq tmux neovim libxkbcommon-tools python3 procps
+
+      # As a normal user, because root skips a check, and in a copy that belongs
+      # to that user, because the test writes to build/. A check whose tool is
+      # missing prints "skipped:", which fails the job.
+      - name: Run Omarchy checks
+        run: |
+          useradd -m tester
+          cp -R . /home/tester/dotfiles
+          chown -R tester: /home/tester/dotfiles
+          cd /home/tester/dotfiles
+          runuser -u tester -- test/omarchy.sh 2>&1 | tee /tmp/omarchy.log
+          if grep '^skipped:' /tmp/omarchy.log; then exit 1; fi
+
   macos:
     name: macOS dry run (bash 3.2, all modules)
     runs-on: macos-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+
+      - name: Install tmux (for the Omarchy checks)
+        run: brew install tmux
 
       - name: Run macOS checks
         run: test/macos-dry-run.sh

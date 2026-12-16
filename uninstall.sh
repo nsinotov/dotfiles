@@ -4,9 +4,11 @@
 # ===========================================
 # Removes every symlink that points into this repo and every file install.sh
 # generated (recognised by its "generated" marker), and offers to restore the
-# newest .bak.<timestamp> backup of each. Keeps installed packages, Oh My Zsh,
-# TPM, Claude account dirs, and ~/.config/dotfiles (config, secrets, local
-# extensions, backups).
+# newest .bak.<timestamp> backup of each. On Omarchy it also takes the include
+# lines and LazyVim extras out of Omarchy's configs and restores the layout
+# choice. Keeps installed packages, Oh My Zsh, TPM, Claude account dirs,
+# ~/.gitconfig.local, and ~/.config/dotfiles (config, secrets, local extensions,
+# backups).
 #
 # Usage:
 #   ./uninstall.sh            Remove after one confirmation
@@ -28,14 +30,17 @@ for arg in "$@"; do
 Usage: ./uninstall.sh [--dry-run] [--yes]
 
 Remove the symlinks and generated files created by install.sh, and offer to
-restore the backups install.sh made of the files it replaced.
+restore the backups install.sh made of the files it replaced. On Omarchy, also
+take the include lines and LazyVim extras out of Omarchy's configs and restore
+the keyboard layout choice from before.
 
   --dry-run  Show what would be removed; change nothing
   -y, --yes  Do not prompt (also restores backups)
   -h, --help Show this help
 
-Kept: installed packages, Oh My Zsh, TPM, Claude account dirs, and
-~/.config/dotfiles (config.sh, .secrets, local extensions, backups).
+Kept: installed packages, Oh My Zsh, TPM, Claude account dirs,
+~/.gitconfig.local, and ~/.config/dotfiles (config.sh, .secrets, local
+extensions, backups).
 HELP
       exit 0
       ;;
@@ -71,7 +76,10 @@ remove_path() {
 # restore_backup <path> — offer the newest <path>.bak.<timestamp> install.sh made
 restore_backup() {
   local backup
-  backup="$(ls -1d "$1".bak.* 2>/dev/null | sort | tail -n 1 || true)"
+  # Without links that dangle since this repo was moved; they are removed below
+  backup="$(ls -1d "$1".bak.* 2>/dev/null | sort | while IFS= read -r backup; do
+    moved_link "$backup" || printf '%s\n' "$backup"
+  done | tail -n 1 || true)"
   [ -n "$backup" ] || return 0
   if [ "$DRY_RUN" = true ]; then
     info "$1" "would offer to restore ${backup##*/}"
@@ -91,10 +99,67 @@ is_generated() {
 # Confirm
 # ------------------------------------
 
+# shellcheck source=lib/dotfiles.sh
+source "$DOTFILES_DIR/lib/dotfiles.sh"
+# shellcheck source=lib/omarchy.sh
+source "$DOTFILES_DIR/lib/omarchy.sh"
+
+question="Remove dotfiles links and generated files from $HOME?"
+if is_omarchy; then
+  question="Remove dotfiles links and generated files from $HOME, and my lines, extras and layout choice from Omarchy's configs?"
+fi
 if [ "$DRY_RUN" = true ]; then
   info "Mode" "DRY RUN — nothing is changed"
-elif ! confirm "Remove dotfiles links and generated files from $HOME?"; then
+elif ! confirm "$question"; then
   exit 0
+fi
+
+# ------------------------------------
+# Keyboard layout (Omarchy)
+# ------------------------------------
+# The choice goes before the links, and the links go in an order of their own:
+# at no moment may the chosen layout be without a keymap
+
+if keyboard_installed; then
+  echo ""
+  if [ "$DRY_RUN" = true ]; then
+    if keyboard_choice_is_ours "$KEYBOARD_CHOICE_FILE"; then
+      info "$KEYBOARD_CHOICE_FILE" "would restore the earlier layout choice"
+    fi
+  elif keyboard_choice_restore; then
+    if keyboard_choice_has_ua_ru "$KEYBOARD_CHOICE_FILE"; then
+      info "$KEYBOARD_CHOICE_FILE" "your own choice, kept, but ua_ru is gone: choose again (omarchy setup keyboard)"
+    else
+      success "$KEYBOARD_CHOICE_FILE" "without ua_ru"
+    fi
+    hypr_reload || info "Hyprland" "not reloaded; log in again"
+    xkb_removed=" "
+    for xkb_file in $XKB_FILES_REMOVAL; do
+      xkb_ours "$xkb_file" || continue
+      remove_path "$HOME/.config/xkb/$xkb_file"
+      xkb_removed+="$xkb_file "
+    done
+    # Backups only now, the rules last: those of another copy of this repo work
+    # only with its types/dotfiles, so without that file they are not offered
+    for xkb_file in $XKB_FILES; do
+      [[ "$xkb_removed" == *" $xkb_file "* ]] || continue
+      if [ "$xkb_file" = rules/evdev ] && [ ! -e "$HOME/.config/xkb/types/dotfiles" ] &&
+         grep -qs '+dotfiles' "$HOME/.config/xkb/rules/evdev".bak.*; then
+        info "$HOME/.config/xkb/rules/evdev" "backup not restored: without types/dotfiles no layout would work"
+        continue
+      fi
+      restore_backup "$HOME/.config/xkb/$xkb_file"
+    done
+  else
+    echo "The earlier layout choice could not be restored, so nothing was removed." >&2
+    if [ -s "$KEYBOARD_CHOICE_BEFORE" ]; then
+      echo "Put it back with this command, then run this again:" >&2
+      echo "  cp -f \"$KEYBOARD_CHOICE_BEFORE\" \"$KEYBOARD_CHOICE_FILE\"" >&2
+    else
+      echo "Delete $KEYBOARD_CHOICE_FILE and run this again." >&2
+    fi
+    exit 1
+  fi
 fi
 
 # ------------------------------------
@@ -108,10 +173,14 @@ echo ""
 links="$(
   {
     find "$HOME" -maxdepth 1 -type l
-    [ -d "$HOME/.config" ] && find "$HOME/.config" -maxdepth 3 -type l
+    # Five levels for ~/.config/nvim/lua/plugins; the local extensions and
+    # backups in ~/.config/dotfiles are kept, so only three there
+    [ -d "$HOME/.config" ] &&
+      find "$HOME/.config" -maxdepth 5 -path "$HOME/.config/dotfiles/*/*/*" -prune -o -type l -print
     [ -d "$HOME/bin" ] && find "$HOME/bin" -maxdepth 1 -type l
+    true  # a missing dir is not an error
   } 2>/dev/null | while IFS= read -r link; do
-    if [[ "$(readlink "$link")" == "$DOTFILES_DIR"/* ]]; then
+    if [[ "$(readlink "$link")" == "$DOTFILES_DIR"/* ]] || moved_link "$link"; then
       printf '%s\n' "$link"
     fi
   done
@@ -136,6 +205,14 @@ echo ""
 for file in "$HOME/.gitconfig" "$HOME"/.gitconfig-* "$HOME/.aerospace.toml" "$HOME/.config/starship.toml" \
   "$HOME/.aliases.d"/*.sh; do
   [ -f "$file" ] && [ ! -L "$file" ] && is_generated "$file" || continue
+  if [ "$file" = "$GITCONFIG_DST" ] && is_omarchy; then
+    if [ "$DRY_RUN" = true ]; then
+      info "$file" "would move settings of other tools to ~/.gitconfig.local"
+    elif ! move_git_settings; then
+      info "$file" "kept: its other settings could not be moved to ~/.gitconfig.local"
+      continue
+    fi
+  fi
   remove_path "$file"
   restore_backup "$file"
 done
@@ -146,14 +223,36 @@ if [ -d "$HOME/.aliases.d" ] && [ -z "$(ls -A "$HOME/.aliases.d")" ] && [ "$DRY_
   success "$HOME/.aliases.d" "removed (empty)"
 fi
 
-# shellcheck source=lib/dotfiles.sh
-source "$DOTFILES_DIR/lib/dotfiles.sh"
 load_config
 
 # HyprMac's config links to a generated file in the state dir removed below
 if [ -L "$HYPRMAC_CONFIG_LINK" ] && [ "$(readlink "$HYPRMAC_CONFIG_LINK")" = "$HYPRMAC_CONFIG_FILE" ]; then
   remove_path "$HYPRMAC_CONFIG_LINK"
   restore_backup "$HYPRMAC_CONFIG_LINK"
+fi
+
+# Include lines in Omarchy's configs, whatever the modules are now
+while IFS='|' read -r file _; do
+  include_present "$file" || continue
+  if [ "$DRY_RUN" = true ]; then
+    info "$file" "would remove the include line"
+  elif include_remove "$file"; then
+    success "$file" "include line removed"
+  else
+    info "$file" "the include line could not be removed"
+  fi
+done <<< "$(omarchy_includes)"
+
+# My extras in LazyVim's list, maybe in a config that was restored above; their
+# record is in the state dir removed below
+if [ -f "$NVIM_EXTRAS_RECORD" ] && ! nvim_extras_tracked "$NVIM_EXTRAS_FILE"; then
+  if [ "$DRY_RUN" = true ]; then
+    info "$NVIM_EXTRAS_FILE" "would remove my extras"
+  elif nvim_extras_remove; then
+    success "$NVIM_EXTRAS_FILE" "my extras removed"
+  else
+    info "$NVIM_EXTRAS_FILE" "my extras stay (no jq, or not a valid file); turn them off in :LazyExtras"
+  fi
 fi
 
 state_dir="${XDG_STATE_HOME:-$HOME/.local/state}/dotfiles"
@@ -211,6 +310,12 @@ fi
 # ------------------------------------
 
 echo ""
+if is_omarchy && [ -e "$HOME/.gitconfig.local" ] && ! git_local_loaded; then
+  echo "Git no longer loads ~/.gitconfig.local. To load it again, run:"
+  echo "  git config --file ~/.gitconfig --add include.path '~/.gitconfig.local'"
+  echo ""
+fi
 echo "Kept: installed packages, ~/.oh-my-zsh, ~/.tmux/plugins, Claude account dirs,"
+if is_omarchy; then echo "      ~/.gitconfig.local,"; fi
 echo "      and ${XDG_CONFIG_HOME:-$HOME/.config}/dotfiles (config, secrets, local extensions, backups)."
 echo "Remove them manually if no longer needed. Restart your shell."

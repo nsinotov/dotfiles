@@ -1,0 +1,1633 @@
+#!/usr/bin/env bash
+# ===========================================
+# omarchy.sh — checks of the module omarchy (Linux and macOS)
+# ===========================================
+# Runs install.sh in a temporary home that holds Omarchy's stock files
+# (test/fixtures/omarchy). A version file stands in for Omarchy itself, and
+# stubs that only log stand in for its command and for everything that could
+# change the machine. Needs git, jq and tmux; without nvim or xkbcli its checks are
+# skipped.
+
+# shellcheck disable=SC2088  # "~" in messages is display text, not a path
+
+set -euo pipefail
+
+# Start from an empty environment: an exported setting of the real shell, such
+# as XDG_CONFIG_HOME or DOTFILES_LOCAL_DIRS, must not reach the scripts
+if [ -z "${OMARCHY_TEST_CLEAN:-}" ]; then
+  exec env -i OMARCHY_TEST_CLEAN=1 PATH="$PATH" TMPDIR="${TMPDIR:-/tmp}" "$BASH" "$0"
+fi
+
+REPO="$(cd "$(dirname "$0")/.." && pwd)"
+FIXTURES="$REPO/test/fixtures/omarchy"
+TMP="$(cd "$(mktemp -d)" && pwd -P)" # git compares real paths; macOS's temp dir is behind a link
+LOG="$TMP/output.log"
+# A tmux server of its own: the default socket lives in the temp dir
+mkdir "$TMP/t"
+export TMUX_TMPDIR="$TMP/t" SHELL=/bin/sh
+cleanup() {
+  local pid
+  # Only children of this script that still run, so never a reused PID
+  for pid in $(jobs -rp); do kill "$pid" 2> /dev/null || true; done
+  # By its path, so this can never be the user's server
+  tmux -S "$TMP/t/tmux-$(id -u)/default" kill-server 2> /dev/null || true
+  rm -rf "$TMP"
+}
+trap cleanup EXIT
+
+step() { printf '\n\033[1;34m== %s ==\033[0m\n' "$1"; }
+pass() { printf '\033[1;32m✓ %s\033[0m\n' "$1"; }
+# The output of the last script run explains most failures
+die() {
+  [ -f "$LOG" ] && cat "$LOG" >&2
+  printf '\033[1;31m✗ %s\033[0m\n' "$1" >&2
+  exit 1
+}
+
+# ------------------------------------
+# Stand-ins and helpers
+# ------------------------------------
+
+mkdir "$TMP/bin"
+# Stubs record the call in $CALLS: omarchy its arguments, the others also their name
+printf '#!/bin/sh\necho "$*" >> "$CALLS"\n' > "$TMP/bin/omarchy"
+for tool in brew apt-get sudo chsh curl xcode-select hyprctl; do
+  printf '#!/bin/sh\necho "%s $*" >> "$CALLS"\n' "$tool" > "$TMP/bin/$tool"
+done
+chmod +x "$TMP"/bin/*
+# Linked after the chmod, which would follow the links to the real tools
+for tool in jq git tmux nvim; do
+  tool_path="$(command -v "$tool")" && ln -s "$tool_path" "$TMP/bin/$tool"
+done
+echo "4.6.1" > "$TMP/version"
+export XKB_CONFIG_EXTRA_PATH="$FIXTURES/etc-xkb" # stands in for /etc/xkb
+
+# new_home — switch to a fresh home with the stock files, on a fake Omarchy
+new_home() {
+  PATH="$TMP/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+  HOME="$(mktemp -d "$TMP/home.XXXXXX")"
+  CALLS="$HOME.calls"
+  OMARCHY_VERSION_FILE="$TMP/version"
+  export HOME CALLS PATH OMARCHY_VERSION_FILE
+  : > "$CALLS"
+  cp -R "$FIXTURES/.bashrc" "$FIXTURES/.config" "$HOME/"
+}
+
+# config <modules> — write config.sh; its project and Claude account reach every
+# rule of missing_requirements
+config() {
+  mkdir -p "$HOME/.config/dotfiles"
+  cat > "$HOME/.config/dotfiles/config.sh" <<CONFIG
+GIT_USER_NAME="CI Tester"
+GIT_USER_EMAIL="ci@example.com"
+DOTFILES_MODULES="$1"
+PROJECT_1_NAME=acme
+PROJECT_1_DIR="$HOME/acme"
+PROJECT_1_GIT_EMAIL="acme@example.com"
+PROJECT_1_TMUX_WINDOWS="bash:1 code:1"
+CLAUDE_ACCOUNT_1_NAME=work
+CONFIG
+}
+
+# run_install — run install.sh; every prompt gets "no"
+run_install() { "$BASH" "$REPO/install.sh" < /dev/null; }
+
+# snapshot — checksum of every file in the home, without install.sh's own backups
+snapshot() {
+  (cd "$HOME" && find . -path ./.config/dotfiles/backups -prune -o -type f -exec cksum {} + | sort -k 3)
+}
+
+# mode_and_inode <file> — changes when the file was replaced instead of written to
+mode_and_inode() { ls -li "$1" | awk '{ print $1, $2 }'; }
+
+# failing <tool> <shell code> — put a stub that runs the code before the real
+# tool in front of PATH; new_home removes it again
+failing() {
+  mkdir -p "$HOME.stubs"
+  printf '#!/bin/sh\n%s\nPATH="${PATH#*:}"\nexec %s "$@"\n' "$2" "$1" > "$HOME.stubs/$1"
+  chmod +x "$HOME.stubs/$1"
+  case "$PATH" in "$HOME.stubs:"*) ;; *) PATH="$HOME.stubs:$PATH" ;; esac
+}
+
+# in_bash <code> — run the code in an interactive bash, which reads ~/.bashrc
+in_bash() { OMARCHY_PATH="$TMP/omarchy" "$BASH" -i -c "$1" < /dev/null; }
+
+# What my files meet in Omarchy's rc: an alias bash expands while it reads a
+# function (cd as in Omarchy, with zoxide), an editor and a late ~/.local/bin
+mkdir -p "$TMP/omarchy/default/bash"
+cat > "$TMP/omarchy/default/bash/rc" <<'RC'
+alias ls='eza -lh'
+alias cd=zd
+zd() {
+  echo "zd $*" >> "$CALLS"
+  if [ $# = 0 ]; then builtin cd ~; elif [ -d "$1" ]; then builtin cd "$1"; else z "$@"; fi
+}
+export EDITOR=stock-editor
+PATH="$PATH:$HOME/.local/bin"
+RC
+
+# Shell code for tests of the port commands: whatever they find, no signal
+# leaves for a process that is not in $killable
+bounded_kill='
+kill() {
+  local arg
+  for arg in "$@"; do
+    case " -0 -9 $killable " in
+      *" $arg "*) ;;
+      *) echo "refused kill $*" >> "$CALLS"; return 1 ;;
+    esac
+  done
+  builtin kill "$@"
+}
+'
+
+# ------------------------------------
+# Checks
+# ------------------------------------
+
+step "Module rules"
+new_home
+config "omarchy cli claude mermaid"
+run_install > "$LOG" 2>&1 || die "install failed"
+if grep -q "needs module" "$LOG"; then die "omarchy must cover zsh, tmux, nvim and git"; fi
+if grep -Eq '^(brew|xcode-select)' "$CALLS"; then die "Omarchy must take the Linux paths"; fi
+"$BASH" "$REPO/check.sh" > "$LOG" 2>&1 || die "check.sh failed"
+if grep -q "REQUIRES" "$LOG"; then die "check.sh asks for a covered module"; fi
+pass "omarchy covers zsh, tmux, nvim and git"
+
+echo 'GIT_USER_EMAIL="your@email.com"' >> "$HOME/.config/dotfiles/config.sh"
+if run_install > "$LOG" 2>&1; then die "the placeholder git identity was accepted"; fi
+grep -q "Git identity not set" "$LOG" || die "the error does not name the git identity"
+pass "omarchy needs the git identity"
+
+for module in zsh git tmux nvim starship sesh ghostty aerospace hyprmac; do
+  config "omarchy $module"
+  if run_install > "$LOG" 2>&1; then die "omarchy + $module must be an error"; fi
+  grep -q "omarchy.*conflicts.*$module" "$LOG" || die "the error does not name omarchy and $module"
+done
+pass "omarchy with a module it replaces is an error"
+
+step "Omarchy without the module"
+config "cli"
+run_install > "$LOG" 2>&1 || die "install failed without the module"
+grep -q "needs module 'zsh'" "$LOG" || die "zsh is covered although the module omarchy is off"
+echo 'GIT_USER_EMAIL="your@email.com"' >> "$HOME/.config/dotfiles/config.sh"
+run_install > "$LOG" 2>&1 || die "the git identity is required although git and omarchy are off"
+pass "nothing is covered while the module is off"
+
+step "Outside Omarchy"
+config "omarchy cli"
+OMARCHY_VERSION_FILE=/nonexistent run_install > "$LOG" 2>&1 || die "must not fail elsewhere"
+grep -q "omarchy.*skipped" "$LOG" || die "no message outside Omarchy"
+grep -q "needs module 'zsh'" "$LOG" || die "omarchy covers zsh outside Omarchy"
+if [ "$(uname -s)" = Darwin ]; then
+  grep -q '^xcode-select' "$CALLS" || die "a normal macOS run must take the macOS paths"
+fi
+OMARCHY_VERSION_FILE=/nonexistent "$BASH" "$REPO/check.sh" > "$LOG" 2>&1 || die "check.sh failed"
+grep -q "REQUIRES: projects needs module 'zsh'" "$LOG" || die "check.sh covers zsh outside Omarchy"
+config "omarchy"
+OMARCHY_VERSION_FILE=/nonexistent run_install > "$LOG" 2>&1 || die "must not fail as the only module"
+# No conflict either: the module is dropped before that check
+config "omarchy tmux"
+OMARCHY_VERSION_FILE=/nonexistent run_install > "$LOG" 2>&1 || die "omarchy + tmux must not fail elsewhere"
+grep -q "omarchy.*skipped" "$LOG" || die "no message outside Omarchy with tmux"
+pass "the module is skipped with a message"
+
+mark="dotfiles: added by install.sh (next line)"
+included=".bashrc .config/tmux/tmux.conf .config/ghostty/config .config/hypr/bindings.lua"
+bash_line='if [ -f "'$REPO'/omarchy/bashrc.sh" ]; then source "'$REPO'/omarchy/bashrc.sh"; fi'
+tmux_line='source-file -q "'$REPO'/omarchy/tmux.conf"'
+
+step "Include lines"
+new_home
+config "omarchy cli keyboard-ua-ru"
+printf 'last line without newline' >> "$HOME/.config/tmux/tmux.conf"
+chmod 600 "$HOME/.bashrc"
+for f in $included; do mode_and_inode "$HOME/$f"; done > "$TMP/a"
+run_install > "$LOG" 2>&1 || die "install failed"
+for f in $included; do
+  [ "$(grep -c "$mark" "$HOME/$f")" = 1 ] || die "$f: no include"
+  [ ! -L "$HOME/$f" ] || die "$f became a link"
+  cmp "$FIXTURES/$f" "$(find "$HOME/.config/dotfiles/backups" -path "*/omarchy/$f")" 2> /dev/null ||
+    [ "$f" = .config/tmux/tmux.conf ] || die "$f was not backed up"
+done
+for f in $included; do mode_and_inode "$HOME/$f"; done > "$TMP/b"
+cmp "$TMP/a" "$TMP/b" || die "a stock file was replaced or has another mode"
+[ "$(tail -n 2 "$HOME/.bashrc")" = "# $mark
+$bash_line" ] || die ".bashrc: wrong include"
+[ "$(tail -n 2 "$HOME/.config/tmux/tmux.conf")" = "# $mark
+$tmux_line" ] || die "tmux.conf: wrong include"
+[ "$(tail -n 2 "$HOME/.config/ghostty/config")" = "# $mark
+config-file = ?\"$REPO/terminal/ghostty/keyboard-ua-ru\"" ] || die "ghostty: wrong include"
+[ "$(tail -n 2 "$HOME/.config/hypr/bindings.lua")" = "-- $mark
+if io.open(\"$REPO/omarchy/hypr-bindings.lua\") then dofile(\"$REPO/omarchy/hypr-bindings.lua\") end" ] ||
+  die "bindings.lua: wrong include"
+grep -qx 'last line without newline' "$HOME/.config/tmux/tmux.conf" || die "the last line was joined"
+# .bashrc ends with the include: a failure there would mark every new prompt
+tail -n 1 "$HOME/.bashrc" | sed "s|$REPO|/gone|g" > "$TMP/bashrc"
+"$BASH" --noprofile --norc -c '. "$1"' _ "$TMP/bashrc" > "$LOG" 2>&1 || die ".bashrc fails when its target is missing"
+[ ! -s "$LOG" ] || die ".bashrc is not silent when its target is missing"
+pass "one marked line at the end of each stock file"
+
+snapshot > "$TMP/a"
+run_install > "$LOG" 2>&1 || die "the second install failed"
+snapshot > "$TMP/b"
+cmp "$TMP/a" "$TMP/b" || die "the second run changed a file"
+"$BASH" "$REPO/check.sh" > "$LOG" 2>&1 || die "check.sh failed"
+[ "$(grep -c "OK: .*include line" "$LOG")" = 4 ] || die "check.sh does not report four healthy includes"
+if grep -Eq "LOST|STALE" "$LOG"; then die "check.sh finds a problem in a healthy install"; fi
+pass "a second run changes nothing"
+
+step "Lost, stale and missing"
+cp "$FIXTURES/.config/tmux/tmux.conf" "$HOME/.config/tmux/tmux.conf" # omarchy refresh tmux
+sed -i.x "s|$REPO|/old/place|g" "$HOME/.bashrc"
+printf 'alias mine=true' >> "$HOME/.bashrc" # my own last line, without a newline
+rm "$HOME/.config/ghostty/config"
+"$BASH" "$REPO/check.sh" > "$LOG" 2>&1 || die "check.sh failed"
+grep -q "LOST.*tmux.conf" "$LOG" || die "check.sh misses the lost line"
+grep -q "STALE.*bashrc" "$LOG" || die "check.sh misses the stale line"
+grep -q "MISSING.*ghostty/config" "$LOG" || die "check.sh misses the missing file"
+run_install > "$LOG" 2>&1 || die "install failed"
+grep -q "ghostty/config.*not found" "$LOG" || die "install.sh does not report the missing file"
+[ ! -e "$HOME/.config/ghostty/config" ] || die "a missing stock file was created"
+grep -qxF "$tmux_line" "$HOME/.config/tmux/tmux.conf" || die "the lost line was not restored"
+if grep -q /old/place "$HOME/.bashrc"; then die "stale line kept"; fi
+{ cat "$FIXTURES/.bashrc"; printf '# %s\n%s\nalias mine=true' "$mark" "$bash_line"; } > "$TMP/a"
+cmp "$TMP/a" "$HOME/.bashrc" || die "the stale line was not replaced in its place"
+pass "reported by check.sh, repaired by install.sh"
+
+step "A module that is turned off loses its line"
+new_home
+config "omarchy cli keyboard-ua-ru"
+run_install > "$LOG" 2>&1 || die "install failed"
+config "omarchy cli"
+run_install > "$LOG" 2>&1 || die "install failed"
+cmp "$FIXTURES/.config/hypr/bindings.lua" "$HOME/.config/hypr/bindings.lua" || die "bindings.lua keeps the keyboard line"
+cmp "$FIXTURES/.config/ghostty/config" "$HOME/.config/ghostty/config" || die "ghostty keeps the keyboard line"
+grep -q "$mark" "$HOME/.bashrc" || die ".bashrc lost its line with the keyboard module"
+"$BASH" "$REPO/check.sh" > "$LOG" 2>&1 || die "check.sh failed"
+if grep -Eq "LOST|hypr/bindings.lua" "$LOG"; then die "check.sh asks for the line of a disabled module"; fi
+config "cli"
+run_install > "$LOG" 2>&1 || die "install failed"
+for f in $included; do cmp "$FIXTURES/$f" "$HOME/$f" || die "$f keeps a line after omarchy was removed"; done
+grep -q "bashrc.*module omarchy disabled" "$LOG" || die "the removal is not reported"
+run_install > "$LOG" 2>&1 || die "install failed"
+if grep -Eq "bashrc|tmux.conf" "$LOG"; then die "a home without includes is mentioned"; fi
+pass "keyboard-ua-ru and omarchy, each on the next run"
+
+step "uninstall.sh restores the stock files"
+new_home
+config "omarchy cli keyboard-ua-ru"
+printf 'last line without newline' >> "$HOME/.config/tmux/tmux.conf"
+run_install > "$LOG" 2>&1 || die "install failed"
+config "cli" # whatever the modules are now
+sed -i.x "s|$REPO|/old/place|g" "$HOME/.config/ghostty/config"
+snapshot > "$TMP/a"
+"$BASH" "$REPO/uninstall.sh" --dry-run > "$LOG" 2>&1 || die "uninstall --dry-run failed"
+[ "$(grep -c "would remove the include line" "$LOG")" = 4 ] || die "uninstall --dry-run does not name the includes"
+snapshot > "$TMP/b"
+cmp "$TMP/a" "$TMP/b" || die "uninstall --dry-run changed a file"
+"$BASH" "$REPO/uninstall.sh" --yes > "$LOG" 2>&1 || die "uninstall failed"
+for f in .bashrc .config/ghostty/config .config/hypr/bindings.lua; do
+  cmp "$FIXTURES/$f" "$HOME/$f" || die "uninstall left traces in $f"
+done
+{ cat "$FIXTURES/.config/tmux/tmux.conf"; echo 'last line without newline'; } > "$TMP/a"
+cmp "$TMP/a" "$HOME/.config/tmux/tmux.conf" || die "only the added newline may stay in tmux.conf"
+pass "byte for byte"
+
+step "Only my own line is removed with the marker"
+new_home
+config "omarchy cli"
+# A foreign line under the marker, one that is not UTF-8, a marker twice, and
+# one at the very end; nothing else of the file may go
+printf '%s\n' "# $mark" 'export KEEP=1' "# $mark" "# $mark" "$bash_line" > "$HOME/.bashrc"
+printf 'echo "caf\351"\r\n  # %s\n# %s' "$mark" "$mark" >> "$HOME/.bashrc"
+run_install > "$LOG" 2>&1 || die "install failed"
+printf '%s\n' "# $mark" "$bash_line" 'export KEEP=1' > "$TMP/a"
+printf 'echo "caf\351"\r\n  # %s\n' "$mark" >> "$TMP/a"
+cmp "$TMP/a" "$HOME/.bashrc" || die "the repair lost a line or left a second marker"
+# My line edited by hand is the user's line from then on
+printf '%s\n' "# $mark" "$tmux_line # edited" > "$HOME/.config/tmux/tmux.conf"
+"$BASH" "$REPO/uninstall.sh" --yes > "$LOG" 2>&1 || die "uninstall failed"
+[ "$(cat "$HOME/.config/tmux/tmux.conf")" = "$tmux_line # edited" ] || die "uninstall removed a foreign line"
+pass "foreign lines stay"
+
+step "Lines that are not UTF-8, in a UTF-8 locale"
+# bash 5 reads an incomplete character together with the newline after it
+utf8="$(locale -a | grep -iE '^(C|en_US)\.utf-?8$')" || die "no UTF-8 locale to test with"
+utf8="${utf8%%$'\n'*}"
+new_home
+config "omarchy cli"
+printf '# caf\351\n' > "$HOME/.bashrc"
+printf '# caf\351\n# %s\n%s\n' "$mark" "$tmux_line" > "$HOME/.config/tmux/tmux.conf"
+cp "$HOME/.config/tmux/tmux.conf" "$TMP/b"
+LC_ALL="$utf8" run_install > "$LOG" 2>&1 || die "install failed"
+printf '# caf\351\n# %s\n%s\n' "$mark" "$bash_line" > "$TMP/a"
+cmp "$TMP/a" "$HOME/.bashrc" || die "the include is wrong after a last line that is not UTF-8"
+cmp "$TMP/b" "$HOME/.config/tmux/tmux.conf" || die "the marker is missed under a line that is not UTF-8"
+LC_ALL="$utf8" "$BASH" "$REPO/uninstall.sh" --yes > "$LOG" 2>&1 || die "uninstall failed"
+printf '# caf\351\n' > "$TMP/a"
+for f in .bashrc .config/tmux/tmux.conf; do
+  cmp "$TMP/a" "$HOME/$f" || die "uninstall left traces in $f next to a line that is not UTF-8"
+done
+pass "split and restored like any other line"
+
+step "A symlinked stock file stays a symlink"
+new_home
+config "omarchy cli"
+mkdir "$HOME/own"
+mv "$HOME/.bashrc" "$HOME/own/bashrc"
+ln -s own/bashrc "$HOME/.bashrc"
+run_install > "$LOG" 2>&1 || die "install failed"
+[ "$(readlink "$HOME/.bashrc")" = own/bashrc ] || die "install.sh replaced the link"
+grep -qxF "$bash_line" "$HOME/own/bashrc" || die "the target of the link has no include"
+"$BASH" "$REPO/uninstall.sh" --yes > "$LOG" 2>&1 || die "uninstall failed"
+[ "$(readlink "$HOME/.bashrc")" = own/bashrc ] || die "uninstall.sh replaced the link"
+cmp "$FIXTURES/.bashrc" "$HOME/own/bashrc" || die "uninstall left traces in the target"
+pass "the target is changed, the link is kept"
+
+step "A failed write keeps the stock file"
+new_home
+config "omarchy cli"
+failing mktemp 'exit 1'
+run_install > "$LOG" 2>&1 || die "install failed"
+cmp "$FIXTURES/.bashrc" "$HOME/.bashrc" || die ".bashrc changed without a temp file"
+grep -q "bashrc.*could not be written" "$LOG" || die "a failed write is not reported"
+new_home
+config "omarchy cli"
+failing cp 'case "$2" in */old) exit 1 ;; esac' # e.g. an unreadable file
+run_install > "$LOG" 2>&1 || die "install failed"
+cmp "$FIXTURES/.bashrc" "$HOME/.bashrc" || die ".bashrc changed although it could not be read"
+new_home
+config "omarchy cli"
+# The first write into each file stops half-way, like on a full disk
+failing cat 'case "$1" in */new) head -c 10 "$1"; exit 1 ;; esac'
+run_install > "$LOG" 2>&1 || die "install failed"
+cmp "$FIXTURES/.bashrc" "$HOME/.bashrc" || die ".bashrc is half-written"
+grep -q "bashrc.*could not be written" "$LOG" || die "a half write is not reported"
+# The original cannot be put back either: it must survive somewhere
+new_home
+config "omarchy cli"
+failing cat 'case "$1" in */new | */old) head -c 10 "$1"; exit 1 ;; esac'
+run_install > "$LOG" 2>&1 || die "install failed"
+kept="$(sed -n 's/.*bashrc is damaged, its original is //p' "$LOG")"
+cmp "$FIXTURES/.bashrc" "$kept" || die "the original of .bashrc is lost"
+sed -n 's/.*its original is \(.*\)\/old$/\1/p' "$LOG" | while IFS= read -r f; do rm -rf "$f"; done
+new_home
+config "omarchy cli"
+failing cat 'case "$1" in */new) kill -INT $$; kill -TERM $$; kill -HUP $$ ;; esac' # Ctrl+C during the write
+run_install > "$LOG" 2>&1 || die "install failed"
+grep -qxF "$bash_line" "$HOME/.bashrc" || die "a signal stopped the write"
+pass "the file is complete or unchanged"
+
+step "Dry run and other systems"
+new_home
+config "omarchy cli keyboard-ua-ru"
+rm "$HOME/.config/hypr/bindings.lua"
+snapshot > "$TMP/a"
+"$BASH" "$REPO/install.sh" --dry-run > "$LOG" 2>&1 < /dev/null || die "the dry run failed"
+for f in .bashrc .config/tmux/tmux.conf .config/ghostty/config; do
+  grep -q "$mark" "$REPO/build/$f" || die "build/$f has no include"
+done
+grep -q "hypr/bindings.lua.*not found" "$LOG" || die "the dry run does not report the missing file"
+snapshot > "$TMP/b"
+cmp "$TMP/a" "$TMP/b" || die "the dry run changed a file in the home"
+[ ! -e "$REPO/build/.config/hypr/bindings.lua" ] || die "the dry run made up a stock file"
+OMARCHY_VERSION_FILE=/nonexistent run_install > "$LOG" 2>&1 || die "install failed"
+for f in .bashrc .config/tmux/tmux.conf .config/ghostty/config; do
+  if grep -q "$f" "$LOG"; then die "$f is mentioned outside Omarchy"; fi
+  cmp "$FIXTURES/$f" "$HOME/$f" || die "$f changed in a dry run or outside Omarchy"
+done
+run_install > "$LOG" 2>&1 || die "install failed"
+cp "$HOME/.bashrc" "$TMP/a"
+OMARCHY_VERSION_FILE=/nonexistent run_install > "$LOG" 2>&1 || die "install failed"
+cmp "$TMP/a" "$HOME/.bashrc" || die "an existing include was changed outside Omarchy"
+config "cli"
+"$BASH" "$REPO/install.sh" --dry-run > "$LOG" 2>&1 < /dev/null || die "the dry run failed"
+cmp "$TMP/a" "$HOME/.bashrc" || die "the dry run removed the include of a disabled module"
+pass "only build/ changes in a dry run, nothing outside Omarchy"
+
+step "Commands load in bash"
+new_home
+config "omarchy cli claude media"
+mkdir -p "$HOME/.local/bin" "$HOME/bin" "$HOME/path-a" "$HOME/path-b" "$HOME/.config/dotfiles/local/bin"
+cat >> "$HOME/.config/dotfiles/config.sh" <<'CONFIG'
+PROJECT_1_WT_REPO="$HOME/acme/core"
+PROJECT_1_WT_INSTALL="touch installed"
+PROJECT_1_TMUX_WINDOWS="bash:2:tiled code:1"
+PROJECT_1_APP="echo \"it's the app\""
+PROJECT_2_NAME=shop
+PROJECT_2_APP="show-args app"
+PROJECT_2_APP_PORT=3001
+PROJECT_2_API="show-args api"
+PROJECT_2_API_PORT=3002
+PROJECT_2_TEST="show-args test"
+PROJECT_2_PRETEST="test ! -e ~/pretest-fails"
+PROJECT_3_NAME=site
+PROJECT_3_APP="show-args site"
+PROJECT_3_APP_PORT=3003
+CLAUDE_ACCOUNT_1_SECRET_ENV="CI_ACCOUNT_TOKEN=CI_CLAUDE_TOKEN"
+CI_PUBLIC_ONE=one
+CI_PUBLIC_TWO=two
+DOTFILES_EXPORT="CI_PUBLIC_ONE CI_PUBLIC_TWO"
+DOTFILES_PATH="$HOME/path-a $HOME/missing $HOME/path-b"
+CONFIG
+echo 'CI_CLAUDE_TOKEN=claude-secret-value' > "$HOME/.config/dotfiles/.secrets"
+printf '#!/bin/sh\nprintf "<%%s>" "$@"\n' > "$HOME/path-a/show-args"
+chmod +x "$HOME/path-a/show-args"
+echo 'ci-local() { cd ~; }' > "$HOME/.config/dotfiles/local/ci.sh"
+echo 'touch "$HOME/hook-sourced"' > "$HOME/.config/dotfiles/local/install.sh"
+printf '#!/bin/sh\necho "claude ${CLAUDE_CONFIG_DIR##*/} $CI_ACCOUNT_TOKEN $*"\n' > "$HOME/.config/dotfiles/local/bin/claude"
+chmod +x "$HOME/.config/dotfiles/local/bin/claude"
+run_install > "$LOG" 2>&1 || die "install failed"
+grep -q 'source ~/.bashrc' "$LOG" || die "install.sh does not name ~/.bashrc at the end"
+for c in dotfiles gs gamend tmux-session claude claude-work acme-app acme-wt-new acme-wt-done acme-wt-ls \
+  compress-pdf ci-local; do
+  in_bash "type $c" > "$LOG" 2>&1 || die "$c is not defined in bash"
+done
+in_bash "dotfiles tmux-session" > "$LOG" 2>&1 || die "dotfiles failed"
+grep -q '^tmux-session ' "$LOG" || die "dotfiles hides the tmux commands"
+[ "$(in_bash acme-app 2> "$LOG")" = "it's the app" ] || die "a project alias broke"
+[[ "$(in_bash 'claude a "b c"' 2> "$LOG")" == *"claude .claude-work claude-secret-value a b c" ]] ||
+  die "the default account does not get its config dir, secret and arguments"
+[ ! -e "$HOME/hook-sourced" ] || die "bash sourced the local install.sh hook"
+pass "static, generated and local commands"
+
+# With zoxide, Omarchy's cd may jump to another directory than the one named
+for c in acme-wt-new acme-wt-done tmux-session; do
+  in_bash "declare -f $c" > "$LOG" 2>&1 || die "$c is not a function"
+  if grep -qw zd "$LOG"; then die "Omarchy's alias for cd got into $c"; fi
+done
+in_bash 'declare -f ci-local' > "$LOG" 2>&1
+grep -qw zd "$LOG" || die "a local file does not see Omarchy's aliases"
+: > "$CALLS"
+in_bash 'cd ~/path-a' > "$LOG" 2>&1
+grep -qx "zd $HOME/path-a" "$CALLS" || die "Omarchy's aliases are off at the prompt"
+"$BASH" --noprofile --norc -c '. "$1"; ! shopt -q expand_aliases' _ "$REPO/omarchy/bashrc.sh" > "$LOG" 2>&1 ||
+  die "aliases were turned on in a shell that had them off"
+pass "Omarchy's aliases stay out of my functions and work at the prompt"
+
+local_bin="$HOME/.config/dotfiles/local/bin"
+bash_path="$(in_bash 'echo "$PATH"' 2> "$LOG")"
+[[ "$bash_path" == "$HOME/.local/bin:$HOME/bin:$local_bin:$HOME/path-a:$HOME/path-b:$TMP/bin:"* ]] ||
+  die "PATH order: $bash_path"
+[ "$(tr ':' '\n' <<< "$bash_path" | grep -cxF "$HOME/.local/bin")" = 1 ] || die "~/.local/bin is on PATH twice"
+in_bash env > "$LOG" 2>&1
+grep -qx 'CI_PUBLIC_ONE=one' "$LOG" || die "the first name in DOTFILES_EXPORT was not exported"
+grep -qx 'CI_PUBLIC_TWO=two' "$LOG" || die "the second name in DOTFILES_EXPORT was not exported"
+if grep -Eq 'claude-secret-value|^DOTFILES_MODULES=' "$LOG"; then die "an unlisted variable was exported"; fi
+if grep -r --exclude=.secrets 'claude-secret-value' "$HOME"; then die "a secret is in another file than .secrets"; fi
+grep -qx 'EDITOR=stock-editor' "$LOG" || die "Omarchy's editor was replaced"
+pass "PATH order, and only DOTFILES_EXPORT is exported"
+
+# .bashrc ends with my line: another status would mark the first prompt
+echo 'return 1' > "$HOME/.config/dotfiles/local/zz.sh"
+[ "$(in_bash '. ~/.bashrc; echo $?' 2> "$LOG")" = 0 ] || die "a failing local file reaches the prompt"
+mv "$HOME/.aliases.d" "$HOME/.config/dotfiles" "$TMP/"
+"$BASH" --noprofile --norc -c '. "$1"' _ "$REPO/omarchy/bashrc.sh" > "$LOG" 2>&1 || die "bashrc.sh fails in an empty home"
+[ ! -s "$LOG" ] || die "bashrc.sh is not silent in an empty home"
+mv "$TMP/.aliases.d" "$HOME/"
+mv "$TMP/dotfiles" "$HOME/.config/"
+pass "status 0 whatever happens inside"
+
+step "Worktree commands and tmux sessions in bash"
+git init -q --bare "$HOME/origin.git"
+git init -q "$HOME/acme/core"
+git -C "$HOME/acme/core" commit -q --allow-empty -m init
+git -C "$HOME/acme/core" remote add origin "$HOME/origin.git"
+git -C "$HOME/acme/core" push -q origin HEAD:main
+: > "$CALLS"
+in_bash "acme-wt-new demo" > "$LOG" 2>&1 || die "wt-new failed"
+[ "$(git -C "$HOME/acme/acme-demo" branch --show-current)" = demo ] || die "wt-new made no worktree"
+[ -e "$HOME/acme/acme-demo/installed" ] || die "wt-new did not run the install command in the worktree"
+[ "$(tmux list-windows -t =acme-demo -F '#{window_name}:#{window_panes}' | xargs)" = "bash:2 code:1" ] ||
+  die "wt-new made no session with the configured windows"
+[ "$(in_bash acme-wt-ls 2> "$LOG")" = demo ] || die "wt-ls does not list the worktree"
+git -C "$HOME/acme/acme-demo" commit -q --allow-empty -m demo
+git -C "$HOME/acme/acme-demo" push > "$LOG" 2>&1 || die "the first push from a new worktree is refused"
+[ "$(git -C "$HOME/origin.git" rev-parse demo)" = "$(git -C "$HOME/acme/acme-demo" rev-parse HEAD)" ] ||
+  die "the push did not create the branch on origin"
+in_bash "acme-wt-done demo" > "$LOG" 2>&1 || die "wt-done failed"
+[ ! -e "$HOME/acme/acme-demo" ] || die "wt-done left the worktree"
+if git -C "$HOME/acme/core" rev-parse -q --verify demo > /dev/null; then die "wt-done left the branch"; fi
+if tmux has-session -t =acme-demo 2> /dev/null; then die "wt-done left the session"; fi
+# There is no terminal to attach to, so only the session counts
+in_bash "tmux-session ~/acme/core 'one:2 two:1'" > "$LOG" 2>&1 || true
+[ "$(tmux list-windows -t =core -F '#{window_name}:#{window_panes}' | xargs)" = "one:2 two:1" ] ||
+  die "tmux-session made no session with the given windows"
+tmux kill-server
+if grep '^zd' "$CALLS"; then die "a command of mine ran Omarchy's cd"; fi
+pass "wt-new, wt-ls, wt-done and tmux-session"
+
+step "Freeing a port spares systemd"
+# systemd --user adopts orphaned servers; killing it would end the desktop session.
+# The "listener" is a sleep. Its parent takes it along on TERM, outlives it
+# otherwise, and ends by itself after a minute at the latest
+sh -c 'sleep 60 & trap "kill $! 2> /dev/null; exit" TERM; echo $! > "$1.new"; mv "$1.new" "$1"; wait; exec sleep 60' \
+  _ "$TMP/listener" > /dev/null 2>&1 < /dev/null &
+port_parent=$!
+for _ in 1 2 3 4 5 6 7 8 9 10; do [ -e "$TMP/listener" ] || sleep 0.2; done
+port_listener="$(cat "$TMP/listener")" || die "the listener did not start"
+killable="$port_listener $port_parent"
+export port_parent port_listener killable
+# The stubs know these two processes only, and the walk ends above the parent
+failing lsof 'kill -0 "$port_listener" 2> /dev/null || exit 1; echo "$port_listener"; exit 0'
+failing ps 'case "$2 $4" in
+  "ppid= $port_listener") echo "$port_parent" ;;
+  "ppid= $port_parent") echo 1 ;;
+  "comm= $port_parent") echo systemd ;;
+esac
+exit 0'
+"$BASH" --noprofile --norc -c "$bounded_kill"'
+  . "$HOME/.aliases.d/_port-helpers.sh"
+  _free_port 3000' > "$LOG" 2>&1 || true # its status is that of the last check of the port
+if grep '^refused' "$CALLS"; then die "_free_port signals a process it was not told about"; fi
+if kill -0 "$port_listener" 2> /dev/null; then die "_free_port left the listener"; fi
+[ "$(jobs -rp)" = "$port_parent" ] || die "_free_port killed systemd, the parent of the listener"
+kill "$port_parent"
+wait "$port_parent" 2> /dev/null || true
+pass "the listener is stopped, its parent systemd is not"
+
+step "Port, test and stop commands in bash"
+# The stubs know one listener on one port and one orphan of any command
+failing lsof '[ "$2" = ":$busy_port" ] && kill -0 "$port_listener" 2> /dev/null || exit 1; echo "$port_listener"; exit 0'
+failing pgrep 'echo "pgrep $*" >> "$CALLS"; kill -0 "$port_orphan" 2> /dev/null || exit 1; echo "$port_orphan"; exit 0'
+failing ps '[ "$2" != ppid= ] || echo 1; exit 0'
+# on_port <port> <command line> — run it in bash while the two processes exist
+on_port() {
+  sleep 60 > /dev/null 2>&1 &
+  port_listener=$!
+  sleep 60 > /dev/null 2>&1 &
+  port_orphan=$!
+  busy_port="$1" killable="$port_listener $port_orphan"
+  export busy_port port_listener port_orphan killable
+  : > "$CALLS"
+  in_bash "$bounded_kill$2" > "$LOG" 2>&1 || die "$2 failed"
+  if grep '^refused' "$CALLS"; then die "$2 signals a process it was not told about"; fi
+  [ -z "$(jobs -rp)" ] || die "$2 left the listener or the orphan"
+}
+on_port 3003 "site-app 'a b'"
+grep -qF '<site><a b>' "$LOG" || die "the app command did not run with its arguments"
+grep -qx 'pgrep -f show-args site a b' "$CALLS" || die "the app command does not look for its own orphans"
+on_port 3001 shop-app
+grep -qF '<app>' "$LOG" || die "the app command did not run after its pretest"
+grep -q '^pgrep -f .*show-args app$' "$CALLS" || die "the app runs outside _run_on_port when it has a pretest"
+[ "$(in_bash "${bounded_kill}shop-test 'a b'" 2> "$LOG")" = '<test><a b>' ] || die "the test command did not run"
+on_port 3002 shop-stop # the second of its two ports
+grep -q 'App and API servers stopped' "$LOG" || die "the stop command did not finish"
+[ "$(grep '^pgrep' "$CALLS")" = "pgrep -f show-args app
+pgrep -f show-args api" ] || die "the stop command does not look for the orphans of both servers"
+touch "$HOME/pretest-fails"
+killable="" # the two processes are gone, their PIDs may be reused
+for c in shop-app shop-test; do
+  if in_bash "$bounded_kill$c" > "$LOG" 2>&1; then die "$c hides a failed pretest"; fi
+  if grep -qF '<' "$LOG"; then die "$c ran after a failed pretest"; fi
+done
+if grep '^refused' "$CALLS"; then die "a command signals a process it was not told about"; fi
+pass "-app with and without a pretest, -test and -stop"
+
+step "Git: identity and ignore file only"
+[ "$(git config --global user.name)" = "CI Tester" ] || die "identity"
+if git config --file "$HOME/.gitconfig" --get init.defaultBranch; then die "my defaults override Omarchy's"; fi
+[ "$(git config --file "$HOME/.gitconfig" --name-only --list | sort | xargs)" = \
+  "include.path includeif.gitdir:$HOME/acme/.path user.email user.name" ] || die "more than the identity in ~/.gitconfig"
+[ "$(readlink "$HOME/.config/git/ignore")" = "$REPO/git/.gitignore" ] || die "ignore file"
+git init -q "$HOME/acme/x"
+[ "$(git -C "$HOME/acme/x" config user.email)" = "acme@example.com" ] || die "includeIf"
+"$BASH" "$REPO/check.sh" > "$LOG" 2>&1 || die "check.sh failed"
+for line in ".config/git/ignore → repo" "~/.gitconfig (generated)" "~/.aliases.d/ (" "claude-accounts.sh"; do
+  grep -qF "$line" "$LOG" || die "check.sh does not check $line"
+done
+pass "identity, includeIf, the local include and the ignore file"
+
+step "A home that had the modules zsh and git"
+new_home
+config "zsh git cli claude"
+run_install > "$LOG" 2>&1 || die "install failed"
+grep -q 'source ~/.zshrc' "$LOG" || die "install.sh does not name ~/.zshrc with the module zsh"
+git config --file "$HOME/.gitconfig" --get init.defaultBranch > /dev/null || die "the module git lost its settings"
+config "omarchy cli claude"
+run_install > "$LOG" 2>&1 || die "install failed"
+[ ! -L "$HOME/.zshrc" ] || die ".zshrc is still linked"
+if git config --file "$HOME/.gitconfig" --get init.defaultBranch; then die "the settings of the module git stayed"; fi
+[ -L "$HOME/.config/git/ignore" ] || die "the ignore file was unlinked"
+in_bash "type claude-work" > "$LOG" 2>&1 || die "claude-work is gone"
+[ -z "$(find "$HOME" -name '*.bak.*')" ] || die "a generated file was kept as a backup"
+config "cli"
+run_install > "$LOG" 2>&1 || die "install failed"
+[ ! -L "$HOME/.config/git/ignore" ] || die "the ignore file stays linked without git and omarchy"
+pass "replaced on the next run"
+
+step "Settings of other tools in the generated ~/.gitconfig"
+new_home
+config "zsh git cli"
+run_install > "$LOG" 2>&1 || die "install failed"
+git config --global push.default simple # my change of a setting of the module git
+git config --global user.email other@example.com
+sed -i.x 's/PROJECT_1_NAME=acme/PROJECT_1_NAME=renamed/; s/"zsh git cli"/"omarchy cli"/' "$HOME/.config/dotfiles/config.sh"
+mkdir "$HOME/private"
+printf '[core]\n\teditor = vi\n' > "$HOME/private/gitconfig"
+ln -s private/gitconfig "$HOME/.gitconfig.local"
+run_install > "$LOG" 2>&1 || die "install failed"
+[ "$(git config --file "$HOME/.gitconfig.local" --list)" = "core.editor=vi
+push.default=simple" ] || die "~/.gitconfig.local must get my change, and nothing that install.sh wrote"
+[ "$(git config --global user.email)" = ci@example.com ] || die "config.sh is not the source of the identity"
+pass "after the module git only my own change is moved"
+
+# What "gh auth setup-git" writes: an empty helper resets the inherited ones
+for host in github.com gist.github.com; do
+  git config --global --add "credential.https://$host.helper" ""
+  git config --global --add "credential.https://$host.helper" '!/usr/bin/gh auth git-credential'
+done
+git config --global core.editor ' my "editor" # \x'
+printf '[merge "own"]\n\tdriver = true\n\trecursive\n[include]\n\tpath = ~/mine\n' >> "$HOME/.gitconfig"
+# settings <file> — its settings for the keys above, with every value as it is
+settings() { git config --file "$1" --list -z | tr '\0\n' '\n=' | grep -E '^(credential|merge)|mine$|my '; }
+settings "$HOME/.gitconfig" | sed 's/^merge.own.recursive$/&=true/' > "$TMP/a"
+[ "$(wc -l < "$TMP/a" | tr -d ' ')" = 8 ] || die "the test wrote other settings than it thinks"
+cp "$HOME/.gitconfig" "$TMP/gitconfig"
+snapshot > "$TMP/c"
+"$BASH" "$REPO/install.sh" --dry-run > "$LOG" 2>&1 < /dev/null || die "the dry run failed"
+snapshot > "$TMP/d"
+cmp "$TMP/c" "$TMP/d" || die "the dry run changed a file in the home"
+run_install > "$LOG" 2>&1 || die "install failed"
+settings "$HOME/.gitconfig.local" > "$TMP/b"
+diff <(sort "$TMP/a") <(sort "$TMP/b") || die "a setting was lost or changed on its way to ~/.gitconfig.local"
+for host in github.com gist.github.com; do
+  [ "$(git config --file "$HOME/.gitconfig.local" --get-all "credential.https://$host.helper")" = "
+!/usr/bin/gh auth git-credential" ] || die "the order of the credential helpers changed"
+done
+grep -q 'credential\.….helper .*moved to ~/.gitconfig.local' "$LOG" || die "the move is not reported"
+if grep -q 'git-credential' "$LOG"; then die "a value is printed"; fi
+[ "$(git config --global --includes core.editor)" = ' my "editor" # \x' ] || die "an older value wins in ~/.gitconfig.local"
+if grep -Eq 'credential|merge|mine' "$HOME/.gitconfig"; then die "a moved setting is still in ~/.gitconfig"; fi
+[ "$(readlink "$HOME/.gitconfig.local")" = private/gitconfig ] || die "the link ~/.gitconfig.local was replaced"
+pass "moved as they were, through the link"
+
+cp "$HOME/private/gitconfig" "$TMP/a"
+run_install > "$LOG" 2>&1 || die "install failed"
+cmp "$TMP/a" "$HOME/private/gitconfig" || die "a second run changed ~/.gitconfig.local"
+cp "$TMP/gitconfig" "$HOME/.gitconfig" # the other tool writes the same again
+run_install > "$LOG" 2>&1 || die "install failed"
+cmp "$TMP/a" "$HOME/private/gitconfig" || die "a setting that is already there was added again"
+"$BASH" "$REPO/uninstall.sh" --yes > "$LOG" 2>&1 || die "uninstall failed"
+cmp "$TMP/a" "$HOME/private/gitconfig" || die "uninstall changed ~/.gitconfig.local"
+pass "nothing twice, kept by uninstall.sh"
+
+run_install > "$LOG" 2>&1 || die "install failed"
+git config --global alias.keep status
+cp "$HOME/.gitconfig" "$TMP/a"
+touch "$HOME/.gitconfig.local.lock" "$HOME/private/gitconfig.lock" # git cannot write the file now
+run_install > "$LOG" 2>&1 || die "install failed"
+cmp "$TMP/a" "$HOME/.gitconfig" || die "~/.gitconfig was overwritten before its settings were saved"
+grep -q 'gitconfig.*not changed' "$LOG" || die "the failure is not reported"
+rm "$HOME/.gitconfig.local.lock" "$HOME/private/gitconfig.lock" "$HOME/.gitconfig.local"
+run_install > "$LOG" 2>&1 || die "install failed"
+[ "$(git config --file "$HOME/.gitconfig.local" --list)" = "alias.keep=status" ] || die "a missing ~/.gitconfig.local was not created"
+failing mktemp 'case "$1" in -d) d="$(PATH="${PATH#*:}" mktemp -d)"; mkdir "$d/old" "$d/new"; echo "$d"; exit ;; esac'
+git config --global alias.keep log
+cp "$HOME/.gitconfig" "$TMP/a"
+run_install > "$LOG" 2>&1 || die "install failed"
+rm "$HOME.stubs/mktemp"
+cmp "$TMP/a" "$HOME/.gitconfig" || die "~/.gitconfig was overwritten although the comparison could not be written"
+pass "a failed write keeps ~/.gitconfig"
+
+git config --global --unset alias.keep
+rm "$HOME/.gitconfig.local"
+# The shell expands an unquoted "~", so git may store any of the three
+for path in "~/.gitconfig.local" "$HOME/.gitconfig.local" .gitconfig.local; do
+  git config --global --add include.path "$path"
+  git config --global --add "includeIf.gitdir:~/acme/.path" "$path"
+done
+run_install > "$LOG" 2>&1 || die "install failed"
+git -C "$HOME" config --global --includes --list > "$LOG" 2>&1 || die "git fails: ~/.gitconfig.local includes itself"
+[ ! -e "$HOME/.gitconfig.local" ] || die "an include of ~/.gitconfig.local was moved into it"
+printf '[user]\n\tname = Mine\n' > "$HOME/.gitconfig-mine"
+git config --global "includeIf.gitdir:~/mine/.path" "~/.gitconfig-mine"
+git config --global "includeIf.gitdir:~/gone/.path" "~/.gitconfig-gone" # no such file
+git config --global "includeIf.gitdir:~/acme/.path" "~/.gitconfig-acme" # of the renamed project
+run_install > "$LOG" 2>&1 || die "install failed"
+[ "$(git config --file "$HOME/.gitconfig.local" --list)" = "includeif.gitdir:~/mine/.path=~/.gitconfig-mine" ] ||
+  die "only the includeIf of a hand-written file must be moved"
+pass "includes: the local file never into itself, my own includeIf kept"
+
+git config --global "url.https://x:TOKEN@example.com/.insteadOf" https://example.com/
+run_install > "$LOG" 2>&1 || die "install failed"
+git config --file "$HOME/.gitconfig.local" --get "url.https://x:TOKEN@example.com/.insteadOf" > /dev/null ||
+  die "the url setting was not moved"
+if grep -q TOKEN "$LOG"; then die "a token in the name of a setting is printed"; fi
+grep -q 'url\.….insteadof .*moved' "$LOG" || die "the move of the url setting is not reported"
+# bash 5 takes the NUL after an incomplete character into the value
+printf '[alias]\n\tcafe = caf\351\n\tafter = status\n' >> "$HOME/.gitconfig"
+LC_ALL="$utf8" run_install > "$LOG" 2>&1 || die "install failed"
+[ "$(git config --file "$HOME/.gitconfig.local" --get alias.after)" = status ] || die "a setting after one that is not UTF-8 was lost"
+git config --file "$HOME/.gitconfig.local" --get alias.cafe > "$TMP/b"
+printf 'caf\351\n' | cmp - "$TMP/b" || die "a value that is not UTF-8 was changed"
+pass "no token in a name is printed, values that are not UTF-8 survive"
+
+git config --global alias.gone status
+config "git"
+run_install > "$LOG" 2>&1 || die "install failed"
+if grep -q gone "$HOME/.gitconfig" "$HOME/.gitconfig.local"; then die "the module git changed its behaviour"; fi
+pass "only with the module omarchy"
+
+step "uninstall.sh removes what was generated"
+new_home
+config "omarchy cli claude"
+mkdir -p "$HOME/.config/git"
+printf '[user]\n\tname = Mine\n' > "$HOME/.gitconfig"
+echo mine > "$HOME/.config/git/ignore"
+snapshot > "$TMP/a"
+run_install > "$LOG" 2>&1 || die "install failed"
+"$BASH" "$REPO/uninstall.sh" --yes > "$LOG" 2>&1 || die "uninstall failed"
+snapshot | grep -v ' ./.claude-work/' > "$TMP/b" # account dirs are kept
+cmp "$TMP/a" "$TMP/b" || die "uninstall left a file or did not restore one"
+[ ! -e "$HOME/.aliases.d" ] && [ ! -e "$HOME/.local/state/dotfiles" ] || die "uninstall left a generated dir"
+pass "the home is as before"
+
+step "uninstall.sh and the git settings of other tools"
+gitconfig="$HOME/.gitconfig"
+# load_again — run the command that uninstall.sh prints
+load_again() {
+  local cmd
+  cmd="$(grep '^  git config ' "$LOG")" || die "uninstall does not say how git loads ~/.gitconfig.local again"
+  "$BASH" -c "$cmd" > "$LOG" 2>&1 || die "the printed command fails"
+  [ "$(git config alias.mine)" = secret-value ] || die "the printed command does not load ~/.gitconfig.local"
+}
+run_install > "$LOG" 2>&1 || die "install failed" # sets my own ~/.gitconfig aside
+git config --global alias.mine secret-value
+snapshot > "$TMP/a"
+"$BASH" "$REPO/uninstall.sh" --dry-run > "$LOG" 2>&1 || die "uninstall --dry-run failed"
+grep -q "gitconfig[^/]* would move .*~/.gitconfig.local" "$LOG" || die "uninstall --dry-run does not name the move"
+snapshot | cmp "$TMP/a" - || die "uninstall --dry-run changed a file"
+cp "$gitconfig" "$TMP/a"
+touch "$HOME/.gitconfig.local.lock" # git cannot write the file now
+"$BASH" "$REPO/uninstall.sh" --yes > "$LOG" 2>&1 || die "uninstall failed"
+cmp "$TMP/a" "$gitconfig" || die "~/.gitconfig was removed before its settings were saved"
+grep -q "gitconfig[^/]* kept: .*could not be moved" "$LOG" || die "uninstall does not say that ~/.gitconfig is kept"
+rm "$HOME/.gitconfig.local.lock"
+"$BASH" "$REPO/uninstall.sh" --yes > "$LOG" 2>&1 || die "uninstall failed"
+[ "$(git config --file "$HOME/.gitconfig.local" --list)" = "alias.mine=secret-value" ] || die "uninstall lost a setting of another tool"
+if grep -q secret-value "$LOG"; then die "uninstall prints a value"; fi
+grep -A 2 '^Kept' "$LOG" | grep -q '~/.gitconfig.local' || die "uninstall does not name ~/.gitconfig.local among the kept files"
+[ "$(git config user.name)" = Mine ] || die "my own ~/.gitconfig was not restored"
+load_again
+[ "$(git config user.name)" = Mine ] || die "the printed command damaged the restored ~/.gitconfig"
+# It loads the file itself now, so there is nothing to say
+run_install > "$LOG" 2>&1 || die "install failed"
+"$BASH" "$REPO/uninstall.sh" --yes > "$LOG" 2>&1 || die "uninstall failed"
+[ "$(git config alias.mine)" = secret-value ] || die "the restored ~/.gitconfig does not load the local file"
+if grep -q '^  git config ' "$LOG"; then die "uninstall says that git does not load a file that it loads"; fi
+pass "moved and kept, loaded again by a restored ~/.gitconfig"
+
+new_home
+config "omarchy cli"
+run_install > "$LOG" 2>&1 || die "install failed"
+git config --global alias.mine secret-value
+"$BASH" "$REPO/uninstall.sh" --yes > "$LOG" 2>&1 || die "uninstall failed"
+[ ! -e "$HOME/.gitconfig" ] || die "uninstall left ~/.gitconfig"
+load_again
+cmp "$FIXTURES/.config/git/config" "$HOME/.config/git/config" || die "the printed command changed Omarchy's git config"
+[ "$(git config init.defaultBranch)" = "$(git config --file "$HOME/.config/git/config" init.defaultBranch)" ] ||
+  die "Omarchy's git config is not read any more"
+new_home
+config "git"
+OMARCHY_VERSION_FILE=/nonexistent run_install > "$LOG" 2>&1 || die "install failed"
+git config --global alias.mine secret-value
+OMARCHY_VERSION_FILE=/nonexistent "$BASH" "$REPO/uninstall.sh" --yes > "$LOG" 2>&1 || die "uninstall failed"
+[ ! -e "$HOME/.gitconfig" ] && [ ! -e "$HOME/.gitconfig.local" ] || die "uninstall moves settings outside Omarchy"
+if grep -q 'gitconfig.local' "$LOG"; then die "uninstall has another output outside Omarchy"; fi
+pass "also without a ~/.gitconfig, and only on Omarchy"
+
+step "What uninstall.sh asks"
+echo n | "$BASH" "$REPO/uninstall.sh" > "$LOG" 2>&1 || die "uninstall failed"
+grep -q "and my lines, extras and layout choice from Omarchy's configs? \[y/N\]" "$LOG" || die "the question does not name the changes in Omarchy's configs"
+echo n | OMARCHY_VERSION_FILE=/nonexistent "$BASH" "$REPO/uninstall.sh" > "$LOG" 2>&1 || die "uninstall failed"
+[ "$(cat "$LOG")" = "  Remove dotfiles links and generated files from $HOME? [y/N] " ] || die "another question outside Omarchy"
+"$BASH" "$REPO/uninstall.sh" --help > "$LOG" 2>&1 || die "uninstall --help failed"
+for text in "Omarchy's configs" "layout choice" "~/.gitconfig.local"; do
+  grep -qF "$text" "$LOG" || die "uninstall --help does not name: $text"
+done
+pass "names what it changes in Omarchy's configs"
+
+step "tmux: prefix, navigation and stock keys"
+new_home
+config "omarchy cli"
+run_install > "$LOG" 2>&1 || die "install failed"
+stock_conf="$FIXTURES/.config/tmux/tmux.conf"
+tmux_conf="$HOME/.config/tmux/tmux.conf"
+# t <command> — tmux on the test's own server; -u, or it prints "_" for Cyrillic
+t() { tmux -u "$@"; }
+# tmux_start <config> — a fresh server with one session
+tmux_start() {
+  tmux kill-server 2> /dev/null || true
+  t -f "$1" new-session -d -s one -x 150 -y 10
+}
+tmux_keys() { t list-keys | awk '{ $1 = $1 } 1'; }
+tmux_options() { t show-options -g && t show-options -gw; }
+# changed <file> <file> <awk fields> — those fields of the lines that differ
+changed() { { diff "$1" "$2" || true; } | awk "/^[<>]/ { print $3 }" | LC_ALL=C sort -u; }
+# eventually <command> — wait until it succeeds, five seconds at most
+eventually() {
+  for _ in $(seq 25); do
+    "$@" && return 0
+    sleep 0.2
+  done
+  return 1
+}
+
+tmux_start "$stock_conf"
+tmux_keys > "$TMP/a"
+tmux_options > "$TMP/c"
+stock_right="$(t show-options -gv status-right)"
+tmux_start "$tmux_conf"
+tmux_keys > "$TMP/b"
+tmux_options > "$TMP/d"
+[ "$(t show-options -gv prefix)" = C-s ] && [ "$(t show-options -gv prefix2)" = None ] || die "prefix"
+printf '%s\n' '< copy-mode-vi C-h' '< copy-mode-vi C-j' '< prefix C-Space' '< prefix C-b' \
+  '> copy-mode-vi C-h' '> copy-mode-vi C-j' '> copy-mode-vi C-k' '> copy-mode-vi C-l' '> prefix C-l' '> prefix C-s' \
+  '> root C-h' '> root C-j' '> root C-k' '> root C-l' > "$TMP/expected"
+changed "$TMP/a" "$TMP/b" '$1, $4, $5' | diff "$TMP/expected" - || die "other keys than the planned ones differ from the stock config"
+printf '%s\n' @dotfiles_waiting prefix prefix2 status-right status-right-length > "$TMP/expected"
+changed "$TMP/c" "$TMP/d" '$2' | diff "$TMP/expected" - || die "other options than the planned ones differ from the stock config"
+t source-file "$tmux_conf"
+tmux_keys | cmp - "$TMP/b" || die "a reload changes the keys"
+tmux_options | cmp - "$TMP/d" || die "a reload changes the options"
+[ "$(t show-options -gv status-right)" = "$(t show-options -gv @dotfiles_waiting)$stock_right" ] ||
+  die "the stock status bar was replaced, or the list is there twice"
+if grep -iE '#[0-9a-f]{6}' "$REPO/omarchy/tmux.conf"; then die "a fixed colour does not follow the theme"; fi
+pass "only the planned keys and options differ, also after a reload"
+
+# A client inside the same server: keys sent to its pane go through the bindings
+t new-session -d -s client -x 150 -y 10 'unset TMUX; exec tmux -u attach -t =one'
+press() { t send-keys -t =client: "$@"; }
+in_pane() { [ "$(t display-message -p -t =one: '#{pane_index}')" = "$1" ]; }
+# shows <session> <text> — its active pane shows the text
+shows() { t capture-pane -p -t "=$1:" | grep -F -e "$2" > /dev/null; }
+eventually shows client '1:' || die "no client"
+t split-window -h -t =one:
+t split-window -v -t =one:
+# tmux wraps around at the edge, so with two panes the wrong direction works too
+for pair in C-h:L C-j:D C-k:U C-l:R; do
+  for table in root copy-mode-vi; do
+    [[ "$(t list-keys -T "$table" "${pair%:*}" | tr -d '"')" == *"select-pane -${pair#*:}" ]] ||
+      die "${pair%:*} in the table $table has the wrong direction"
+  done
+done
+for move in C-h:1 C-l:3 C-k:2 C-j:3; do
+  press "${move%:*}"
+  eventually in_pane "${move#*:}" || die "${move%:*} does not go to pane ${move#*:}"
+done
+t copy-mode -t =one:
+press C-h
+eventually in_pane 1 || die "C-h does not leave a pane in copy mode"
+mkdir "$TMP/editor"
+# A process named vim that leaves the terminal's echo on. Not a link to cat: in
+# newer Ubuntu that is one binary for all coreutils, which looks at its own name
+ln -s "$BASH" "$TMP/editor/vim"
+t respawn-pane -k -t =one:.1 "echo started; exec '$TMP/editor/vim' -c 'while read -r _; do :; done'"
+eventually shows one started || die "the editor did not start"
+press C-l
+eventually shows one '^L' || die "C-l does not reach Neovim"
+in_pane 1 || die "C-l leaves Neovim, which moves between its own splits"
+t respawn-pane -k -t =one:.1 'echo ready; exec cat'
+eventually shows one ready || die "the program did not start"
+press C-s C-l
+eventually shows one '^L' || die "prefix + C-l does not reach the program in the pane"
+in_pane 1 || die "prefix + C-l leaves the pane"
+pass "Ctrl+h/j/k/l between panes, in copy mode, and passed on to Neovim"
+
+step "tmux: sessions that wait"
+waiting() { t display-message -p "$(t show-options -gv @dotfiles_waiting)"; }
+[ -z "$(waiting)" ] || die "a session without a bell is listed"
+t new-session -d -s two 'printf "\a"; exec sleep 60'
+lists_two() { [[ "$(waiting)" == *" two:1 "* ]]; }
+eventually lists_two || die "waiting list"
+eventually shows client ' two:1 ' || die "the status bar does not show the list"
+t switch-client -c "$(t list-clients -F '#{client_name}')" -t =two
+[ -z "$(waiting)" ] || die "a visited session is still listed"
+tmux kill-server
+pass "listed until visited"
+
+step "tmux: Cyrillic twins"
+twins="$HOME/.config/tmux/keyboard-ua-ru.conf"
+[ ! -e "$twins" ] || die "the twins are linked without keyboard-ua-ru"
+config "omarchy cli keyboard-ua-ru"
+run_install > "$LOG" 2>&1 || die "install failed"
+[ "$(readlink "$twins")" = "$REPO/omarchy/keyboard-ua-ru.tmux.conf" ] || die "the twins are not linked"
+run_install > "$LOG" 2>&1 || die "install failed"
+if grep -q 'keyboard-ua-ru.conf.*unlinked' "$LOG"; then die "a second run links the twins anew"; fi
+# Only the keys of the stock file, whatever letters a later Omarchy adds
+printf 'unbind-key -a -T prefix\nsource-file "%s"\n' "$stock_conf" > "$TMP/stock-only.conf"
+tmux_start "$TMP/stock-only.conf"
+letters="$(t list-keys -T prefix | awk '{ for (i = 2; $i != "prefix"; i++); print $(i + 1) }' | grep -x '[A-Za-z]')"
+[ -n "$letters" ] || die "no letters in the stock config"
+tmux_start "$tmux_conf"
+# key_command <table> <key> — its binding without the key itself
+key_command() { t list-keys -T "$1" "$2" | awk -v key="$2" '{ for (i = 1; $i != key; i++); $i = ""; print }'; }
+# same_command <table> <latin key> <cyrillic key>
+same_command() {
+  local command
+  command="$(key_command "$1" "$2")" && [ -n "$command" ] && [ "$command" = "$(key_command "$1" "$3")" ]
+}
+# The letters of the UA-RU layout that are typed without Option
+layout=" q:й w:ц e:у r:к t:е y:н u:г i:ш o:щ p:з a:ф s:і d:в f:а g:п h:р j:о k:л l:д z:я x:ч c:с v:м b:и n:т m:ь
+ Q:Й W:Ц E:У R:К T:Е Y:Н U:Г I:Ш O:Щ P:З A:Ф S:І D:В F:А G:П H:Р J:О K:Л L:Д Z:Я X:Ч C:С V:М B:И N:Т M:Ь "
+for key in $letters; do
+  twin="${layout#*" $key:"}"
+  same_command prefix "$key" "${twin%%[[:space:]]*}" || die "no twin for prefix $key"
+done
+for pair in v:м y:н h:р j:о k:л l:д w:ц b:и n:т N:Т q:й; do
+  same_command copy-mode-vi "${pair%:*}" "${pair#*:}" || die "no twin for $pair in copy mode"
+done
+if changed "$TMP/b" <(tmux_keys) '$1, $4, $5' | LC_ALL=C grep -v '^> [a-z-]* [^ -~]'; then die "the twins change another key"; fi
+tmux kill-server
+pass "every letter of the stock config, and copy mode"
+
+config "omarchy cli"
+run_install > "$LOG" 2>&1 || die "install failed"
+[ ! -L "$twins" ] || die "the twins stay linked without keyboard-ua-ru"
+config "omarchy cli keyboard-ua-ru"
+run_install > "$LOG" 2>&1 || die "install failed"
+config "cli keyboard-ua-ru"
+run_install > "$LOG" 2>&1 || die "install failed"
+[ ! -L "$twins" ] || die "the twins stay linked without omarchy"
+config "tmux keyboard-ua-ru"
+run_install > "$LOG" 2>&1 || die "install failed"
+[ "$(readlink "$twins")" = "$REPO/tmux/keyboard-ua-ru.conf" ] || die "the module tmux lost its own twins"
+config "omarchy cli keyboard-ua-ru"
+run_install > "$LOG" 2>&1 || die "install failed"
+"$BASH" "$REPO/uninstall.sh" --yes > "$LOG" 2>&1 || die "uninstall failed"
+[ ! -L "$twins" ] || die "uninstall left the twins"
+pass "unlinked with either module and by uninstall.sh"
+
+step "Keyboard layout"
+xkb_files="types/dotfiles symbols/ua_ru rules/evdev"
+# keyboard_home — a fresh home with both modules on and no layout chosen yet
+keyboard_home() {
+  new_home
+  config "omarchy cli keyboard-ua-ru"
+  choice="$HOME/.config/omarchy/keyboard-layouts"
+  before="$HOME/.local/state/dotfiles/keyboard-layouts.before"
+  mkdir "$HOME/.config/omarchy"
+}
+# xkb_links <there|gone> — check all three links
+xkb_links() {
+  local file
+  for file in $xkb_files; do
+    if [ "$1" = there ]; then
+      [ "$(readlink "$HOME/.config/xkb/$file")" = "$REPO/omarchy/xkb/$file" ] || die "$file is not linked"
+    else
+      [ ! -L "$HOME/.config/xkb/$file" ] || die "the link $file stays"
+    fi
+  done
+}
+our_choice="XKBLAYOUT=us,ua_ru
+XKBVARIANT=,"
+uninstall() { "$BASH" "$REPO/uninstall.sh" --yes > "$LOG" 2>&1; }
+
+keyboard_home
+run_install > "$LOG" 2>&1 || die "install failed"
+xkb_links there
+if ! command -v xkbcli > /dev/null; then
+  echo "skipped: xkbcli not found"
+else
+  # Another model than the default one brings rules of its own
+  for model in pc105 applealu_iso; do
+    xkbcli compile-keymap --layout us,ua_ru --model "$model" --options omarchy:shift_caps_compose \
+      < /dev/null > "$TMP/keymap" 2> "$LOG" || die "the layout does not compile"
+    grep -q Multi_key "$TMP/keymap" || die "Omarchy's own XKB option is lost"
+    python3 "$REPO/test/xkb_layout.py" "$REPO/keyboards/UA-RU-layout.bundle/Contents/Resources/UA-RU-layout.keylayout" \
+      "$TMP/keymap" > "$LOG" 2>&1 || die "the layout differs from the macOS one ($model)"
+  done
+  pass "the same characters as on macOS, Alt and Omarchy's option as before"
+fi
+
+# A layout that does not compile could leave the desktop without a keyboard
+keyboard_home
+failing xkbcli 'exit 1'
+run_install > "$LOG" 2>&1 || die "install failed"
+grep -q "ua_ru does not compile" "$LOG" || die "install.sh does not report the broken layout"
+[ ! -e "$choice" ] || die "a layout that does not compile was chosen"
+xkb_links gone
+"$BASH" "$REPO/check.sh" > "$LOG" 2>&1 || die "check.sh failed"
+grep -q "BROKEN.*ua_ru" "$LOG" || die "check.sh does not report the broken layout"
+pass "not set up when it does not compile"
+
+# The same after an earlier install, as when an update of Omarchy drops its rules
+for later in "" "XKBLAYOUT=us,fr"; do
+  keyboard_home
+  echo "XKBLAYOUT=us,de" > "$choice"
+  run_install > "$LOG" 2>&1 || die "install failed"
+  [ -z "$later" ] || echo "$later" > "$choice"
+  failing xkbcli 'exit 1'
+  run_install > "$LOG" 2>&1 || die "install failed"
+  xkb_links gone
+  [ "$(cat "$choice")" = "${later:-XKBLAYOUT=us,de}" ] || die "the choice is wrong after the layout was taken out"
+  grep -q "xkb/rules/evdev.*unlinked (it does not compile)" "$LOG" || die "the removal is not reported"
+  failing xkbcli 'exit 0'
+  run_install > "$LOG" 2>&1 || die "install failed"
+  xkb_links there
+  [ "$(cat "$choice")" = "${later:-$our_choice}" ] || die "the choice is wrong after the layout compiles again"
+done
+pass "taken out when it no longer compiles, and back when it does"
+
+step "Keyboard layout choice"
+keyboard_home
+"$BASH" "$REPO/install.sh" --dry-run > "$LOG" 2>&1 < /dev/null || die "the dry run failed"
+[ "$(cat "$REPO/build/.config/omarchy/keyboard-layouts")" = "$our_choice" ] || die "the dry run shows no choice"
+[ ! -e "$choice" ] && [ ! -e "$HOME/.config/xkb" ] && [ ! -e "$HOME/.local" ] || die "the dry run wrote into the home"
+# What Hyprland would find at the moment it is reloaded
+failing hyprctl 'echo "$1 $(grep -c ua_ru "$HOME/.config/omarchy/keyboard-layouts" 2> /dev/null || :) $(cd "$HOME/.config/xkb" && ls */* | wc -l | tr -d " ")" >> "$CALLS"'
+export HYPRLAND_INSTANCE_SIGNATURE=test
+run_install > "$LOG" 2>&1 || die "install failed"
+[ "$(cat "$choice")" = "$our_choice" ] || die "not selected"
+[ "$(grep '^reload' "$CALLS")" = "reload 1 3" ] || die "Hyprland must be reloaded once, with the choice and the links"
+"$BASH" "$REPO/check.sh" > "$LOG" 2>&1 || die "check.sh failed"
+[ "$(grep -Ec "OK: .*(/xkb/|keyboard-layouts)" "$LOG")" = 4 ] || die "check.sh does not report the layout"
+: > "$CALLS"
+snapshot > "$TMP/a"
+run_install > "$LOG" 2>&1 || die "install failed"
+snapshot > "$TMP/b"
+cmp "$TMP/a" "$TMP/b" || die "the second run changed a file"
+if grep -q '^reload' "$CALLS"; then die "Hyprland was reloaded without a change"; fi
+"$BASH" "$REPO/uninstall.sh" --dry-run > "$LOG" 2>&1 || die "uninstall --dry-run failed"
+grep -q "keyboard-layouts.*would restore" "$LOG" || die "uninstall --dry-run does not name the choice"
+[ "$(cat "$choice")" = "$our_choice" ] || die "uninstall --dry-run changed the choice"
+uninstall || die "uninstall failed"
+[ ! -e "$choice" ] || die "uninstall left the choice"
+xkb_links gone
+[ "$(grep '^reload' "$CALLS")" = "reload  3" ] || die "the choice must go before the links: $(cat "$CALLS")"
+unset HYPRLAND_INSTANCE_SIGNATURE
+: > "$CALLS"
+run_install > "$LOG" 2>&1 || die "install failed"
+if grep -q '^reload' "$CALLS"; then die "hyprctl was called although Hyprland does not run"; fi
+pass "made once, after the links; removed before them"
+
+for later in "XKBLAYOUT=us,de" "XKBLAYOUT=us,ua_ru,de" ""; do
+  keyboard_home
+  run_install > "$LOG" 2>&1 || die "install failed"
+  if [ -n "$later" ]; then echo "$later" > "$choice"; else rm "$choice"; fi
+  run_install > "$LOG" 2>&1 || die "install failed"
+  grep -q "keyboard-layouts.*another layout choice" "$LOG" || die "a later choice is not reported"
+  "$BASH" "$REPO/check.sh" > "$LOG" 2>&1 || die "check.sh failed"
+  grep -q "keyboard-layouts has another" "$LOG" || die "check.sh does not report a later choice"
+  # The state dir is lost, too: a list with ua_ru in it is still the user's
+  case "$later" in *ua_ru*)
+    rm -r "$HOME/.local/state/dotfiles"
+    run_install > "$LOG" 2>&1 || die "install failed"
+  esac
+  [ "$(cat "$choice" 2> /dev/null || :)" = "$later" ] || die "my later choice was overwritten"
+  uninstall || die "uninstall failed"
+  [ "$(cat "$choice" 2> /dev/null || :)" = "$later" ] || die "uninstall changed my later choice"
+  case "$later" in *ua_ru*) grep -q "ua_ru is gone" "$LOG" || die "uninstall does not warn about ua_ru" ;; esac
+done
+pass "a later choice of mine is kept"
+
+# An earlier choice, through a link, and both modules turned off and on
+for modules in "cli keyboard-ua-ru" "omarchy cli"; do
+  keyboard_home
+  printf '# mine\nXKBLAYOUT="us,de"' > "$HOME/real"
+  cp "$HOME/real" "$TMP/a"
+  ln -s "$HOME/real" "$choice"
+  run_install > "$LOG" 2>&1 || die "install failed"
+  [ "$(cat "$HOME/real")" = "$our_choice" ] && [ -L "$choice" ] || die "not selected through the link"
+  config "$modules"
+  run_install > "$LOG" 2>&1 || die "install failed"
+  cmp "$TMP/a" "$HOME/real" || die "the earlier choice is not back with the modules $modules"
+  [ -L "$choice" ] && [ ! -e "$before" ] || die "the link is lost or the saved file stays"
+  xkb_links gone
+  run_install > "$LOG" 2>&1 || die "install failed"
+  if grep -q "keyboard-layouts" "$LOG"; then die "a home without the layout is mentioned"; fi
+  config "omarchy cli keyboard-ua-ru"
+  run_install > "$LOG" 2>&1 || die "install failed"
+  [ "$(cat "$HOME/real")" = "$our_choice" ] || die "not selected again"
+  uninstall || die "uninstall failed"
+  cmp "$TMP/a" "$HOME/real" || die "uninstall did not restore the earlier choice"
+done
+pass "the earlier choice comes back with a disabled module and with uninstall.sh"
+
+keyboard_home
+run_install > "$LOG" 2>&1 || die "install failed"
+rm -r "$HOME/.local/state/dotfiles"
+uninstall || die "uninstall failed"
+[ ! -e "$choice" ] || die "without the saved file the choice stays, and its layout is gone"
+pass "also when the state dir is lost"
+
+# Without types/dotfiles the rules leave no layout at all, so they must go first
+for script in install uninstall; do
+  keyboard_home
+  run_install > "$LOG" 2>&1 || die "install failed"
+  config "omarchy cli"
+  failing rm 'for arg in "$@"; do case "$arg" in */.config/xkb/*) echo "${arg##*/.config/xkb/}" >> "$CALLS" ;; esac; done'
+  : > "$CALLS"
+  if [ "$script" = install ]; then run_install > "$LOG" 2>&1; else uninstall; fi || die "$script failed"
+  [ "$(cat "$CALLS")" = "rules/evdev
+symbols/ua_ru
+types/dotfiles" ] || die "$script removes the links in the wrong order: $(cat "$CALLS")"
+done
+# What an interrupted removal may leave
+for script in install uninstall; do
+  keyboard_home
+  config "omarchy cli"
+  mkdir -p "$HOME/.config/xkb/rules"
+  ln -s "$REPO/omarchy/xkb/rules/evdev" "$HOME/.config/xkb/rules/evdev"
+  "$BASH" "$REPO/check.sh" > "$LOG" 2>&1 || die "check.sh failed"
+  grep -q "LEFTOVER.*ua_ru" "$LOG" || die "check.sh does not report a leftover link"
+  if [ "$script" = install ]; then run_install > "$LOG" 2>&1; else uninstall; fi || die "$script failed"
+  xkb_links gone
+done
+pass "the rules go first, and a half-done removal is finished"
+
+# Killed before the choice is written (cp) or before its saved file is final (mv)
+for tool in cp mv; do
+  keyboard_home
+  echo "XKBLAYOUT=us,de" > "$choice"
+  failing "$tool" 'case "$*" in *omarchy/keyboard-layouts\ */old | *keyboard-layouts.before.tmp\ *)
+    if mkdir "$HOME/killed" 2> /dev/null; then kill -9 $PPID; exit 1; fi ;; esac'
+  if { run_install > "$LOG" 2>&1; } 2> /dev/null; then die "the install was not killed"; fi
+  [ -d "$HOME/killed" ] || die "the install was not killed at $tool"
+  run_install > "$LOG" 2>&1 || die "install failed"
+  [ "$(cat "$choice")" = "$our_choice" ] || die "an install interrupted at $tool is not finished"
+  echo "XKBLAYOUT=us,de" > "$choice"
+  run_install > "$LOG" 2>&1 || die "install failed"
+  [ "$(cat "$choice")" = "XKBLAYOUT=us,de" ] || die "going back to the earlier choice does not count as mine"
+  echo "$our_choice" > "$choice"
+  uninstall || die "uninstall failed"
+  [ "$(cat "$choice")" = "XKBLAYOUT=us,de" ] || die "the earlier choice is lost after an interrupt at $tool"
+done
+pass "an interrupted install is finished by the next one"
+
+keyboard_home
+mkdir -p "$HOME/.config/xkb/rules" "$HOME/.config/xkb/symbols"
+echo 'my rules' > "$HOME/.config/xkb/rules/evdev"
+ln -s /my/symbols "$HOME/.config/xkb/symbols/ua_ru"
+run_install > "$LOG" 2>&1 || die "install failed"
+xkb_links there
+uninstall || die "uninstall failed"
+[ "$(cat "$HOME/.config/xkb/rules/evdev")" = 'my rules' ] &&
+  [ "$(readlink "$HOME/.config/xkb/symbols/ua_ru")" = /my/symbols ] || die "my own XKB files are lost"
+pass "XKB files of my own are set aside and restored"
+
+# Backups that are links to another copy of the repo: its rules need its types
+other="$TMP/other-xkb"
+cp -R "$REPO/omarchy/xkb" "$other"
+for answers in yes "no to the types"; do
+  keyboard_home
+  run_install > "$LOG" 2>&1 || die "install failed"
+  for file in types/dotfiles rules/evdev; do ln -s "$other/$file" "$HOME/.config/xkb/$file.bak.20200101000000"; done
+  failing mv 'case "$*" in *rules/evdev.bak.*) readlink "$HOME/.config/xkb/types/dotfiles" >> "$CALLS" ;; esac'
+  : > "$CALLS"
+  if [ "$answers" = yes ]; then
+    uninstall || die "uninstall failed"
+    [ "$(cat "$CALLS")" = "$other/types/dotfiles" ] || die "the rules were restored before their types: $(cat "$CALLS")"
+    [ "$(readlink "$HOME/.config/xkb/rules/evdev")" = "$other/rules/evdev" ] || die "the rules were not restored"
+  else
+    printf 'y\nn\ny\n' | "$BASH" "$REPO/uninstall.sh" > "$LOG" 2>&1 || die "uninstall failed"
+    [ ! -e "$HOME/.config/xkb/types/dotfiles" ] || die "the types were restored after a no"
+    [ ! -e "$HOME/.config/xkb/rules/evdev" ] || die "rules without their types were restored"
+    grep -q "backup not restored" "$LOG" || die "uninstall does not say why the rules stay a backup"
+  fi
+done
+pass "restored after the removal, rules never without their types"
+
+# The first cat into the file writes half of it and fails
+half_write='case "$1" in */new) if mkdir "$HOME/failed" 2> /dev/null; then head -c 5 "$1"; exit 1; fi ;; esac'
+for earlier in "XKBLAYOUT=us,de" ""; do
+  keyboard_home
+  [ -z "$earlier" ] || echo "$earlier" > "$choice"
+  failing cat "case \"\$(/bin/cat \"\$1\" 2> /dev/null)\" in *ua_ru*) $half_write ;; esac"
+  run_install > "$LOG" 2>&1 || die "install failed"
+  [ -d "$HOME/failed" ] || die "the write did not fail"
+  grep -q "layout choice could not be written" "$LOG" || die "the failed write is not reported"
+  [ "$(cat "$choice" 2> /dev/null || :)" = "$earlier" ] && [ ! -e "$before" ] || die "a failed write left traces"
+  run_install > "$LOG" 2>&1 || die "install failed"
+  [ "$(cat "$choice")" = "$our_choice" ] || die "not selected after a failed write"
+done
+keyboard_home
+echo "XKBLAYOUT=us,de" > "$choice"
+run_install > "$LOG" 2>&1 || die "install failed"
+for script in install uninstall; do
+  rm -rf "$HOME/failed"
+  failing cat "case \"\$(/bin/cat \"\$1\" 2> /dev/null)\" in *us,de*) $half_write ;; esac"
+  if [ "$script" = install ]; then
+    config "omarchy cli"
+    run_install > "$LOG" 2>&1 || die "install failed"
+  elif uninstall; then
+    die "uninstall must stop when the choice cannot be restored"
+  fi
+  [ -d "$HOME/failed" ] || die "the write did not fail"
+  grep -q "could not be restored" "$LOG" || die "$script: the failed restore is not reported"
+  [ "$(cat "$choice")" = "$our_choice" ] || die "$script: a failed restore damaged the choice"
+  xkb_links there
+done
+uninstall || die "uninstall failed"
+[ "$(cat "$choice")" = "XKBLAYOUT=us,de" ] || die "not restored after a failed write"
+if [ "$(id -u)" != 0 ]; then # root can write to any file
+  keyboard_home
+  echo "XKBLAYOUT=us,de" > "$choice"
+  run_install > "$LOG" 2>&1 || die "install failed"
+  chmod 400 "$choice"
+  if uninstall; then die "uninstall must stop when the choice cannot be written"; fi
+  restore_cmd="$(grep '^  cp ' "$LOG")" || die "uninstall does not say how to keep the earlier choice"
+  "$BASH" -c "$restore_cmd" > "$LOG" 2>&1 || die "the printed command fails"
+  uninstall || die "uninstall failed"
+  [ "$(cat "$choice")" = "XKBLAYOUT=us,de" ] || die "the printed command does not bring the earlier choice back"
+else
+  echo "skipped: a choice that cannot be written (root can write to any file)"
+fi
+pass "a failed write keeps the file, and the layout it names"
+
+step "Keyboard switch"
+if ! command -v nvim > /dev/null; then
+  echo "skipped: nvim not found"
+else
+  keyboard_home
+  run_install > "$LOG" 2>&1 || die "install failed"
+  # Stand-ins for Omarchy's helpers that print each call; arg[2] is the dictation
+  # they know: installed, removed, or a helper that another version lacks
+  cat > "$TMP/switch.lua" <<'LUA'
+local function log(name)
+  return function(...)
+    local words = { name }
+    for _, value in ipairs({ ... }) do
+      if type(value) == "table" then
+        local set = {}
+        for key, on in pairs(value) do set[#set + 1] = key .. "=" .. tostring(on) end
+        table.sort(set)
+        value = table.concat(set, " ")
+      end
+      words[#words + 1] = value
+    end
+    io.write(table.concat(words, "|"), "\n")
+  end
+end
+hl = { unbind = log("unbind") }
+o = { rebind = log("rebind"), bind_hold = log("hold") }
+o.dictation_installed = function() return arg[2] ~= "removed" end
+if arg[2] ~= "installed" then o[arg[2]] = nil end
+dofile(arg[1])
+LUA
+  switch="rebind|CTRL + SPACE|Switch input language|omarchy-input-method cycle"
+  for dictation in installed removed dictation_installed bind_hold; do
+    expected="$switch"
+    [ "$dictation" != installed ] || expected="$switch
+unbind|ALT + Alt_R
+hold|ALT + Alt_R|Start dictation (push-to-talk)|omarchy-dictation start|Stop dictation (push-to-talk)|omarchy-dictation stop|ignore_mods=true long_press=true non_consuming=true"
+    nvim --clean --headless -l "$TMP/switch.lua" "$HOME/.config/hypr/bindings.lua" "$dictation" > "$LOG" 2>&1 ||
+      die "bindings.lua fails (dictation: $dictation)"
+    [ "$(cat "$LOG")" = "$expected" ] || die "wrong bindings (dictation: $dictation)"
+  done
+  pass "Ctrl+Space, and dictation only while Right Alt is held alone"
+fi
+
+step "Neovim: LazyVim extras"
+# has_extra <name> — true when LazyVim's list holds the extra exactly once
+has_extra() {
+  jq -e --arg extra "lazyvim.plugins.extras.$1" '[.extras[] | select(. == $extra)] | length == 1' "$extras" > /dev/null
+}
+new_home
+extras="$HOME/.config/nvim/lazyvim.json"
+record="$HOME/.local/state/dotfiles/nvim-extras.json"
+config "omarchy cli"
+# One extra is Omarchy's already
+echo 'NVIM_EXTRAS="lang.prisma editor.neo-tree"' >> "$HOME/.config/dotfiles/config.sh"
+mode_and_inode "$extras" > "$TMP/a"
+run_install > "$LOG" 2>&1 || die "install failed"
+for extra in editor.neo-tree lang.typescript lang.prisma; do has_extra "$extra" || die "$extra is not merged"; done
+mode_and_inode "$extras" | cmp - "$TMP/a" || die "lazyvim.json was replaced or has another mode"
+jq --indent 2 -S . "$extras" > "$TMP/b"
+[ "$(cat "$TMP/b")" = "$(cat "$extras")" ] && [ -n "$(tail -c 1 "$extras")" ] || die "not formatted as LazyVim does"
+[ -f "$record" ] || die "nothing is recorded"
+if grep -q neo-tree "$record"; then die "Omarchy's extra is recorded as mine"; fi
+cmp "$FIXTURES/.config/nvim/lazyvim.json" \
+  "$(find "$HOME/.config/dotfiles/backups" -path "*/omarchy/.config/nvim/lazyvim.json")" || die "lazyvim.json was not backed up"
+"$BASH" "$REPO/check.sh" > "$LOG" 2>&1 || die "check.sh failed"
+grep -q "OK: .*lazyvim.json" "$LOG" || die "check.sh does not report the extras"
+snapshot > "$TMP/a"
+run_install > "$LOG" 2>&1 || die "install failed"
+snapshot | cmp - "$TMP/a" || die "the second run changed a file"
+pass "merged into Omarchy's list"
+
+# I add one of my own in :LazyExtras, and turn off one that came from my list
+jq '.extras += ["lazyvim.plugins.extras.lang.go"] | .extras -= ["lazyvim.plugins.extras.lang.yaml"]' "$extras" > "$TMP/a"
+cat "$TMP/a" > "$extras"
+"$BASH" "$REPO/check.sh" > "$LOG" 2>&1 || die "check.sh failed"
+grep -q "LOST.*lazyvim.json" "$LOG" || die "check.sh misses a lost extra"
+config "omarchy cli"
+echo 'NVIM_EXTRAS="lang.go"' >> "$HOME/.config/dotfiles/config.sh"
+run_install > "$LOG" 2>&1 || die "install failed"
+if has_extra lang.prisma; then die "an extra that is no longer wanted stays"; fi
+for extra in editor.neo-tree lang.go lang.yaml; do has_extra "$extra" || die "$extra is missing"; done
+if grep -q lang.go "$record"; then die "an extra of the user is recorded as mine"; fi
+# omarchy-nvim-refresh
+cp "$FIXTURES/.config/nvim/lazyvim.json" "$extras"
+run_install > "$LOG" 2>&1 || die "install failed"
+has_extra lang.yaml || die "the extras are not restored"
+jq '.extras += ["lazyvim.plugins.extras.lang.rust"]' "$extras" > "$TMP/a"
+cat "$TMP/a" > "$extras"
+"$BASH" "$REPO/uninstall.sh" --dry-run > "$LOG" 2>&1 || die "uninstall failed"
+grep -q "lazyvim.json.*would remove" "$LOG" || die "uninstall --dry-run does not name the extras"
+has_extra lang.yaml || die "uninstall --dry-run removed an extra"
+"$BASH" "$REPO/uninstall.sh" --yes > "$LOG" 2>&1 || die "uninstall failed"
+jq -S '.extras += ["lazyvim.plugins.extras.lang.rust"]' "$FIXTURES/.config/nvim/lazyvim.json" > "$TMP/a"
+jq -S . "$extras" | cmp - "$TMP/a" || die "uninstall must take out my extras and nothing else"
+pass "dropped, restored and withdrawn, the user's own stay"
+
+step "Neovim: lazyvim.json that cannot be changed"
+new_home
+extras="$HOME/.config/nvim/lazyvim.json"
+record="$HOME/.local/state/dotfiles/nvim-extras.json"
+config "omarchy cli"
+for text in 'not json' '' '[]' '{"extras": "x"}'; do
+  printf '%s' "$text" > "$extras"
+  run_install > "$LOG" 2>&1 || die "install failed"
+  [ "$(cat "$extras")" = "$text" ] || die "an invalid lazyvim.json was changed"
+  grep -q "lazyvim.json.*not a valid" "$LOG" || die "install.sh does not name the invalid file"
+  [ ! -e "$record" ] || die "extras were recorded but not added"
+done
+"$BASH" "$REPO/check.sh" > "$LOG" 2>&1 || die "check.sh failed"
+grep -q "BROKEN.*lazyvim.json" "$LOG" || die "check.sh does not name the invalid file"
+mv "$extras" "$HOME/real.json"
+cp "$FIXTURES/.config/nvim/lazyvim.json" "$HOME/real.json"
+ln -s "$HOME/real.json" "$extras"
+run_install > "$LOG" 2>&1 || die "install failed"
+[ -L "$extras" ] && grep -q lang.yaml "$HOME/real.json" || die "a symlinked lazyvim.json is not written through"
+cp "$extras" "$TMP/a"
+cp "$record" "$TMP/b"
+echo 'NVIM_EXTRAS="lang.prisma"' >> "$HOME/.config/dotfiles/config.sh"
+# The first cat into the file writes half of it and fails
+failing cat 'case "$1" in */new) if mkdir "$HOME/failed" 2> /dev/null; then head -c 20 "$1"; exit 1; fi ;; esac'
+run_install > "$LOG" 2>&1 || die "install failed"
+[ -d "$HOME/failed" ] || die "the write did not fail"
+cmp "$TMP/a" "$extras" || die "a failed write changed lazyvim.json"
+cmp "$TMP/b" "$record" || die "a failed write changed the record"
+grep -q "lazyvim.json.*could not be written" "$LOG" || die "the failed write is not reported"
+config "cli"
+run_install > "$LOG" 2>&1 || die "install failed"
+jq -S . "$FIXTURES/.config/nvim/lazyvim.json" > "$TMP/a"
+jq -S . "$extras" | cmp - "$TMP/a" || die "the extras stay after omarchy was removed"
+[ ! -e "$record" ] || die "the record stays after omarchy was removed"
+config "omarchy cli"
+rm -r "$HOME/.config/nvim"
+run_install > "$LOG" 2>&1 || die "install failed"
+grep -q "config/nvim[^/].*not found" "$LOG" || die "install.sh does not report the missing config"
+[ ! -e "$HOME/.config/nvim" ] || die "a config dir was made up: omarchy-nvim-setup would leave it as it is"
+pass "reported, and left as it was"
+
+step "Neovim: links"
+new_home
+config "omarchy cli"
+plugin_link="$HOME/.config/nvim/lua/plugins/dotfiles.lua"
+# Links of my own into the repo in a kept dir, as deep as the plugin file
+mkdir -p "$HOME/.config/dotfiles/local/nvim"
+ln -s "$REPO/editor" "$HOME/.config/dotfiles/local/nvim/mine"
+"$BASH" "$REPO/install.sh" --dry-run > "$LOG" 2>&1 < /dev/null || die "the dry run failed"
+[ -f "$REPO/build/.config/nvim/lua/plugins/dotfiles.lua" ] || die "the dry run shows no plugin file"
+grep -q lang.yaml "$REPO/build/.config/nvim/lazyvim.json" || die "the dry run shows no extras"
+cmp "$FIXTURES/.config/nvim/lazyvim.json" "$HOME/.config/nvim/lazyvim.json" || die "the dry run changed lazyvim.json"
+[ ! -e "$HOME/.local" ] && [ ! -e "$plugin_link" ] || die "the dry run wrote into the home"
+run_install > "$LOG" 2>&1 || die "install failed"
+[ "$(readlink "$plugin_link")" = "$REPO/omarchy/nvim.lua" ] || die "the plugin file is not linked"
+[ "$(readlink "$HOME/.config/nvim/mermaid.json")" = "$REPO/editor/nvim/mermaid.json" ] || die "mermaid.json is not linked"
+"$BASH" "$REPO/check.sh" > "$LOG" 2>&1 || die "check.sh failed"
+[ "$(grep -c "OK: .*nvim/.*→ repo" "$LOG")" = 2 ] || die "check.sh does not report the links"
+config "cli"
+run_install > "$LOG" 2>&1 || die "install failed"
+[ ! -L "$plugin_link" ] && [ ! -L "$HOME/.config/nvim/mermaid.json" ] || die "the links stay without omarchy"
+config "omarchy cli"
+run_install > "$LOG" 2>&1 || die "install failed"
+"$BASH" "$REPO/uninstall.sh" --yes > "$LOG" 2>&1 || die "uninstall failed"
+[ ! -L "$plugin_link" ] && [ ! -L "$HOME/.config/nvim/mermaid.json" ] || die "uninstall left the links"
+[ -L "$HOME/.config/dotfiles/local/nvim/mine" ] || die "uninstall removed a link of a local extension"
+pass "made, checked and removed"
+
+step "Switching between omarchy and the modules it replaces"
+# On a copy of the repo, because ~/.config/nvim becomes a link into it
+copy="$TMP/repo"
+mkdir "$copy"
+cp -R "$REPO"/[!.]* "$copy/"
+ln -s "$copy" "$TMP/repo-alias"
+run_copy() { "$BASH" "$copy/$1" "${@:2}" > "$LOG" 2>&1 < /dev/null || die "$1 failed"; }
+repo_unchanged() { diff -r "$REPO/editor" "$copy/editor" || die "the repo was changed: $1"; }
+# is_stock <dir or file> <path in the stock home>
+is_stock() { diff -r "$1" "$TMP/stock/$2" || die "$1 is not Omarchy's clean file"; }
+new_home
+mkdir "$HOME/.config/nvim/lua/plugins" # Omarchy has it, with files that no test needs
+cp -R "$HOME" "$TMP/stock"
+nvim_dir="$HOME/.config/nvim"
+record="$HOME/.local/state/dotfiles/nvim-extras.json"
+config "omarchy cli"
+run_copy install.sh
+config "nvim cli"
+run_copy install.sh
+repo_unchanged "omarchy to nvim"
+[ "$(readlink "$nvim_dir")" = "$copy/editor/nvim" ] || die "the module nvim is not linked"
+is_stock "$nvim_dir".bak.* .config/nvim
+[ ! -e "$record" ] || die "the record stays"
+config "omarchy cli"
+run_copy install.sh
+repo_unchanged "nvim to omarchy"
+[ ! -e "$nvim_dir" ] || die "Omarchy's config dir was made up"
+mv "$nvim_dir".bak.* "$nvim_dir"
+run_copy install.sh
+grep -q lang.yaml "$nvim_dir/lazyvim.json" || die "the extras are not back"
+pass "Omarchy's Neovim config is set aside clean, the repo's is never written"
+
+# The extras cannot be taken out, and then the link to the repo is in their place
+failing jq 'exit 1'
+config "nvim cli"
+run_copy install.sh
+rm "$HOME.stubs/jq"
+[ -f "$record" ] || die "the record is gone although the extras stay"
+cp "$record" "$TMP/a"
+run_copy install.sh
+repo_unchanged "install.sh with a leftover record"
+cmp "$TMP/a" "$record" || die "the record of the extras in the .bak dir is gone"
+grep -q "nvim-extras.json.*kept" "$LOG" || die "install.sh does not say that the record is kept"
+run_copy uninstall.sh --yes
+repo_unchanged "uninstall.sh with a leftover record"
+is_stock "$nvim_dir" .config/nvim
+[ ! -e "$record" ] || die "uninstall left the record"
+pass "a leftover record waits for the config it belongs to"
+
+# A link to the repo that install.sh and uninstall.sh do not recognise as theirs
+for modules in "omarchy cli" "cli"; do
+  for script in install.sh uninstall.sh; do
+    new_home
+    config "omarchy cli"
+    run_copy install.sh
+    rm -r "$HOME/.config/nvim"
+    ln -s "$TMP/repo-alias/editor/nvim" "$HOME/.config/nvim"
+    config "$modules"
+    if [ "$script" = install.sh ]; then run_copy install.sh; else run_copy uninstall.sh --yes; fi
+    repo_unchanged "$script, modules $modules, linked by another path"
+  done
+done
+pass "also when it is linked by another path"
+
+new_home
+config "omarchy cli keyboard-ua-ru"
+run_copy install.sh
+config "zsh tmux nvim ghostty cli keyboard-ua-ru"
+run_copy install.sh
+diff -r "$REPO/tmux" "$copy/tmux" && diff -r "$REPO/terminal" "$copy/terminal" && diff -r "$REPO/omarchy" "$copy/omarchy" ||
+  die "the repo was changed"
+for f in .bashrc .config/tmux/tmux.conf .config/hypr/bindings.lua; do is_stock "$HOME/$f" "$f"; done
+is_stock "$HOME/.config/ghostty/config".bak.* .config/ghostty/config
+[ "$(readlink "$HOME/.config/tmux/keyboard-ua-ru.conf")" = "$copy/tmux/keyboard-ua-ru.conf" ] || die "the twins are not those of the module tmux"
+pass "the include lines and the twins' link"
+
+step "A repo that was moved"
+# moved_repo — install from a copy of the repo in a home with both modules, then move it
+moved_repo() {
+  keyboard_home
+  echo mine > "$HOME/.config/nvim/mermaid.json"
+  rm -rf "$TMP/old-place" "$TMP/new-place"
+  mkdir "$TMP/old-place"
+  cp -R "$REPO"/[!.]* "$TMP/old-place/"
+  copy="$TMP/old-place"
+  run_copy install.sh
+  # Older than a backup that the next run makes
+  mv "$HOME/.config/nvim/mermaid.json".bak.* "$HOME/.config/nvim/mermaid.json.bak.20200101000000"
+  mv "$TMP/old-place" "$TMP/new-place"
+  copy="$TMP/new-place"
+  failing rm 'for arg in "$@"; do case "$arg" in */.config/xkb/*) echo "xkb ${arg##*/.config/xkb/}" >> "$CALLS" ;; esac; done'
+  : > "$CALLS"
+}
+# old_links — the links to the old place under the names of the module omarchy
+old_links() {
+  find "$HOME/.config" -type l ! -path '*/.config/git/*' | while IFS= read -r f; do
+    case "$(readlink "$f")" in "$TMP/old-place"/*) echo "$f" ;; esac
+  done
+}
+rules_first() {
+  [ "$(grep '^xkb' "$CALLS" | head -n 3)" = "xkb rules/evdev
+xkb symbols/ua_ru
+xkb types/dotfiles" ] || die "the links are removed in the wrong order: $(cat "$CALLS")"
+}
+
+moved_repo
+[ "$(old_links | wc -l | tr -d ' ')" = 6 ] || die "the test expects six links: $(old_links)"
+run_copy uninstall.sh --dry-run
+[ "$(grep -Ec "/(dotfiles.lua|mermaid.json|keyboard-ua-ru.conf|types/dotfiles|ua_ru|evdev)[^/]* would remove" "$LOG")" = 6 ] ||
+  die "uninstall --dry-run does not name the links to the old place"
+run_copy uninstall.sh --yes
+[ -z "$(old_links)" ] || die "uninstall left links to the old place: $(old_links)"
+[ ! -e "$choice" ] || die "uninstall left the layout choice"
+rules_first
+[ "$(cat "$HOME/.config/nvim/mermaid.json")" = mine ] || die "uninstall did not restore my file"
+pass "uninstall.sh removes the links to the old place"
+
+moved_repo
+HYPRLAND_INSTANCE_SIGNATURE="test" run_copy install.sh
+grep -q '^hyprctl reload' "$CALLS" || die "Hyprland is not reloaded when the layout is linked anew"
+[ "$(readlink "$HOME/.config/nvim/lua/plugins/dotfiles.lua")" = "$copy/omarchy/nvim.lua" ] || die "the plugin file is not linked anew"
+[ -n "$(old_links)" ] || die "the test expects backups of the old links"
+run_copy uninstall.sh --yes
+[ -z "$(old_links)" ] || die "uninstall restored or left links to the old place: $(old_links)"
+[ "$(cat "$HOME/.config/nvim/mermaid.json")" = mine ] || die "uninstall did not restore my file from before the first install"
+pass "their backups are not restored, an older one of mine is"
+
+moved_repo
+config "cli"
+run_copy install.sh
+[ -z "$(old_links)" ] || die "links to the old place stay without omarchy: $(old_links)"
+[ ! -e "$choice" ] || die "the layout choice stays without omarchy"
+rules_first
+grep -q "dotfiles.lua.*unlinked (module omarchy disabled)" "$LOG" || die "the removal is not reported"
+# A link of mine that dangles, and one to a copy of the repo that is still there
+ln -s /gone/mermaid.json "$HOME/.config/nvim/mermaid.json"
+ln -s "$REPO/omarchy/nvim.lua" "$HOME/.config/nvim/lua/plugins/dotfiles.lua"
+run_copy install.sh
+run_copy uninstall.sh --yes
+[ "$(readlink "$HOME/.config/nvim/mermaid.json")" = /gone/mermaid.json ] &&
+  [ "$(readlink "$HOME/.config/nvim/lua/plugins/dotfiles.lua")" = "$REPO/omarchy/nvim.lua" ] || die "a foreign link was removed"
+pass "removed with the module omarchy, foreign links stay"
+
+step "Neovim: plugin file"
+if ! command -v nvim > /dev/null; then
+  echo "skipped: nvim not found"
+else
+  new_home
+  config "omarchy cli mermaid keyboard-ua-ru"
+  cat >> "$HOME/.config/dotfiles/config.sh" <<'CONFIG'
+NVIM_EXTRAS="lang.prisma"
+NVIM_PLUGINS="ci/plugin-one ci/plugin-two"
+CONFIG
+  mkdir -p "$HOME/.config/dotfiles/local/nvim/plugins"
+  echo 'return { "ci/local-plugin" }' > "$HOME/.config/dotfiles/local/nvim/plugins/ci.lua"
+  echo 'vim.g.ci_local_init = (vim.g.ci_local_init or 0) + 1' > "$HOME/.config/dotfiles/local/nvim/init.lua"
+  run_install > "$LOG" 2>&1 || die "install failed"
+  mkdir -p "$HOME.stubs"
+  for tool in hyprctl google-chrome-stable; do
+    printf '#!/bin/sh\necho "%s $*" >> "$CALLS"\n' "$tool" > "$HOME.stubs/$tool"
+  done
+  chmod +x "$HOME.stubs"/*
+  PATH="$HOME.stubs:$PATH"
+  lua_test() { nvim --clean --headless -l "$REPO/test/omarchy-nvim.lua" "$@" > "$LOG" 2>&1; }
+  : > "$CALLS"
+  CHROME="$HOME.stubs/google-chrome-stable" lua_test || die "plugin file"
+  [ "$(cat "$CALLS")" = "hyprctl switchxkblayout all 0" ] || die "':' must switch to the Latin layout once, with hyprctl"
+  printf '#!/bin/sh\necho "macism $*" >> "$CALLS"\n' > "$HOME.stubs/macism"
+  chmod +x "$HOME.stubs/macism"
+  : > "$CALLS"
+  PUPPETEER_EXECUTABLE_PATH=/mine CHROME=/mine lua_test || die "plugin file with macism"
+  [ "$(cat "$CALLS")" = "macism com.apple.keylayout.ABC" ] || die "':' must use macism when it is there"
+  pass "specs, options, keys and autocommands, in LazyVim's order"
+
+  # A copy of the repo with two files that fail
+  mkdir -p "$TMP/broken/editor" "$TMP/broken/omarchy"
+  cp -R "$REPO/editor/nvim" "$TMP/broken/editor/"
+  cp "$REPO/omarchy/nvim.lua" "$TMP/broken/omarchy/"
+  echo 'error("boom")' > "$TMP/broken/editor/nvim/lua/plugins/matchup.lua"
+  echo 'not lua' > "$TMP/broken/editor/nvim/lua/config/options.lua"
+  ln -sf "$TMP/broken/omarchy/nvim.lua" "$HOME/.config/nvim/lua/plugins/dotfiles.lua"
+  lua_test broken || die "a broken file"
+  pass "an error costs only the file it is in"
+fi
+
+step "Mermaid: the browser of mmdc"
+new_home
+config "omarchy cli mermaid"
+mkdir "$HOME.stubs"
+printf '#!/bin/sh\necho "${PUPPETEER_EXECUTABLE_PATH-unset}" >> "$CALLS"\n' > "$HOME.stubs/mmdc"
+printf '#!/bin/sh\n' > "$HOME.stubs/google-chrome-stable"
+chmod +x "$HOME.stubs"/*
+PATH="$HOME.stubs:$PATH"
+"$BASH" "$REPO/check.sh" > "$LOG" 2>&1 || die "check.sh failed"
+PUPPETEER_EXECUTABLE_PATH=/mine "$BASH" "$REPO/check.sh" > "$LOG" 2>&1 || die "check.sh failed"
+OMARCHY_VERSION_FILE=/nonexistent "$BASH" "$REPO/check.sh" > "$LOG" 2>&1 || die "check.sh failed"
+rm "$HOME.stubs/google-chrome-stable"
+"$BASH" "$REPO/check.sh" > "$LOG" 2>&1 || die "check.sh failed"
+[ "$(cat "$CALLS")" = "$HOME.stubs/google-chrome-stable
+/mine
+unset
+unset" ] || die "mmdc must get Chrome's path on Omarchy only, and only when none is set: $(cat "$CALLS")"
+pass "Google Chrome, unless another one is set"
+
+step "Packages"
+# Linux may have the optional tools in /usr/bin, so link everything but them
+mkdir "$TMP/sys"
+for dir in /usr/bin /bin /usr/sbin /sbin; do
+  ln -s "$dir"/* "$TMP/sys/" 2> /dev/null || true # names that are in both /usr/bin and /bin
+done
+for tool in fzf fd fdfind rg jq gh lsof mmdc magick convert gs ffmpeg claude openvpn; do rm -f "$TMP/sys/$tool"; done
+new_home
+config "omarchy cli mermaid media claude vpn" # openvpn has no package there
+# jq is linked among the stubs, git must not reach the network
+failing git 'case "$1" in clone) echo "git $*" >> "$CALLS"; exit 1 ;; esac'
+mkdir "$HOME.tools"
+for tool in "$TMP"/bin/*; do ln -s "$tool" "$HOME.tools/"; done
+rm "$HOME.tools/jq"
+PATH="$HOME.stubs:$HOME.tools:$TMP/sys"
+run_install > "$LOG" 2>&1 || die "install failed"
+[ ! -s "$CALLS" ] || die "something was installed without a yes"
+"$BASH" "$REPO/install.sh" --yes > "$LOG" 2>&1 < /dev/null || die "install failed"
+printf 'pkg add %s\n' claude-code fd ffmpeg fzf ghostscript github-cli imagemagick jq lsof mermaid-cli ripgrep > "$TMP/a"
+sort "$CALLS" > "$TMP/b"
+diff "$TMP/a" "$TMP/b" || die "packages must go through omarchy pkg add, and nothing else"
+grep -q "lazyvim.json.*jq not found" "$LOG" || die "install.sh does not say that the extras need jq"
+pass "installed by omarchy pkg add only"
+
+printf '\n\033[1;32mAll Omarchy checks passed.\033[0m\n'

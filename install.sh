@@ -75,8 +75,12 @@ source "$DOTFILES_DIR/lib/install/config.sh"
 source "$DOTFILES_DIR/lib/install/backup.sh"
 # shellcheck source=lib/install/deps.sh
 source "$DOTFILES_DIR/lib/install/deps.sh"
+# shellcheck source=lib/install/omarchy-withdraw.sh
+source "$DOTFILES_DIR/lib/install/omarchy-withdraw.sh"
 # shellcheck source=lib/install/links.sh
 source "$DOTFILES_DIR/lib/install/links.sh"
+# shellcheck source=lib/install/omarchy.sh
+source "$DOTFILES_DIR/lib/install/omarchy.sh"
 # shellcheck source=lib/install/gitconfig.sh
 source "$DOTFILES_DIR/lib/install/gitconfig.sh"
 # shellcheck source=lib/install/projects.sh
@@ -100,5 +104,7 @@ if [ "$TEST_MODE" = true ]; then
     echo "  $f"
   done
 else
-  echo "Installation complete. Restart your shell or run: source ~/.zshrc"
+  shell_rc=.zshrc
+  module_enabled omarchy && shell_rc=.bashrc
+  echo "Installation complete. Restart your shell or run: source ~/$shell_rc"
 fi

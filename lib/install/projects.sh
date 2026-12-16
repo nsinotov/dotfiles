@@ -2,11 +2,11 @@
 # Sourced by install.sh — generate project commands
 
 # ===========================================
-# Phase 4: Generate project aliases (module: zsh)
+# Phase 4: Generate project aliases (module: zsh or omarchy)
 # ===========================================
-# Loaded by .zshrc, so only generated with the zsh module.
+# Loaded by .zshrc or omarchy/bashrc.sh, so only generated with one of them.
 
-if ! module_enabled zsh; then
+if ! module_covered zsh; then
   info "Generated shell functions" "skipped (module zsh disabled)"
   return 0
 fi
@@ -18,7 +18,7 @@ echo ""
 ALIASES_DIR="$(target_path "$HOME/.aliases.d")"
 mkdir -p "$ALIASES_DIR"
 
-# Default local extensions dir (*.sh sourced by .zshrc, bin/ on PATH)
+# Default local extensions dir (*.sh sourced by the shell, bin/ on PATH)
 [ "$TEST_MODE" = false ] && mkdir -p "$DOTFILES_CONFIG_HOME/local"
 
 # Clean previous generated project files
@@ -52,7 +52,7 @@ _free_port() {
       pcmd=$(ps -o comm= -p "$ppid" 2>/dev/null)
       [[ -z "$pcmd" ]] && break
       case "$pcmd" in
-        zsh|-zsh|bash|-bash|fish|sh|dash|ksh|login|sshd|tmux*|screen*) break ;;
+        zsh|-zsh|bash|-bash|fish|sh|dash|ksh|login|sshd|systemd|tmux*|screen*) break ;;
       esac
       kill_pids="$kill_pids $ppid"
       cur=$ppid
@@ -104,6 +104,11 @@ _run_on_port() {
   return $rc
 }
 PORTEOF
+
+# Omarchy keeps git's push.default, which refuses to push a new branch that
+# tracks the base branch under another name
+wt_track=""
+module_enabled omarchy && wt_track="--no-track "
 
 for i in $(seq 1 99); do
   name_var="PROJECT_${i}_NAME"
@@ -345,7 +350,7 @@ HELP
       return 1
     fi
   else
-    if ! git -C "\$project_dir" worktree add "\$wt_path" -b "\$branch" "origin/\$base_branch"; then
+    if ! git -C "\$project_dir" worktree add ${wt_track}"\$wt_path" -b "\$branch" "origin/\$base_branch"; then
       _wt_log_red "Failed to create worktree" "branch: \$branch" "base: \$base_branch"
       return 1
     fi

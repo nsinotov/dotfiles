@@ -52,7 +52,11 @@ elif [ "$TEST_MODE" = false ] && [ -L "$HYPRMAC_CONFIG_LINK" ] &&
 fi
 
 # Optional includes, loaded by the tracked configs only when linked
-kbd_link tmux    "$DOTFILES_DIR/tmux/keyboard-ua-ru.conf"     "$HOME/.config/tmux/keyboard-ua-ru.conf"
+kbd_tmux="$HOME/.config/tmux/keyboard-ua-ru.conf"
+# The phase omarchy links another file in this place, and that link stays
+if ! module_enabled omarchy || [ "$(readlink "$kbd_tmux")" != "$DOTFILES_DIR/omarchy/keyboard-ua-ru.tmux.conf" ]; then
+  kbd_link tmux  "$DOTFILES_DIR/tmux/keyboard-ua-ru.conf"     "$kbd_tmux"
+fi
 kbd_link ghostty "$DOTFILES_DIR/terminal/ghostty/keyboard-ua-ru" "$HOME/.config/ghostty/keyboard-ua-ru"
 # F12 nested-tmux toggle: for workstations that SSH into remote tmux; set
 # TMUX_NESTED_TOGGLE=false on servers so a double F12 can't lock both ends
@@ -75,7 +79,11 @@ feature_link "$nested_toggle" "$DOTFILES_DIR/tmux/nested-toggle.conf" "$HOME/.co
 [ "$TEST_MODE" = false ] && rm -f "${XDG_STATE_HOME:-$HOME/.local/state}/dotfiles/modules"
 
 # Git's default global ignore path, so a personal ~/.gitignore stays untouched
-link_if git      "$DOTFILES_DIR/git/.gitignore"               "$HOME/.config/git/ignore"
+if module_covered git; then
+  link_file "$DOTFILES_DIR/git/.gitignore" "$HOME/.config/git/ignore"
+else
+  link_if git "$DOTFILES_DIR/git/.gitignore" "$HOME/.config/git/ignore" # removes an old link
+fi
 # Migration: drop the old ~/.gitignore link from earlier versions of this repo
 if [ "$TEST_MODE" = false ] && [ -L "$HOME/.gitignore" ] &&
    [ "$(readlink "$HOME/.gitignore")" = "$DOTFILES_DIR/git/.gitignore" ]; then

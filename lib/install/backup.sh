@@ -59,6 +59,22 @@ if [ "$TEST_MODE" = false ]; then
     fi
   fi
 
+  # Omarchy's configs that get an include line, my extras or my layout, or are about to lose them
+  if is_omarchy; then
+    while IFS='|' read -r _file _; do
+      if module_enabled omarchy || include_present "$_file"; then
+        _backup_file "$_file"                                          "omarchy/${_file#"$HOME/"}"
+      fi
+    done <<< "$(omarchy_includes)"
+    unset _file
+    if module_enabled omarchy || [ -f "$NVIM_EXTRAS_RECORD" ]; then
+      _backup_file "$NVIM_EXTRAS_FILE"                                 "omarchy/${NVIM_EXTRAS_FILE#"$HOME/"}"
+    fi
+    if include_wanted keyboard-ua-ru || keyboard_installed; then
+      _backup_file "$KEYBOARD_CHOICE_FILE"                             "omarchy/${KEYBOARD_CHOICE_FILE#"$HOME/"}"
+    fi
+  fi
+
   echo ""
   success "Backup saved to $_BACKUP_DIR" ""
 
