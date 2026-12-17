@@ -16,7 +16,8 @@
 #   PROJECT_<N>_STORYBOOK     <name>-storybook
 #   PROJECT_<N>_INSTALL       <name>-install
 #   PROJECT_<N>_REINSTALL     <name>-reinstall
-#   PROJECT_<N>_WT_REPO       <name>-wt-new, <name>-wt-done, <name>-wt-ls
+#   PROJECT_<N>_WT_REPO       <name>-wt-new, <name>-wt-done, <name>-wt-ls,
+#                             <name>-task, <name>-task-clean
 #
 # Modifiers:
 #
@@ -32,6 +33,8 @@
 #   PROJECT_<N>_WT_INSTALL    Dependency install run in new worktrees.
 #   PROJECT_<N>_TMUX_WINDOWS  "name:panes[:layout] ..." — wt-new opens a tmux
 #                             session <name>-<branch> (module: tmux).
+#   PROJECT_<N>_AGENT         What <name>-task starts (default: claude), with
+#                             CLAUDE_TASK_PROMPT; {url} stands for the issue.
 #
 # Commands with arguments append extra arguments to the configured command
 # (aliases). Servers with ports are freed first: the listener and its parent
@@ -71,5 +74,8 @@
 #   acme-wt-new() { ... }
 #   acme-wt-done() { ... }
 #   acme-wt-ls() { ... }
+#   acme-task() { ... }
+#   acme-task-clean() { ... }
 #
-# Shared port helpers (_run_on_port, _free_port) live in ~/.aliases.d/_port-helpers.sh.
+# Shared port helpers (_run_on_port, _free_port) live in ~/.aliases.d/_port-helpers.sh;
+# acme-task and acme-task-clean pass the project's settings to shell/aliases/tasks.sh.

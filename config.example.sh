@@ -118,7 +118,7 @@ DOTFILES_MODULES="zsh git cli tmux nvim starship sesh ghostty aerospace"
 # Projects
 # ------------------------------------
 # Each project generates <name>-app, -api, -stop, -test, -e2e, -storybook,
-# -install, -reinstall and worktree commands. See shell/templates/project.sh.tpl.
+# -install, -reinstall, worktree and task commands. See shell/templates/project.sh.tpl.
 
 # PROJECT_1_NAME=acme
 # PROJECT_1_DIR="$HOME/projects/acme"            # with GIT_EMAIL: per-directory identity
@@ -139,6 +139,12 @@ DOTFILES_MODULES="zsh git cli tmux nvim starship sesh ghostty aerospace"
 # PROJECT_1_WT_ENV_FILES=".env apps/web/.env"
 # PROJECT_1_WT_INSTALL="yarn"
 # PROJECT_1_TMUX_WINDOWS="bash:4:tiled agent:1 code:1"
+# PROJECT_1_AGENT=claude-work                    # what <name>-task starts (default: claude)
+
+# Prompt that <name>-task gives the agent; {url} stands for the issue. The
+# default asks it to read the issue and the code, ask what is unclear, then
+# write a plan and wait for your approval before it changes anything.
+# CLAUDE_TASK_PROMPT="Read the GitHub issue {url} and plan it with me before any change."
 
 # ------------------------------------
 # Claude Code accounts (module: claude)
