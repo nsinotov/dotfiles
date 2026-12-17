@@ -184,6 +184,32 @@ wt_names="$(env -i HOME="$BUILD" PATH="$PATH" zsh -fc "
 [ "$wt_names" = "feature-login" ] || die "wt-ls printed: $wt_names"
 pass "only worktrees named acme-<name>, without the main repo"
 
+step "Task commands: docs, help and defaults"
+task_docs="$(env -i HOME="$BUILD" PATH="$PATH" zsh -fc "
+  DOTFILES_DIR='$REPO'; source '$REPO/shell/aliases/dotfiles.sh'; dotfiles acme-task; dotfiles acme-task-clean")"
+[[ "$task_docs" == *"acme-task — Start an agent"*"acme-task <issue> [--any-author]"*Details*"a window agent added to the tmux session acme-issue-<n>"* ]] ||
+  die "dotfiles acme-task misses the usage or where the agent starts"
+[[ "$task_docs" == *"acme-task-clean — Remove the tasks"*"acme-task-clean [--dry-run] [--yes]"*Details*".task/ goes with the worktree"* ]] ||
+  die "dotfiles acme-task-clean misses the usage or .task/"
+task_help="$(env -i HOME="$BUILD" PATH="$PATH" zsh -fc "
+  source '$BUILD/.aliases.d/project-acme.sh'; acme-task --help; acme-task-clean --help")"
+[[ "$task_help" == *"Usage: acme-task <issue> [--any-author]"*Arguments:*--any-author*Examples:*"acme-task 42"* ]] ||
+  die "acme-task --help is not Usage / description / Arguments / Examples"
+[[ "$task_help" == *"Usage: acme-task-clean [--dry-run] [--yes]"*".task/ is ignored by git"*Arguments:*--dry-run*Examples:* ]] ||
+  die "acme-task-clean --help is not Usage / description / Arguments / Examples, or misses .task/"
+# What stops acme-task, and what keeps a task, in both the docs and --help
+for text in "authors of its comments" "branch issue-<n> exists" "how to check and delete" "names its open PR" \
+  "stale origin/issue-<n>" "last commit origin does not have" "could not be fetched from origin" "needs it deleted first"; do
+  [[ "$task_docs" == *"$text"* ]] || die "dotfiles acme-task or acme-task-clean does not say: $text"
+  [[ "$task_help" == *"$text"* ]] || die "--help of acme-task or acme-task-clean does not say: $text"
+done
+project_acme="$BUILD/.aliases.d/project-acme.sh"
+grep -qF "  _task_start 'acme' '$CONF/projects/acme-core' 'claude' '" "$project_acme" || die "the default agent is not claude"
+grep -qF "'Read the GitHub issue {url} and the code it concerns. Ask me about anything unclear, then write a plan and wait for my approval before you change anything.' 'new' \"\$@\"" \
+  "$project_acme" || die "the default prompt is missing, or the layout without a window agent does not add one"
+grep -qF 'tmux kill-session -t "=$session_name"' "$project_acme" || die "wt-done closes a session by a prefix of its name"
+pass "docs, --help, default agent and prompt"
+
 step "wt-new reuses an existing local branch"
 grep -q 'show-ref --verify --quiet "refs/heads/$branch"' "$BUILD/.aliases.d/project-acme.sh" ||
   die "wt-new does not check for an existing local branch"

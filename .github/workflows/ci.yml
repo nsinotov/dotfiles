@@ -15,12 +15,12 @@ jobs:
       - uses: actions/checkout@v4
 
       # -x follows the sourced lib/ files; shell/ is sourced by zsh, which
-      # ShellCheck cannot parse
+      # ShellCheck cannot parse, except shell/aliases/tasks.sh, written for bash too
       - name: Lint
         run: |
           shellcheck -x -S warning install.sh check.sh uninstall.sh \
             tools/vpn tools/wm tools/claude-statusline.sh tools/claude-bell.sh \
-            lib/omarchy.sh omarchy/bashrc.sh \
+            lib/omarchy.sh omarchy/bashrc.sh shell/aliases/tasks.sh \
             test/run.sh test/macos-dry-run.sh test/claude-bell.sh test/omarchy.sh
 
   fresh-install:

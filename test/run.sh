@@ -65,6 +65,11 @@ PROJECT_1_APP="echo \"it's the app\""
 PROJECT_1_APP_PORT=39999
 PROJECT_1_PRETEST="true"
 PROJECT_1_WT_REPO="$HOME/projects/acme-core"
+PROJECT_2_NAME=shop
+PROJECT_2_WT_REPO="$HOME/projects/shop-core"
+PROJECT_2_TMUX_WINDOWS="bash:1 agent:1"
+CLAUDE_TASK_PROMPT='Plan {url}: "say" $(touch ~/prompt-ran) `touch ~/prompt-ran` it'\''s {url}
+on two lines'
 NVIM_EXTRAS="lang.prisma"
 NVIM_PLUGINS="ThePrimeagen/vim-be-good"
 EOF
@@ -81,10 +86,13 @@ cat > "$LOCAL/ci.sh" <<'EOF'
 ci-local() { echo "local-ok"; }
 ci_pre() { echo "pre-ok"; }
 EOF
-# Fake claude binary: shows what the account function passes to it
+# Fake claude binary: shows what the account function passes to it, and records
+# where it runs, how many arguments it got and the first
 cat > "$LOCAL/bin/claude" <<'EOF'
 #!/usr/bin/env bash
 echo "FAKE_CLAUDE dir=${CLAUDE_CONFIG_DIR##*/} env=${CI_ACCOUNT_ENV:-} token=${CI_ACCOUNT_TOKEN:-} leak=${CI_PRIVATE_TOKEN:-}"
+printf '%s\n%s\n%s' "$PWD" "$#" "$1" > "$HOME/.ci-claude-args.new"
+mv "$HOME/.ci-claude-args.new" "$HOME/.ci-claude-args"
 EOF
 mkdir -p "$LOCAL/nvim"
 echo 'vim.fn.writefile({ "ok" }, vim.env.HOME .. "/.ci-nvim-local")' > "$LOCAL/nvim/init.lua"
@@ -276,8 +284,76 @@ git -C "$wt_root/acme-core" branch existing/local
 zsh -i -c 'acme-wt-new existing/local' > /dev/null 2>&1 || die "wt-new failed on an existing local branch"
 [ "$(git -C "$wt_root/acme-existing-local" branch --show-current)" = "existing/local" ] ||
   die "wt-new did not check out the existing local branch"
-rm -rf "$wt_root"
 pass "existing local branch reused"
+
+step "Task commands in zsh"
+# A stand-in for gh: every issue is open, by the owner, with one comment by the
+# owner; `pr list` prints the "<number> <commit>" lines in ~/.ci-gh-merged as
+# the merged PRs and their last commits
+gh_stub="$(mktemp -d)"
+cat > "$gh_stub/gh" <<'EOF'
+#!/bin/sh
+case "$1 $2" in
+  "api "*/comments) echo "OWNER owner https://github.com/acme/core/issues/1#issuecomment-1" ;;
+  "api "*)
+    printf '{"html_url": "https://github.com/acme/core/issues/%s", "state": "open",
+      "author_association": "OWNER", "user": {"login": "owner"}, "title": "$(touch ~/title-ran)"}' \
+      "${2##*/}" | jq -r "$4" ;;
+  "pr "*) cat "$HOME/.ci-gh-merged" 2> /dev/null || true ;;
+esac
+EOF
+chmod +x "$gh_stub/gh"
+# expected_args <worktree> <issue> — what the fake claude records for the task
+expected_args() {
+  printf '%s\n1\nPlan %s: "say" $(touch ~/prompt-ran) `touch ~/prompt-ran` it'\''s %s\non two lines' \
+    "$1" "https://github.com/acme/core/issues/$2" "https://github.com/acme/core/issues/$2"
+}
+claude_ran() { [ -e "$HOME/.ci-claude-args" ]; }
+# Without TMUX_WINDOWS it prints the command; run as printed, it gives the prompt unchanged
+task_out="$(PATH="$gh_stub:$PATH" zsh -i -c 'acme-task 3' 2>&1)" || die "acme-task failed: $task_out"
+[ "$(git -C "$wt_root/acme-issue-3" branch --show-current)" = issue-3 ] || die "acme-task made no worktree"
+task_cmd="$(sed '1,/^Start the agent in the worktree:$/d' <<< "$task_out")"
+rm -f "$HOME/.ci-claude-args"
+zsh -i -c "${task_cmd#  }" > /dev/null 2>&1 || die "the printed command failed: $task_cmd"
+[ "$(cat "$HOME/.ci-claude-args")" = "$(expected_args "$wt_root/acme-issue-3" 3)" ] ||
+  die "the printed command gave claude: $(cat "$HOME/.ci-claude-args")"
+# With a window agent in the layout, the agent starts there
+git init -q "$wt_root/shop-core"
+git -C "$wt_root/shop-core" commit -q --allow-empty -m init
+git init -q --bare "$wt_root/shop.git"
+git -C "$wt_root/shop-core" remote add origin "$wt_root/shop.git"
+git -C "$wt_root/shop-core" push -q origin HEAD:main
+rm -f "$HOME/.ci-claude-args"
+task_out="$(PATH="$gh_stub:$PATH" zsh -i -c 'shop-task 4' 2>&1)" || die "shop-task failed: $task_out"
+for _ in $(seq 100); do claude_ran && break; sleep 0.2; done
+claude_ran || die "claude did not start in the window agent"
+[ "$(cat "$HOME/.ci-claude-args")" = "$(expected_args "$wt_root/shop-issue-4" 4)" ] ||
+  die "claude in the window agent got: $(cat "$HOME/.ci-claude-args")"
+[ "$(tmux list-windows -t =shop-issue-4 -F '#{window_name}' | xargs)" = "bash agent" ] ||
+  die "shop-task changed the layout"
+[ ! -e "$HOME/prompt-ran" ] && [ ! -e "$HOME/title-ran" ] || die "the prompt or the issue ran as shell code"
+pass "acme-task prints the command, shop-task starts claude in the window agent"
+
+# task-clean: issue-3 is merged, issue-4 has an untracked file
+printf '3 %s\n' "$(git -C "$wt_root/acme-core" rev-parse issue-3)" > "$HOME/.ci-gh-merged"
+clean_out="$(PATH="$gh_stub:$PATH" zsh -i -c 'acme-task-clean --dry-run' 2>&1)" ||
+  die "acme-task-clean --dry-run failed: $clean_out"
+grep -qx '  issue-3' <<< "$clean_out" || die "acme-task-clean --dry-run does not list issue-3: $clean_out"
+PATH="$gh_stub:$PATH" zsh -i -c 'echo n | acme-task-clean' > /dev/null 2>&1 || true
+[ -d "$wt_root/acme-issue-3" ] || die "acme-task-clean removed a task after a no"
+PATH="$gh_stub:$PATH" zsh -i -c 'echo y | acme-task-clean' > /dev/null 2>&1 || die "acme-task-clean failed"
+[ ! -e "$wt_root/acme-issue-3" ] || die "acme-task-clean left the merged task"
+touch "$wt_root/shop-issue-4/notes"
+printf '4 %s\n' "$(git -C "$wt_root/shop-core" rev-parse issue-4)" > "$HOME/.ci-gh-merged"
+clean_out="$(PATH="$gh_stub:$PATH" zsh -i -c 'shop-task-clean --yes' 2>&1)" || die "shop-task-clean failed: $clean_out"
+grep -qx '  issue-4  uncommitted or untracked files' <<< "$clean_out" ||
+  die "shop-task-clean did not keep issue-4: $clean_out"
+[ -d "$wt_root/shop-issue-4" ] || die "shop-task-clean removed a task with an untracked file"
+tmux kill-server
+rm -rf "$wt_root" "$gh_stub" "$HOME/.ci-gh-merged" "$HOME/.ci-claude-args"
+# A tmux layout requires the module tmux, which a later step turns off
+sed -i '/^PROJECT_2_TMUX_WINDOWS=/d' "$CONFIG"
+pass "task-clean asks, removes a merged task and keeps one with an untracked file"
 
 # ------------------------------------
 # VPN script

@@ -110,6 +110,10 @@ PORTEOF
 wt_track=""
 module_enabled omarchy && wt_track="--no-track "
 
+# Prompt that <project>-task gives the agent; {url} stands for the issue
+task_prompt="Read the GitHub issue {url} and the code it concerns. Ask me about anything unclear, then write a plan and wait for my approval before you change anything."
+[ -n "${CLAUDE_TASK_PROMPT:-}" ] && task_prompt="$CLAUDE_TASK_PROMPT"
+
 for i in $(seq 1 99); do
   name_var="PROJECT_${i}_NAME"
   name="${!name_var:-}"
@@ -131,6 +135,7 @@ for i in $(seq 1 99); do
   wt_env_var="PROJECT_${i}_WT_ENV_FILES"; wt_env="${!wt_env_var:-}"
   wt_install_var="PROJECT_${i}_WT_INSTALL"; wt_install="${!wt_install_var:-}"
   wt_tmux_var="PROJECT_${i}_TMUX_WINDOWS"; wt_tmux="${!wt_tmux_var:-}"
+  agent_var="PROJECT_${i}_AGENT";         agent="${!agent_var:-claude}"
   dir_var="PROJECT_${i}_DIR";             dir="${!dir_var:-}"
 
   outfile="$ALIASES_DIR/project-${name}.sh"
@@ -473,7 +478,11 @@ HELP
 WTDONE_HDR
 
     cat >> "$outfile" <<WTDONE_GUARD
-  cd "\$project_dir"
+  # The git commands below run in the current directory, which must be the main repo
+  if ! cd "\$project_dir"; then
+    _wt_log_red "Cannot enter the main repo" "\$project_dir"
+    return 1
+  fi
   # Guard: never remove the main project directory or primary worktree
   local main_wt
   main_wt="\$(git -C "\$project_dir" worktree list --porcelain 2>/dev/null | head -1)"
@@ -492,8 +501,9 @@ WTDONE_GUARD
     _wt_log_red "Cannot remove from inside its own tmux session" "Run from another session or terminal"
     return 1
   fi
-  if tmux has-session -t "\$session_name" 2>/dev/null; then
-    tmux kill-session -t "\$session_name"
+  # "=" asks for the exact name; without it tmux also takes a longer one that starts with it
+  if tmux has-session -t "=\$session_name" 2>/dev/null; then
+    tmux kill-session -t "=\$session_name"
     removed+=("tmux: \$session_name")
     _tmux_resurrect_save
   fi
@@ -570,6 +580,113 @@ HELP
   done
 }
 WTDONE_END
+
+    # ---- <name>-task and <name>-task-clean: wrappers of shell/aliases/tasks.sh ----
+    task_window=""
+    task_where="Without TMUX_WINDOWS it prints the command that starts the agent."
+    if [ -n "$wt_tmux" ]; then
+      task_window=new
+      task_where="The agent starts in a window agent added to the tmux session ${name}-issue-<n>."
+      for win_spec in $wt_tmux; do
+        if [ "${win_spec%%:*}" = agent ]; then
+          task_window=agent
+          task_where="The agent starts in the window agent of the tmux session ${name}-issue-<n>."
+        fi
+      done
+    fi
+    emit_doc "Start an agent that plans a GitHub issue, in its own worktree" "<issue> [--any-author]" \
+      "arg:<issue>        Issue number, or its URL in this project's repo" \
+      "arg:--any-author   Also take an issue whose author, or the author of a comment, is not owner, member or collaborator of the repo" \
+      "detail:Reads the issue and the authors of its comments with gh; the issue must be open." \
+      "detail:Runs ${name}-wt-new issue-<n>, then ${agent} with CLAUDE_TASK_PROMPT ({url} is the issue)." \
+      "detail:${task_where}" \
+      "detail:A task whose worktree or branch issue-<n> exists (locally or on origin) is left as it is;" \
+      "detail:the message shows how to check and delete the branch safely, or names its open PR. A stale origin/issue-<n> that origin no longer has is dropped." \
+      "example:${name}-task 42" "example:${name}-task --any-author 42"
+    echo "# help" >> "$outfile"
+    cat >> "$outfile" <<TASKEOF
+${name}-task() {
+  if [ "\${1:-}" = "-h" ] || [ "\${1:-}" = "--help" ]; then
+    cat <<'HELP'
+Usage: ${name}-task <issue> [--any-author]
+
+Start an agent that plans a GitHub issue of ${name} in its own worktree. The
+issue must be open, and its author and the authors of its comments owners,
+members or collaborators of the repo. It runs ${name}-wt-new issue-<n>, then
+${agent} with the prompt of CLAUDE_TASK_PROMPT, where {url} stands for the
+issue. Only the number and the URL of the issue reach a command line, never its
+title, body or comments.
+${task_where}
+Nothing is created when its worktree or a branch issue-<n> exists already,
+locally or on origin, or when origin cannot be asked. The message shows
+how to check and delete such a branch safely, or names its open PR.
+A stale origin/issue-<n> that origin no longer has is dropped.
+
+Arguments:
+  <issue>        Issue number, or its URL in this project's repo
+  --any-author   Also take an issue whose author, or the author of a comment,
+                 is not owner, member or collaborator of the repo (read them first)
+
+Examples:
+  ${name}-task 42
+  ${name}-task --any-author 42
+HELP
+    return 0
+  fi
+  _task_start $(shq "$name") $(shq "$wt_repo") $(shq "$agent") $(shq "$task_prompt") $(shq "$task_window") "\$@"
+}
+
+TASKEOF
+
+    emit_doc "Remove the tasks whose pull request is merged" "[--dry-run] [--yes]" \
+      "arg:--dry-run  Only list what would be removed and what is kept" \
+      "arg:--yes      Remove without the question" \
+      "detail:Removes the worktree, tmux session and local branch of each merged ${name}-task (issue-<n>) through ${name}-wt-done." \
+      "detail:Keeps, with the reason: uncommitted or untracked files, commits not in the merged PR, no merged PR, its own session," \
+      "detail:and a merged PR whose last commit origin does not have or could not be fetched from origin (from the PR's ref)." \
+      "detail:Without gh, or when GitHub does not answer, it removes nothing." \
+      "detail:The branch on GitHub is not touched, so ${name}-task for that issue again needs it deleted first." \
+      "detail:.task/ goes with the worktree: what must last belongs in the PR, an issue or the docs." \
+      "example:${name}-task-clean --dry-run" "example:${name}-task-clean"
+    echo "# help" >> "$outfile"
+    cat >> "$outfile" <<TASKCLEANEOF
+${name}-task-clean() {
+  if [ "\${1:-}" = "-h" ] || [ "\${1:-}" = "--help" ]; then
+    cat <<'HELP'
+Usage: ${name}-task-clean [--dry-run] [--yes]
+
+Remove the ${name} tasks whose pull request is merged: the worktree, the tmux
+session and the local branch of each worktree that ${name}-task made
+(branch issue-<n>), through ${name}-wt-done, after one question that lists
+them. Merged means: GitHub has a merged PR of the branch, and the local branch
+has no commit that the PR lacks, also after a squash merge. The branch on
+GitHub is not touched, so ${name}-task for that issue again
+needs it deleted first.
+
+Kept, each with the reason: a worktree with uncommitted or untracked files, a
+branch with commits that are not in its merged PR, a task without a merged PR,
+a merged PR whose last commit origin does not have or that
+could not be fetched from origin, and the task whose tmux session this runs
+in. A last commit that is not local is fetched from the PR's ref on origin.
+Without gh, or when GitHub does not answer, nothing is removed.
+
+.task/ is ignored by git and goes with the worktree: what must last belongs in
+the PR, an issue or the docs.
+
+Arguments:
+  --dry-run  Only list what would be removed and what is kept
+  --yes      Remove without the question
+
+Examples:
+  ${name}-task-clean --dry-run
+  ${name}-task-clean
+HELP
+    return 0
+  fi
+  _task_clean $(shq "$name") $(shq "$wt_repo") "\$@"
+}
+
+TASKCLEANEOF
   fi
 
   success "Project: ${name}" "→ $outfile"
