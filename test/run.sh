@@ -334,6 +334,19 @@ claude_ran || die "claude did not start in the window agent"
 [ ! -e "$HOME/prompt-ran" ] && [ ! -e "$HOME/title-ran" ] || die "the prompt or the issue ran as shell code"
 pass "acme-task prints the command, shop-task starts claude in the window agent"
 
+# With an account, its function runs instead of the default one, in the tmux shell too
+rm -f "$HOME/.ci-claude-args"
+task_out="$(PATH="$gh_stub:$PATH" zsh -i -c 'shop-task 5 claude-other' 2>&1)" || die "shop-task 5 claude-other failed: $task_out"
+for _ in $(seq 100); do claude_ran && break; sleep 0.2; done
+claude_ran || die "claude-other did not start in the window agent"
+[ "$(cat "$HOME/.ci-claude-args")" = "$(expected_args "$wt_root/shop-issue-5" 5)" ] ||
+  die "claude-other got: $(cat "$HOME/.ci-claude-args")"
+tmux capture-pane -p -t "=shop-issue-5:=agent" | grep -q 'FAKE_CLAUDE dir=.claude-other ' ||
+  die "shop-task 5 claude-other did not run the account other"
+if PATH="$gh_stub:$PATH" zsh -i -c 'shop-task 6 claude-nosuch' > /dev/null 2>&1; then die "shop-task took an unknown account"; fi
+[ ! -e "$wt_root/shop-issue-6" ] || die "an unknown account left a worktree"
+pass "shop-task starts the given Claude account and refuses an unknown one"
+
 # task-clean: issue-3 is merged, issue-4 has an untracked file
 printf '3 %s\n' "$(git -C "$wt_root/acme-core" rev-parse issue-3)" > "$HOME/.ci-gh-merged"
 clean_out="$(PATH="$gh_stub:$PATH" zsh -i -c 'acme-task-clean --dry-run' 2>&1)" ||

@@ -35,6 +35,7 @@
 #                             session <name>-<branch> (module: tmux).
 #   PROJECT_<N>_AGENT         What <name>-task starts (default: claude), with
 #                             CLAUDE_TASK_PROMPT; {url} stands for the issue.
+#                             <name>-task <issue> claude-<account> starts another one.
 #
 # Commands with arguments append extra arguments to the configured command
 # (aliases). Servers with ports are freed first: the listener and its parent

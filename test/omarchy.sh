@@ -494,7 +494,9 @@ cat > "$HOME/path-a/ci-agent" <<'AGENT'
 printf '%s\n%s\n%s' "$PWD" "$#" "$1" > "$HOME/agent.new"
 mv "$HOME/agent.new" "$HOME/agent"
 AGENT
-chmod +x "$HOME/path-a/show-args" "$HOME/path-a/ci-agent"
+# A Claude account: ci-agent that also records its own name
+printf '#!/bin/sh\necho claude-ci > "$HOME/account"\nexec ci-agent "$@"\n' > "$HOME/path-a/claude-ci"
+chmod +x "$HOME/path-a/show-args" "$HOME/path-a/ci-agent" "$HOME/path-a/claude-ci"
 echo 'ci-local() { cd ~; }' > "$HOME/.config/dotfiles/local/ci.sh"
 echo 'touch "$HOME/hook-sourced"' > "$HOME/.config/dotfiles/local/install.sh"
 printf '#!/bin/sh\necho "claude ${CLAUDE_CONFIG_DIR##*/} $CI_ACCOUNT_TOKEN $*"\n' > "$HOME/.config/dotfiles/local/bin/claude"
@@ -662,6 +664,12 @@ refused 5 5 "a pull request"
 refused https://github.com/other/core/issues/1 1 "an issue of another repo"
 refused 1x 1 "no issue number"
 if grep -F 1x "$GH_DATA/calls"; then die "a word that is no issue number reached gh"; fi
+cp "$GH_DATA/calls" "$TMP/a"
+refused "1 claude-nosuch" 1 "an unknown account"
+grep -q 'No command claude-nosuch' "$LOG" || die "the refusal of an unknown account does not name it"
+refused "1 'claude-ci;touch ~/account-ran'" 1 "an account with shell code"
+refused "1 claude-ci claude-work" 1 "a third argument"
+cmp "$TMP/a" "$GH_DATA/calls" || die "gh was asked although the account was refused"
 echo 'To get started with GitHub CLI, please run:  gh auth login' > "$GH_DATA/fail"
 refused 1 1 "gh signed out"
 rm "$GH_DATA/fail"
@@ -748,6 +756,7 @@ if tmux capture-pane -p -t "=acme-issue-1:=agent" | grep -e prompt-ran -e title-
   die "the prompt or the issue reached the command line"
 fi
 [ -z "$(ls -A "$TMP/tmpdir")" ] || die "the prompt file was left behind"
+[ ! -e "$HOME/account" ] || die "without an account acme-task did not start PROJECT_1_AGENT"
 pass "worktree, session, window agent; the agent got the prompt as one unchanged argument"
 
 rm "$HOME/agent"
@@ -765,6 +774,17 @@ eventually agent_ran || die "the agent did not start for issue 2"
 [ "$(sed -n 3p "$HOME/agent")" = "$(expected_prompt https://github.com/acme/core/issues/2 | head -1)" ] ||
   die "the agent of issue 2 got: $(cat "$HOME/agent")"
 pass "an issue URL, and an outside author with --any-author"
+
+rm "$HOME/agent"
+issue 20 open OWNER
+task_bash "acme-task 20 claude-ci" > "$LOG" 2>&1 || die "acme-task with an account failed"
+eventually agent_ran || die "the agent did not start for issue 20"
+[ "$(cat "$HOME/account" 2> /dev/null)" = claude-ci ] || die "acme-task 20 claude-ci started PROJECT_1_AGENT"
+[ "$(cat "$HOME/agent")" = "$HOME/acme/acme-issue-20
+1
+$(expected_prompt https://github.com/acme/core/issues/20)" ] || die "claude-ci got: $(cat "$HOME/agent")"
+in_bash "acme-wt-done issue-20" > "$LOG" 2>&1 || die "wt-done failed for issue 20"
+pass "a Claude account instead of PROJECT_1_AGENT, with the same prompt"
 
 # A remote-tracking branch that origin no longer has (deleted after a merge) is
 # dropped, and the task starts on a new branch from the base

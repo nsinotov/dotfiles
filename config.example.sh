@@ -139,7 +139,8 @@ DOTFILES_MODULES="zsh git cli tmux nvim starship sesh ghostty aerospace"
 # PROJECT_1_WT_ENV_FILES=".env apps/web/.env"
 # PROJECT_1_WT_INSTALL="yarn"
 # PROJECT_1_TMUX_WINDOWS="bash:4:tiled agent:1 code:1"
-# PROJECT_1_AGENT=claude-work                    # what <name>-task starts (default: claude)
+# PROJECT_1_AGENT=claude-work                    # what <name>-task starts (default: claude);
+#                                                # <name>-task <issue> claude-<account> starts another one
 
 # Prompt that <name>-task gives the agent; {url} stands for the issue. The
 # default asks it to read the issue and the code, ask what is unclear, then

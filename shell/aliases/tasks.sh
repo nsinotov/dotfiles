@@ -17,21 +17,27 @@ _task_quote() {
 
 # ----
 # _task_start <name> <repo> <agent> <prompt> <window> [args...] — <project>-task.
+# <agent> starts unless the arguments name a Claude account, claude-<account>.
 # <window>: "agent" when the tmux layout has a window agent, "new" when one is
 # added, empty without a layout (then it prints the command that starts the agent)
 _task_start() {
   local name="$1" project_dir="$2" agent_cmd="$3" task_prompt="$4" window="$5"
   shift 5
-  local arg="" any_author=false
+  local arg="" account="" account_given=false any_author=false
+  local usage="Usage: $name-task <issue> [claude-<account>] [--any-author]"
   while [ $# -gt 0 ]; do
     case "$1" in
       --any-author) any_author=true ;;
       *)
-        if [ -n "$arg" ]; then
-          _wt_log_red "Usage: $name-task <issue> [--any-author]"
+        if [ -z "$arg" ]; then
+          arg="$1"
+        elif [ "$account_given" = true ]; then
+          _wt_log_red "$usage" "Too many arguments"
           return 1
+        else
+          account="$1"
+          account_given=true
         fi
-        arg="$1"
         ;;
     esac
     shift
@@ -39,10 +45,25 @@ _task_start() {
   local n="${arg##*/issues/}"
   case "$n" in
     '' | *[!0-9]*)
-      _wt_log_red "Usage: $name-task <issue> [--any-author]" "<issue> is a number or an issue URL"
+      _wt_log_red "$usage" "<issue> is a number or an issue URL"
       return 1
       ;;
   esac
+  if [ "$account_given" = true ]; then
+    # It is typed into a shell later, so only a plain command name passes
+    case "${account#claude-}" in
+      "$account" | '' | *[!A-Za-z0-9_-]*)
+        _wt_log_red "$usage" "Not a Claude account: $account" "<account> has only letters, digits, _ and -"
+        return 1
+        ;;
+    esac
+    # Any such command counts: a generated account or a function of the user's own
+    if ! command -v "$account" > /dev/null 2>&1; then
+      _wt_log_red "No command $account in this shell" "Claude accounts: CLAUDE_ACCOUNT_<N>_NAME in config.sh"
+      return 1
+    fi
+    agent_cmd="$account"
+  fi
   if ! command -v gh > /dev/null 2>&1; then
     _wt_log_red "$name-task needs gh (GitHub CLI)"
     return 1
