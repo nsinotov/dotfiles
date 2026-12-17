@@ -572,4 +572,8 @@ left="$(find "$HOME" -maxdepth 4 -type l -lname "$REPO/*" 2>/dev/null)"
 [ "$(jq 'has("hooks")' "$HOME/.claude-other/settings.json")" = false ] || die "bell hooks not removed from claude-other"
 pass "links and generated files gone, config and local files kept"
 
+step "uninstall.sh asks about every backup and removes every link"
+"$REPO/test/uninstall-prompts.sh" || die "uninstall.sh loses answers or keeps links"
+pass "a yes restores the backup, a no or the end of input keeps it"
+
 printf '\n\033[1;32mAll fresh-install checks passed.\033[0m\n'
