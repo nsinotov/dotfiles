@@ -11,7 +11,7 @@
 # detail: Recursive. Ghostscript /ebook quality (~150 dpi images); originals are
 # detail: overwritten, so run it on a copy if you need them. Requires ghostscript.
 # example: cd ~/Documents/scans && compress-pdf
-alias compress-pdf="find ./ -type f -name \"*.pdf\" -exec sh -c 'gs -sDEVICE=pdfwrite -dCompatibilityLevel=1.5 -dPDFSETTINGS=/ebook -dNOPAUSE -dQUIET -dBATCH -sOutputFile=\"{}-compressed.pdf\" \"{}\" && mv \"{}-compressed.pdf\" \"{}\"' \;"
+alias compress-pdf='find ./ -type f -name "*.pdf" -exec sh -c '\''gs -sDEVICE=pdfwrite -dCompatibilityLevel=1.5 -dPDFSETTINGS=/ebook -dNOPAUSE -dQUIET -dBATCH -sOutputFile="$1-compressed.pdf" "$1" && mv "$1-compressed.pdf" "$1"'\'' _ {} \;'
 
 # desc: Convert every MOV under the current directory to H.264 MP4
 # detail: Recursive. CRF 28, AAC 128k audio; each .mov is DELETED after a

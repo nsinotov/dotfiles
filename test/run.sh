@@ -264,6 +264,39 @@ grep -q 'FAKE_CLAUDE dir=.claude-ci env=plain token=claude-secret-value leak=$' 
 zsh -i -c 'print -l $path' 2>/dev/null | grep -qx "$HOME/ci-path" || die "DOTFILES_PATH not on PATH"
 pass "no errors, aliases and local extensions loaded, secrets scoped, accounts work"
 
+step "compress-pdf takes each file name as it is (GNU find)"
+# The module media is off here, so only this shell loads its aliases; zsh -c
+# parses the whole string before it runs, so eval expands the alias.
+# A stand-in for Ghostscript logs its input and writes its output.
+pdf="$(mktemp -d)"
+mkdir -p "$pdf/bin" "$pdf/work/sub"
+cat > "$pdf/bin/gs" <<'EOF'
+#!/bin/sh
+for arg; do
+  case "$arg" in
+    -sOutputFile=*) out="${arg#-sOutputFile=}" ;;
+    -*) ;;
+    *) printf '%s\n' "$arg" >> "$GS_LOG" ;;
+  esac
+done
+echo compressed > "$out"
+EOF
+chmod +x "$pdf/bin/gs"
+pdf_names=('a$(touch pwned).pdf' "it's \"q\".pdf" sub/b.pdf)
+for name in "${pdf_names[@]}"; do echo original > "$pdf/work/$name"; done
+PATH="$pdf/bin:$PATH" GS_LOG="$pdf/gs.log" zsh -fc "
+  DOTFILES_MODULES=media; source '$REPO/shell/aliases/media.sh'
+  cd '$pdf/work' && eval compress-pdf" || die "compress-pdf failed"
+[ -z "$(find "$pdf" -name pwned)" ] || die "compress-pdf ran a command from a file name"
+[ "$(sed 's|^\./||' "$pdf/gs.log" | sort)" = "$(printf '%s\n' "${pdf_names[@]}" | sort)" ] ||
+  die "Ghostscript did not get each name as it is: $(cat "$pdf/gs.log")"
+for name in "${pdf_names[@]}"; do
+  [ "$(cat "$pdf/work/$name")" = compressed ] || die "$name was not replaced by its compressed copy"
+done
+[ -z "$(find "$pdf/work" -name '*-compressed.pdf')" ] || die "compress-pdf left a temp file"
+rm -rf "$pdf"
+pass "no command from a name, quotes kept, subfolders done"
+
 step "wt-ls prints the names wt-done accepts"
 # The main repo is named acme-core on purpose: it shares the acme- prefix of its worktrees
 wt_root="$HOME/projects"

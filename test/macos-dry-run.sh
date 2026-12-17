@@ -171,6 +171,50 @@ listing="$(env -i HOME="$BUILD" PATH="$PATH" zsh -fc "
 [[ "$listing" == *Examples*"acme-wt-new feature/login"* ]] || die "per-command docs missing"
 pass "listing and per-command docs"
 
+step "compress-pdf takes each file name as it is"
+pdf="$(mktemp -d)"
+mkdir -p "$pdf/bin" "$pdf/work/sub"
+# A stand-in for Ghostscript: logs its input, writes its output, and fails
+# after writing when GS_FAIL is set
+cat > "$pdf/bin/gs" <<'EOF'
+#!/bin/sh
+for arg; do
+  case "$arg" in
+    -sOutputFile=*) out="${arg#-sOutputFile=}" ;;
+    -*) ;;
+    *) printf '%s\n' "$arg" >> "$GS_LOG" ;;
+  esac
+done
+echo compressed > "$out"
+[ -z "${GS_FAIL:-}" ]
+EOF
+chmod +x "$pdf/bin/gs"
+pdf_names=('a$(touch pwned).pdf' "it's \"q\".pdf" sub/b.pdf)
+for name in "${pdf_names[@]}"; do echo original > "$pdf/work/$name"; done
+# compress_pdf [VAR=value]... — run the alias in zsh in $pdf/work; zsh -c parses
+# the whole string before it runs, so eval expands the alias sourced there
+compress_pdf() {
+  env -i HOME="$BUILD" PATH="$pdf/bin:$PATH" GS_LOG="$pdf/gs.log" "$@" zsh -fc "
+    DOTFILES_MODULES=media; source '$REPO/shell/aliases/media.sh'
+    cd '$pdf/work' && eval compress-pdf"
+}
+compress_pdf
+[ -z "$(find "$pdf" -name pwned)" ] || die "compress-pdf ran a command from a file name"
+# BSD find prints .//name
+[ "$(sed 's|^\.//*||' "$pdf/gs.log" | sort)" = "$(printf '%s\n' "${pdf_names[@]}" | sort)" ] ||
+  die "Ghostscript did not get each name as it is: $(cat "$pdf/gs.log")"
+for name in "${pdf_names[@]}"; do
+  [ "$(cat "$pdf/work/$name")" = compressed ] || die "$name was not replaced by its compressed copy"
+done
+[ -z "$(find "$pdf/work" -name '*-compressed.pdf')" ] || die "compress-pdf left a temp file"
+for name in "${pdf_names[@]}"; do echo original > "$pdf/work/$name"; done
+compress_pdf GS_FAIL=1
+for name in "${pdf_names[@]}"; do
+  [ "$(cat "$pdf/work/$name")" = original ] || die "a failed Ghostscript replaced $name"
+done
+rm -rf "$pdf"
+pass "no command from a name, quotes kept, subfolders done, original kept when Ghostscript fails"
+
 step "wt-ls prints the names wt-done accepts"
 wt_root="$CONF/projects"
 git init -q "$wt_root/acme-core"

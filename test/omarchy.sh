@@ -518,6 +518,34 @@ grep -q '^tmux-session ' "$LOG" || die "dotfiles hides the tmux commands"
 [ ! -e "$HOME/hook-sourced" ] || die "bash sourced the local install.sh hook"
 pass "static, generated and local commands"
 
+# compress-pdf with a stand-in for Ghostscript that logs its input and writes its output
+pdf="$HOME.pdf"
+mkdir -p "$pdf/bin" "$pdf/work/sub"
+cat > "$pdf/bin/gs" <<'EOF'
+#!/bin/sh
+for arg; do
+  case "$arg" in
+    -sOutputFile=*) out="${arg#-sOutputFile=}" ;;
+    -*) ;;
+    *) printf '%s\n' "$arg" >> "$GS_LOG" ;;
+  esac
+done
+echo compressed > "$out"
+EOF
+chmod +x "$pdf/bin/gs"
+pdf_names=('a$(touch pwned).pdf' "it's \"q\".pdf" sub/b.pdf)
+for name in "${pdf_names[@]}"; do echo original > "$pdf/work/$name"; done
+(cd "$pdf/work" && GS_LOG="$pdf/gs.log" in_bash "PATH='$pdf/bin':\$PATH; compress-pdf") > "$LOG" 2>&1 ||
+  die "compress-pdf failed in bash"
+[ -z "$(find "$pdf" -name pwned)" ] || die "compress-pdf ran a command from a file name in bash"
+[ "$(sed 's|^\.//*||' "$pdf/gs.log" | sort)" = "$(printf '%s\n' "${pdf_names[@]}" | sort)" ] ||
+  die "Ghostscript did not get each name as it is in bash: $(cat "$pdf/gs.log")"
+for name in "${pdf_names[@]}"; do
+  [ "$(cat "$pdf/work/$name")" = compressed ] || die "$name was not replaced by its compressed copy in bash"
+done
+[ -z "$(find "$pdf/work" -name '*-compressed.pdf')" ] || die "compress-pdf left a temp file in bash"
+pass "compress-pdf takes each file name as it is"
+
 # With zoxide, Omarchy's cd may jump to another directory than the one named
 for c in acme-wt-new acme-wt-done acme-task acme-task-clean _task_start _task_clean tmux-session; do
   in_bash "declare -f $c" > "$LOG" 2>&1 || die "$c is not a function"
