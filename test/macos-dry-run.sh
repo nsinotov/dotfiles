@@ -187,13 +187,13 @@ pass "only worktrees named acme-<name>, without the main repo"
 step "Task commands: docs, help and defaults"
 task_docs="$(env -i HOME="$BUILD" PATH="$PATH" zsh -fc "
   DOTFILES_DIR='$REPO'; source '$REPO/shell/aliases/dotfiles.sh'; dotfiles acme-task; dotfiles acme-task-clean")"
-[[ "$task_docs" == *"acme-task — Start an agent"*"acme-task <issue> [--any-author]"*Details*"a window agent added to the tmux session acme-issue-<n>"* ]] ||
+[[ "$task_docs" == *"acme-task — Start an agent"*"acme-task <issue> [claude-<account>] [--any-author]"*Details*"a window agent added to the tmux session acme-issue-<n>"* ]] ||
   die "dotfiles acme-task misses the usage or where the agent starts"
 [[ "$task_docs" == *"acme-task-clean — Remove the tasks"*"acme-task-clean [--dry-run] [--yes]"*Details*".task/ goes with the worktree"* ]] ||
   die "dotfiles acme-task-clean misses the usage or .task/"
 task_help="$(env -i HOME="$BUILD" PATH="$PATH" zsh -fc "
   source '$BUILD/.aliases.d/project-acme.sh'; acme-task --help; acme-task-clean --help")"
-[[ "$task_help" == *"Usage: acme-task <issue> [--any-author]"*Arguments:*--any-author*Examples:*"acme-task 42"* ]] ||
+[[ "$task_help" == *"Usage: acme-task <issue> [claude-<account>] [--any-author]"*Arguments:*"claude-<account>"*--any-author*Examples:*"acme-task 42 claude-work"* ]] ||
   die "acme-task --help is not Usage / description / Arguments / Examples"
 [[ "$task_help" == *"Usage: acme-task-clean [--dry-run] [--yes]"*".task/ is ignored by git"*Arguments:*--dry-run*Examples:* ]] ||
   die "acme-task-clean --help is not Usage / description / Arguments / Examples, or misses .task/"
@@ -209,6 +209,65 @@ grep -qF "'Read the GitHub issue {url} and the code it concerns. Ask me about an
   "$project_acme" || die "the default prompt is missing, or the layout without a window agent does not add one"
 grep -qF 'tmux kill-session -t "=$session_name"' "$project_acme" || die "wt-done closes a session by a prefix of its name"
 pass "docs, --help, default agent and prompt"
+
+step "Task commands: the Claude account, in zsh and bash"
+git init -q --bare "$wt_root/origin.git"
+git -C "$wt_root/acme-core" remote add origin "$wt_root/origin.git"
+# task_start <shell> <arguments>... — the shared part of acme-task for a project
+# without TMUX_WINDOWS and with the default agent, so it prints the command. gh
+# and acme-wt-new are stand-ins that log their calls in $CONF/calls;
+# claude-dated is a function of the user's own
+task_start() {
+  local shell="$1"
+  shift
+  : > "$CONF/calls"
+  env -i HOME="$BUILD" PATH="$PATH" CALLS="$CONF/calls" "$shell" -c '
+    for f in "$1/shell/aliases/tasks.sh" "$2/.aliases.d/project-acme.sh" "$2/.aliases.d/claude-accounts.sh"; do . "$f"; done
+    repo="$3"
+    shift 3
+    claude-dated() { :; }
+    acme-wt-new() { echo "wt-new $*" >> "$CALLS"; }
+    gh() {
+      echo "gh $*" >> "$CALLS"
+      case "$2" in */comments) ;; *) echo "https://github.com/acme/core/issues/42 open OWNER owner" ;; esac
+    }
+    _task_start acme "$repo" claude "Plan {url}" "" "$@"' _ "$REPO" "$BUILD" "$wt_root/acme-core" "$@" 2>&1
+}
+for shell in zsh /bin/bash; do
+  # starts <agent> <arguments>... — the printed command starts the agent with the prompt
+  starts() {
+    local agent="$1" out
+    shift
+    out="$(task_start "$shell" "$@")" || die "$shell: acme-task $* failed: $out"
+    [[ "$out" == *"acme-issue-42' && $agent 'Plan https://github.com/acme/core/issues/42'" ]] ||
+      die "$shell: acme-task $* does not start $agent: $out"
+  }
+  starts claude 42
+  starts claude-work 42 claude-work
+  grep -q '/comments' "$CONF/calls" || die "$shell: an account turned the check of the comments off"
+  starts claude-dated 42 claude-dated
+  for args in "--any-author 42 claude-work" "42 --any-author claude-work" "42 claude-work --any-author"; do
+    # shellcheck disable=SC2086  # a word list
+    starts claude-work $args
+    if grep '/comments' "$CONF/calls"; then die "$shell: --any-author has no effect in: $args"; fi
+  done
+  # refuses <text> <arguments>... — stops with the text before gh or wt-new is called
+  refuses() {
+    local text="$1" out
+    shift
+    if out="$(task_start "$shell" "$@")"; then die "$shell: acme-task $* went on"; fi
+    [[ "$out" == *"$text"* ]] || die "$shell: the refusal of acme-task $* does not say: $text: $out"
+    [ ! -s "$CONF/calls" ] || die "$shell: acme-task $* went as far as: $(cat "$CONF/calls")"
+  }
+  refuses "No command claude-nosuch" 42 claude-nosuch
+  for value in "" work claude claude- --nosuch "claude-work x" "claude-work;x" 'claude-$(x)' 'claude-`x`' "claude-'x'" \
+    'claude-"x"' claude-work/x $'claude-work\nx'; do
+    refuses "letters, digits, _ and -" 42 "$value"
+  done
+  refuses "Too many arguments" 42 claude-work claude-dated
+  refuses "<issue> is a number" claude-work 42
+done
+pass "any claude-<name> command that exists; anything else is refused before gh is asked"
 
 step "wt-new reuses an existing local branch"
 grep -q 'show-ref --verify --quiet "refs/heads/$branch"' "$BUILD/.aliases.d/project-acme.sh" ||

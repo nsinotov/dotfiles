@@ -594,21 +594,22 @@ WTDONE_END
         fi
       done
     fi
-    emit_doc "Start an agent that plans a GitHub issue, in its own worktree" "<issue> [--any-author]" \
-      "arg:<issue>        Issue number, or its URL in this project's repo" \
-      "arg:--any-author   Also take an issue whose author, or the author of a comment, is not owner, member or collaborator of the repo" \
+    emit_doc "Start an agent that plans a GitHub issue, in its own worktree" "<issue> [claude-<account>] [--any-author]" \
+      "arg:<issue>           Issue number, or its URL in this project's repo" \
+      "arg:claude-<account>  Claude account to start instead of ${agent}: any claude-<name> command of your shell" \
+      "arg:--any-author      Also take an issue whose author, or the author of a comment, is not owner, member or collaborator of the repo" \
       "detail:Reads the issue and the authors of its comments with gh; the issue must be open." \
       "detail:Runs ${name}-wt-new issue-<n>, then ${agent} with CLAUDE_TASK_PROMPT ({url} is the issue)." \
       "detail:${task_where}" \
       "detail:A task whose worktree or branch issue-<n> exists (locally or on origin) is left as it is;" \
       "detail:the message shows how to check and delete the branch safely, or names its open PR. A stale origin/issue-<n> that origin no longer has is dropped." \
-      "example:${name}-task 42" "example:${name}-task --any-author 42"
+      "example:${name}-task 42" "example:${name}-task 42 claude-work" "example:${name}-task --any-author 42"
     echo "# help" >> "$outfile"
     cat >> "$outfile" <<TASKEOF
 ${name}-task() {
   if [ "\${1:-}" = "-h" ] || [ "\${1:-}" = "--help" ]; then
     cat <<'HELP'
-Usage: ${name}-task <issue> [--any-author]
+Usage: ${name}-task <issue> [claude-<account>] [--any-author]
 
 Start an agent that plans a GitHub issue of ${name} in its own worktree. The
 issue must be open, and its author and the authors of its comments owners,
@@ -623,12 +624,15 @@ how to check and delete such a branch safely, or names its open PR.
 A stale origin/issue-<n> that origin no longer has is dropped.
 
 Arguments:
-  <issue>        Issue number, or its URL in this project's repo
-  --any-author   Also take an issue whose author, or the author of a comment,
-                 is not owner, member or collaborator of the repo (read them first)
+  <issue>           Issue number, or its URL in this project's repo
+  claude-<account>  Claude account to start instead of ${agent}: any
+                    claude-<name> command of your shell
+  --any-author      Also take an issue whose author, or the author of a comment,
+                    is not owner, member or collaborator of the repo (read them first)
 
 Examples:
   ${name}-task 42
+  ${name}-task 42 claude-work
   ${name}-task --any-author 42
 HELP
     return 0
