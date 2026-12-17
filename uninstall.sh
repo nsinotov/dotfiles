@@ -188,10 +188,11 @@ links="$(
 if [ -z "$links" ]; then
   info "No links into the repo" ""
 else
-  while IFS= read -r link; do
+  # The list has descriptor 3, because restore_backup reads answers from stdin
+  while IFS= read -r link <&3; do
     remove_path "$link"
     restore_backup "$link"
-  done <<< "$links"
+  done 3<<< "$links"
 fi
 
 # ------------------------------------

@@ -327,6 +327,10 @@ env -i HOME="$HOME" PATH="$PATH" XDG_CONFIG_HOME="$CONF" /bin/bash "$REPO/instal
 [ -e "$BUILD/Library/Application Support/HyprMac/config.json" ] || die "HyprMac config missing"
 pass "no wm with one window manager"
 
+step "uninstall.sh asks about every backup and removes every link"
+/bin/bash "$REPO/test/uninstall-prompts.sh" || die "uninstall.sh loses answers or keeps links"
+pass "a yes restores the backup, a no or the end of input keeps it"
+
 step "Module omarchy"
 # Last, because its dry runs rebuild build/ too
 /bin/bash "$REPO/test/omarchy.sh" || die "the Omarchy checks failed"
