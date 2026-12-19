@@ -110,9 +110,31 @@ PORTEOF
 wt_track=""
 module_enabled omarchy && wt_track="--no-track "
 
-# Prompt that <project>-task gives the agent; {url} stands for the issue
-task_prompt="Read the GitHub issue {url} and the code it concerns. Ask me about anything unclear, then write a plan and wait for my approval before you change anything."
-[ -n "${CLAUDE_TASK_PROMPT:-}" ] && task_prompt="$CLAUDE_TASK_PROMPT"
+# Commands run in a worktree after wt-new made it, and before wt-done removes
+# it (a failure stops the removal); both get WT_PROJECT, WT_BRANCH, WT_PATH and
+# WT_REPO, and run in the worktree
+wt_after_new="${WT_AFTER_NEW:-}"
+wt_before_done="${WT_BEFORE_DONE:-}"
+
+# Prompts that <project>-task gives the agent: {url} stands for the issue or PR,
+# the PRs to review, or the task in words, and {lang} for the language word.
+# A CLAUDE_TASK_PROMPT that is a slash command serves all three (an
+# orchestrator tells them apart); any other replaces only the task's, so that
+# the review and the task in words keep the defaults that tell the agent to
+# run nothing and to change no file. The prompt for words names <project>-task.
+task_lang='Talk to me in the language whose code is "{lang}", in English when it is empty.'
+task_prompt="Read the GitHub issue {url} and the code it concerns. Ask me about anything unclear, then write a plan and wait for my approval before you change anything. $task_lang"
+review_prompt="Review the GitHub pull request {url} (several are one set). Its code is here only to be read: install, build and run nothing. Tell me what it does, how it works and what is risky, and post nothing on GitHub without my approval. $task_lang"
+words_prompt_tpl="This is a task in my words: {url}. Write a short GitHub issue for it, in my terms and adding nothing, show me its title and body, and wait for my yes. Then create it with gh issue create and start it with @TASK@ <number>, adding the code of the language we talk in (none for English) and the claude-<account> word of the line \"Claude account:\", if there is one. Change no file here. Talk to me in the language of my words."
+case "${CLAUDE_TASK_PROMPT:-}" in
+  '') ;;
+  /*)
+    task_prompt="$CLAUDE_TASK_PROMPT"
+    review_prompt="$CLAUDE_TASK_PROMPT"
+    words_prompt_tpl="$CLAUDE_TASK_PROMPT"
+    ;;
+  *) task_prompt="$CLAUDE_TASK_PROMPT" ;;
+esac
 
 for i in $(seq 1 99); do
   name_var="PROJECT_${i}_NAME"
@@ -296,16 +318,62 @@ _wt_log_red() {
 }
 WTHELPEOF
 
+    # _<name>_wt_session <session> <dir>: the tmux session of a worktree, laid
+    # out by TMUX_WINDOWS; wt-new and <name>-task (for a task without one) call it
+    if [ -n "$wt_tmux" ]; then
+      cat >> "$outfile" <<TMUXEOF
+
+_${name}_wt_session() {
+  local session_name="\$1" wt_path="\$2"
+TMUXEOF
+      first_tmux_window=true
+      for win_spec in $wt_tmux; do
+        IFS=':' read -r win_name win_panes win_layout <<< "$win_spec"
+        win_panes="${win_panes:-1}"
+        if [ "$first_tmux_window" = true ]; then
+          cat >> "$outfile" <<TMUXEOF
+  tmux new-session -d -s "\$session_name" -n "${win_name}" -c "\$wt_path"
+TMUXEOF
+          first_tmux_window=false
+        else
+          cat >> "$outfile" <<TMUXEOF
+  tmux new-window -t "\$session_name" -n "${win_name}" -c "\$wt_path"
+TMUXEOF
+        fi
+        for ((p=2; p<=win_panes; p++)); do
+          cat >> "$outfile" <<TMUXEOF
+  tmux split-window -t "\$session_name:${win_name}" -c "\$wt_path"
+TMUXEOF
+        done
+        if [ -n "${win_layout:-}" ]; then
+          cat >> "$outfile" <<TMUXEOF
+  tmux select-layout -t "\$session_name:${win_name}" "${win_layout}"
+TMUXEOF
+        fi
+      done
+      cat >> "$outfile" <<TMUXEOF
+  tmux select-window -t "\$session_name:1"
+  tmux select-pane -t "\$session_name:1.1"
+  _tmux_resurrect_save
+}
+TMUXEOF
+    fi
+
     wt_parent="$(dirname "$wt_repo")"
+    # What WT_AFTER_NEW and WT_BEFORE_DONE get, in the generated functions
+    wt_hook_env="export WT_PROJECT=$(shq "$name") WT_BRANCH=\"\$branch\" WT_PATH=\"\$wt_path\" WT_REPO=\"\$project_dir\""
     doc_wt_env=""; doc_wt_install=""; doc_wt_tmux=""
     [ -n "$wt_env" ] && doc_wt_env="detail:Copies from the main repo: ${wt_env}"
     [ -n "$wt_install" ] && doc_wt_install="detail:Installs dependencies: ${wt_install}"
     [ -n "$wt_tmux" ] && doc_wt_tmux="detail:Opens tmux session ${name}-<branch> with windows: ${wt_tmux}"
+    doc_wt_after=""; doc_wt_before=""
+    [ -n "$wt_after_new" ] && doc_wt_after="detail:Then runs in it (WT_AFTER_NEW; a failure stops before the session): ${wt_after_new}"
+    [ -n "$wt_before_done" ] && doc_wt_before="detail:Runs first in the worktree (WT_BEFORE_DONE; a failure stops the removal): ${wt_before_done}"
     emit_doc "Create a worktree and branch, ready to work in" "<branch> [base-branch]" \
       "arg:<branch>       Branch to create; an existing local or origin/<branch> is checked out instead" \
       "arg:[base-branch]  Branch to start from (default: ${wt_branch})" \
       "detail:Worktree: ${wt_parent}/${name}-<branch> (slashes become dashes)." \
-      "$doc_wt_env" "$doc_pretest" "$doc_wt_install" "$doc_wt_tmux" \
+      "$doc_wt_env" "$doc_pretest" "$doc_wt_install" "$doc_wt_after" "$doc_wt_tmux" \
       "detail:Your current directory does not change." \
       "example:${name}-wt-new feature/login" "example:${name}-wt-new hotfix/DEV-123 release"
     echo "# help" >> "$outfile"
@@ -317,7 +385,8 @@ Usage: ${name}-wt-new <branch> [base-branch]
 
 Create a git worktree for ${name} at ${wt_parent}/${name}-<branch>
 (slashes in the branch become dashes), then copy env files, install
-dependencies and open a tmux session when configured.
+dependencies, run WT_AFTER_NEW in it and open a tmux session when configured.
+A failure of WT_AFTER_NEW stops before the session.
 
 Arguments:
   <branch>       Branch to create; an existing local or origin/<branch> is checked out instead
@@ -390,38 +459,20 @@ PRETESTEOF
 INSTEOF
     fi
 
-    # Tmux session creation (optional, from TMUX_WINDOWS config)
+    if [ -n "$wt_after_new" ]; then
+      cat >> "$outfile" <<AFTEREOF
+  if ! (cd "\$wt_path" && ${wt_hook_env} && ${wt_after_new}); then
+    _wt_log_red "WT_AFTER_NEW failed" "worktree: \$wt_path"
+    return 1
+  fi
+AFTEREOF
+    fi
+
+    # Tmux session (optional, from TMUX_WINDOWS config), laid out by the helper above
     if [ -n "$wt_tmux" ]; then
-      first_tmux_window=true
-      for win_spec in $wt_tmux; do
-        IFS=':' read -r win_name win_panes win_layout <<< "$win_spec"
-        win_panes="${win_panes:-1}"
-        if [ "$first_tmux_window" = true ]; then
-          cat >> "$outfile" <<TMUXEOF
-  local session_name="${name}-\$sanitized"
-  tmux new-session -d -s "\$session_name" -n "${win_name}" -c "\$wt_path"
-TMUXEOF
-          first_tmux_window=false
-        else
-          cat >> "$outfile" <<TMUXEOF
-  tmux new-window -t "\$session_name" -n "${win_name}" -c "\$wt_path"
-TMUXEOF
-        fi
-        for ((p=2; p<=win_panes; p++)); do
-          cat >> "$outfile" <<TMUXEOF
-  tmux split-window -t "\$session_name:${win_name}" -c "\$wt_path"
-TMUXEOF
-        done
-        if [ -n "${win_layout:-}" ]; then
-          cat >> "$outfile" <<TMUXEOF
-  tmux select-layout -t "\$session_name:${win_name}" "${win_layout}"
-TMUXEOF
-        fi
-      done
       cat >> "$outfile" <<TMUXEOF
-  tmux select-window -t "\$session_name:1"
-  tmux select-pane -t "\$session_name:1.1"
-  _tmux_resurrect_save
+  local session_name="${name}-\$sanitized"
+  _${name}_wt_session "\$session_name" "\$wt_path"
 TMUXEOF
     fi
 
@@ -443,8 +494,9 @@ WTEOF2
     # wt-done function
     emit_doc "Remove a worktree, its local branch and its tmux session" "<branch>" \
       "arg:<branch>  Branch whose worktree to remove (as given to ${name}-wt-new)" \
-      "detail:Force-deletes the local branch, so unpushed commits are lost." \
-      "detail:Refuses to touch the main repo; run it from outside the worktree's tmux session." \
+      "$doc_wt_before" \
+      "detail:Force-deletes the local branch, so unpushed commits are lost. Removing nothing is a failure." \
+      "detail:Refuses to touch the main repo, or a folder inside another repo; run it from outside the worktree's tmux session." \
       "example:${name}-wt-done feature/login"
     echo "# help" >> "$outfile"
     cat >> "$outfile" <<WTDONE_HDR
@@ -455,7 +507,9 @@ Usage: ${name}-wt-done <branch>
 
 Remove the ${name} worktree for <branch>: kill its tmux session, delete the
 worktree directory and force-delete the local branch (unpushed commits are
-lost). Never removes the main repository.
+lost). WT_BEFORE_DONE, when set, runs in the worktree first, and its failure
+stops the removal. Never removes the main repository, and stops when it is
+only a folder inside another repository. Removing nothing is a failure.
 
 Arguments:
   <branch>  Branch whose worktree to remove (as given to ${name}-wt-new)
@@ -491,7 +545,22 @@ WTDONE_HDR
     _wt_log_red "Refusing to remove main project directory"
     return 1
   fi
+  # A folder inside another repo would let git remove that repo's worktree and branch
+  if [ "\$(git rev-parse --show-toplevel 2>/dev/null)" != "\$(pwd -P)" ]; then
+    _wt_log_red "The main repo is not the top of a git repository" "\$project_dir" "Nothing was removed"
+    return 1
+  fi
 WTDONE_GUARD
+
+    # Before anything is closed or removed; only a worktree that exists has something to keep
+    if [ -n "$wt_before_done" ]; then
+      cat >> "$outfile" <<BEFOREEOF
+  if [ -d "\$wt_path" ] && ! (cd "\$wt_path" && ${wt_hook_env} && ${wt_before_done}); then
+    _wt_log_red "WT_BEFORE_DONE failed" "worktree: \$wt_path" "Nothing was removed"
+    return 1
+  fi
+BEFOREEOF
+    fi
 
     # Kill tmux session BEFORE removing worktree (processes block directory removal)
     if [ -n "$wt_tmux" ]; then
@@ -511,6 +580,8 @@ WTDONE_TMUX
     fi
 
     cat >> "$outfile" <<WTDONE_REMOVE
+  local had_dir=false
+  [ -d "\$wt_path" ] && had_dir=true
   if git worktree remove --force "\$wt_path" 2>/dev/null; then
     removed+=("worktree: \$wt_name")
   fi
@@ -518,7 +589,7 @@ WTDONE_TMUX
   if [ -d "\$wt_path" ]; then
     rm -rf "\$wt_path"
   fi
-  if [ ! -d "\$wt_path" ]; then
+  if [ "\$had_dir" = true ] && [ ! -d "\$wt_path" ]; then
     removed+=("directory: \$wt_name")
   fi
   # Force-delete: wt-done is explicit cleanup, so unmerged branches should still be removed
@@ -530,6 +601,7 @@ WTDONE_REMOVE
     cat >> "$outfile" <<'WTDONE_REPORT'
   if [ ${#removed[@]} -eq 0 ]; then
     _wt_log_red "Nothing to clean up"
+    return 1
   else
     _wt_log_green "Removed" "${removed[@]}"
   fi
@@ -582,62 +654,111 @@ HELP
 WTDONE_END
 
     # ---- <name>-task and <name>-task-clean: wrappers of shell/aliases/tasks.sh ----
-    task_window=""
+    task_tmux=""
     task_where="Without TMUX_WINDOWS it prints the command that starts the agent."
     if [ -n "$wt_tmux" ]; then
-      task_window=new
+      task_tmux=tmux
       task_where="The agent starts in a window agent added to the tmux session ${name}-issue-<n>."
       for win_spec in $wt_tmux; do
         if [ "${win_spec%%:*}" = agent ]; then
-          task_window=agent
           task_where="The agent starts in the window agent of the tmux session ${name}-issue-<n>."
         fi
       done
     fi
-    emit_doc "Start an agent that plans a GitHub issue, in its own worktree" "<issue> [claude-<account>] [--any-author]" \
-      "arg:<issue>           Issue number, or its URL in this project's repo" \
+    task_open="An open task is opened again: a missing session or agent is started; one that runs gets no keys. Inside tmux it switches there."
+    [ -z "$wt_tmux" ] && task_open="For an open task it prints the command that starts the agent in its worktree."
+    emit_doc "Start or open again the task of a GitHub issue or of your own PR, or review a PR, in its own worktree" \
+      "<issue> [<language>] [claude-<account>] [--any-author] | <task in words>" \
+      "arg:<issue>           Issue number or URL in this project's repo, or the number or URL of a PR" \
+      "arg:<language>        After the number: language of the chat, 2-3 lower-case letters, maybe with a region (ru, pt-BR); else English" \
       "arg:claude-<account>  Claude account to start instead of ${agent}: any claude-<name> command of your shell" \
-      "arg:--any-author      Also take an issue whose author, or the author of a comment, is not owner, member or collaborator of the repo" \
-      "detail:Reads the issue and the authors of its comments with gh; the issue must be open." \
-      "detail:Runs ${name}-wt-new issue-<n>, then ${agent} with CLAUDE_TASK_PROMPT ({url} is the issue)." \
+      "arg:--any-author      Also take an issue or PR whose author, or the author of a comment or review, is not owner, member or collaborator of the repo" \
+      "arg:<task in words>   Words that are no number: the agent writes their issue here first, and after your yes starts its task" \
+      "detail:After the number the words are told apart by their form, in any order. A second word of a kind, or no words," \
+      "detail:creates nothing; a wrong language word gives English with a warning." \
+      "detail:Reads the issue and the authors of its comments with gh, for a review also those of the PR's reviews and review comments," \
+      "detail:among which a login that ends in [bot] does not count; the issue must be open." \
+      "detail:Runs ${name}-wt-new issue-<n>, then ${agent} with CLAUDE_TASK_PROMPT ({url} is the issue or PR, {lang} the language, added when missing)." \
       "detail:${task_where}" \
-      "detail:A task whose worktree or branch issue-<n> exists (locally or on origin) is left as it is;" \
-      "detail:the message shows how to check and delete the branch safely, or names its open PR. A stale origin/issue-<n> that origin no longer has is dropped." \
-      "example:${name}-task 42" "example:${name}-task 42 claude-work" "example:${name}-task --any-author 42"
+      "detail:${task_open}" \
+      "detail:A removed task comes back from its branch: the local one (moved fast-forward to origin's), the one on origin, or a new one." \
+      "detail:Your own PR leads into the task of its head branch. Somebody else's PR, or open PRs of others linked to the issue (with a warning;" \
+      "detail:those of other repos are only named)," \
+      "detail:get a review in the worktree review-<n> from the PR's head: nothing is installed, copied or run there, git hooks stay off" \
+      "detail:there through its own git config (extensions.worktreeConfig is turned on once in the repo's local config), and the agent is told" \
+      "detail:to only read the code (by the default prompt, or by a slash command prompt that tells the cases apart)." \
+      "detail:Not taken, and named: a merged or closed PR, an open PR of someone else on the branch, a local branch that has diverged from origin's." \
+      "detail:A stale origin/issue-<n> that origin no longer has is dropped. The command makes and runs nothing in the main repo." \
+      "detail:A task in words starts its task in the same language and account: a claude-<name> word in it is taken as the account," \
+      "detail:and words whose first word is a number are read as an issue." \
+      "example:${name}-task 42" "example:${name}-task 42 ru claude-work" "example:${name}-task add a CSV export"
     echo "# help" >> "$outfile"
     cat >> "$outfile" <<TASKEOF
 ${name}-task() {
   if [ "\${1:-}" = "-h" ] || [ "\${1:-}" = "--help" ]; then
     cat <<'HELP'
-Usage: ${name}-task <issue> [claude-<account>] [--any-author]
+Usage: ${name}-task <issue> [<language>] [claude-<account>] [--any-author]
+       ${name}-task <task in words>
 
-Start an agent that plans a GitHub issue of ${name} in its own worktree. The
-issue must be open, and its author and the authors of its comments owners,
-members or collaborators of the repo. It runs ${name}-wt-new issue-<n>, then
-${agent} with the prompt of CLAUDE_TASK_PROMPT, where {url} stands for the
-issue. Only the number and the URL of the issue reach a command line, never its
-title, body or comments.
+Start an agent on a GitHub issue of ${name} in its own worktree, open its task
+again, or review a PR.
+After the number, the words are told apart by their form, in any order:
+claude-<account>, --any-author, and one more word is the language. A second
+word of a kind, or no words, creates nothing; a wrong language word gives
+English with a warning. The issue must be open, and its author and the
+authors of its comments owners, members or collaborators of the repo; for a
+review also the authors of the PR's reviews and review comments, among which
+a login that ends in [bot] does not count. It runs ${name}-wt-new issue-<n>, then ${agent} with the prompt of
+CLAUDE_TASK_PROMPT, where {url} stands for the issue or PR and {lang} for the
+language; a prompt without {lang} gets the language added. Only the number
+and the URL of the issue reach a command line, never its title, body or
+comments.
 ${task_where}
-Nothing is created when its worktree or a branch issue-<n> exists already,
-locally or on origin, or when origin cannot be asked. The message shows
-how to check and delete such a branch safely, or names its open PR.
+${task_open}
+A removed task comes back from its branch: the local one (moved fast-forward
+to origin's), the one on origin, or a new one from the base. The number of
+your own PR leads into the task of its head branch, also one made by hand.
+Somebody else's PR, or open PRs of others that GitHub links to the issue (with
+a warning that the task is already being done; those of other repos are only
+named), get a review in a worktree,
+branch and session review-<n> from the PR's head: nothing is installed,
+copied or run there, git hooks stay off there through its own git config
+(extensions.worktreeConfig is turned on once in the repo's local config), the
+branch has no upstream, and the agent is told to only
+read the code (by the default prompt, or by a slash command prompt that tells
+the cases apart).
+Not taken, and named: a merged or closed PR, an open PR of someone else on
+the branch, and a local branch that has diverged from origin's.
 A stale origin/issue-<n> that origin no longer has is dropped.
+Words that are no number are a task in words: the agent starts here, in the
+main repo, writes the issue with you, and after your yes creates it and starts
+its task by the number, in the same language and account. The command makes
+and runs nothing in the main repo, and the agent is told to change no file
+there. A claude-<name> word in them is taken as the account, and words whose
+first word is a number are read as an issue.
 
 Arguments:
-  <issue>           Issue number, or its URL in this project's repo
+  <issue>           Issue number or URL in this project's repo, or the number
+                    or URL of a PR
+  <language>        After the number: language of the chat, 2-3 lower-case
+                    letters, maybe with a region (ru, ua, pt-BR); else English
   claude-<account>  Claude account to start instead of ${agent}: any
                     claude-<name> command of your shell
-  --any-author      Also take an issue whose author, or the author of a comment,
-                    is not owner, member or collaborator of the repo (read them first)
+  --any-author      Also take an issue or PR whose author, or the author of a
+                    comment or review, is not owner, member or collaborator of
+                    the repo
+                    (read them first)
+  <task in words>   Words that are no number, for a new issue
 
 Examples:
   ${name}-task 42
-  ${name}-task 42 claude-work
-  ${name}-task --any-author 42
+  ${name}-task 42 ru claude-work
+  ${name}-task add a CSV export
 HELP
     return 0
   fi
-  _task_start $(shq "$name") $(shq "$wt_repo") $(shq "$agent") $(shq "$task_prompt") $(shq "$task_window") "\$@"
+  _task_start $(shq "$name") $(shq "$wt_repo") $(shq "$agent") $(shq "$task_prompt") $(shq "$task_tmux") \\
+    $(shq "$review_prompt") $(shq "${words_prompt_tpl//@TASK@/${name}-task}") "\$@"
 }
 
 TASKEOF
@@ -649,7 +770,7 @@ TASKEOF
       "detail:Keeps, with the reason: uncommitted or untracked files, commits not in the merged PR, no merged PR, its own session," \
       "detail:and a merged PR whose last commit origin does not have or could not be fetched from origin (from the PR's ref)." \
       "detail:Without gh, or when GitHub does not answer, it removes nothing." \
-      "detail:The branch on GitHub is not touched, so ${name}-task for that issue again needs it deleted first." \
+      "detail:The branch on GitHub is not touched; ${name}-task for that issue then names the merged PR and opens nothing." \
       "detail:.task/ goes with the worktree: what must last belongs in the PR, an issue or the docs." \
       "example:${name}-task-clean --dry-run" "example:${name}-task-clean"
     echo "# help" >> "$outfile"
@@ -664,8 +785,8 @@ session and the local branch of each worktree that ${name}-task made
 (branch issue-<n>), through ${name}-wt-done, after one question that lists
 them. Merged means: GitHub has a merged PR of the branch, and the local branch
 has no commit that the PR lacks, also after a squash merge. The branch on
-GitHub is not touched, so ${name}-task for that issue again
-needs it deleted first.
+GitHub is not touched; ${name}-task for that issue then names
+the merged PR and opens nothing.
 
 Kept, each with the reason: a worktree with uncommitted or untracked files, a
 branch with commits that are not in its merged PR, a task without a merged PR,

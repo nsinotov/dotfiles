@@ -122,10 +122,13 @@ eventually() {
 }
 
 # A stand-in for gh, on PATH only where a test puts $TMP/gh there. It answers
-# `api .../issues/<n>`, `api .../issues/<n>/comments` and `pr list --head <branch>`
-# (from pr-<branch>.json, or pr-open-<branch>.json with --state open) from the
-# JSON files in $GH_DATA through the --jq filter it gets, and logs each call with
-# its directory. A file $GH_DATA/fail makes every call fail with its text,
+# `api .../issues/<n>`, `api .../issues/<n>/comments`, `api .../pulls/<n>/reviews`
+# (reviews-<n>.json), `api .../pulls/<n>/comments` (pull-comments-<n>.json), `api user` (user.json),
+# `api graphql ... -F n=<n>` (the PRs linked to issue <n>, linked-<n>.json),
+# `pr view <n>` (pr-view-<n>.json) and `pr list --head <branch>` (from
+# pr-<branch>.json, or pr-<state>-<branch>.json with --state open or all) from
+# the JSON files in $GH_DATA through the --jq filter it gets, and logs each call
+# with its directory. A file $GH_DATA/fail makes every call fail with its text,
 # $GH_DATA/fail-pr only the calls `pr`.
 mkdir "$TMP/gh"
 cat > "$TMP/gh/gh" <<'GH'
@@ -135,12 +138,23 @@ if [ -e "$GH_DATA/fail" ]; then cat "$GH_DATA/fail" >&2; exit 1; fi
 if [ "$1" = pr ] && [ -e "$GH_DATA/fail-pr" ]; then cat "$GH_DATA/fail-pr" >&2; exit 1; fi
 file="" filter="." head="" state=""
 case "$1 $2" in
+  "api "*/pulls/*/comments | "api "*/reviews)
+    file="${2%/*}"
+    case "$2" in */reviews) file="$GH_DATA/reviews-${file##*/}.json" ;; *) file="$GH_DATA/pull-comments-${file##*/}.json" ;; esac
+    [ -e "$file" ] || file="$GH_DATA/none.json"
+    ;;
   "api "*/comments)
     file="${2%/comments}"
     file="$GH_DATA/comments-${file##*/}.json"
     [ -e "$file" ] || file="$GH_DATA/none.json"
     ;;
+  "api user") file="$GH_DATA/user.json" ;;
+  "api graphql")
+    for arg; do case "$arg" in n=*) file="$GH_DATA/linked-${arg#n=}.json" ;; esac; done
+    [ -e "$file" ] || file="$GH_DATA/linked-none.json"
+    ;;
   "api "*) file="$GH_DATA/issue-${2##*/}.json" ;;
+  "pr view") file="$GH_DATA/pr-view-$3.json" ;;
 esac
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -152,7 +166,7 @@ while [ $# -gt 0 ]; do
 done
 if [ -n "$head" ]; then
   file="$GH_DATA/pr-$head.json"
-  [ "$state" != open ] || file="$GH_DATA/pr-open-$head.json"
+  [ "$state" != open ] && [ "$state" != all ] || file="$GH_DATA/pr-$state-$head.json"
   [ -e "$file" ] || file="$GH_DATA/none.json"
 fi
 [ -e "$file" ] || { echo 'gh: Not Found (HTTP 404)' >&2; exit 1; }
@@ -162,6 +176,18 @@ chmod +x "$TMP/gh/gh"
 export GH_DATA="$TMP/gh-data"
 mkdir "$GH_DATA"
 echo '[]' > "$GH_DATA/none.json"
+echo '{"login": "ci-user"}' > "$GH_DATA/user.json"
+# linked <n> <pr>... — the open PRs GitHub links to issue <n>, each "<number>
+# <login> <association> <state> [<owner/repo>]", of acme/core unless given
+linked() {
+  local n="$1" line
+  shift
+  for line; do printf '%s\n' "$line"; done | jq -R -s --arg n "$n" '{data: {repository: {issue: {
+    closedByPullRequestsReferences: {nodes: [split("\n")[] | select(. != "") | split(" ") |
+      {number: (.[0] | tonumber), author: {login: .[1]}, authorAssociation: .[2], state: .[3],
+       url: "https://github.com/\(.[4] // "acme/core")/pull/\(.[0])"}]}}}}}' > "$GH_DATA/linked-$n.json"
+}
+linked none
 
 # What my files meet in Omarchy's rc: an alias bash expands while it reads a
 # function (cd as in Omarchy, with zoxide), an editor and a late ~/.local/bin
@@ -468,8 +494,10 @@ PROJECT_1_WT_INSTALL="touch installed"
 PROJECT_1_TMUX_WINDOWS="bash:2:tiled code:1"
 PROJECT_1_APP="echo \"it's the app\""
 PROJECT_1_AGENT=ci-agent
-CLAUDE_TASK_PROMPT='Plan {url}: "say" $(touch ~/prompt-ran) `touch ~/prompt-ran` it'\''s {url}
+CLAUDE_TASK_PROMPT='Plan {url} {lang}: "say" $(touch ~/prompt-ran) `touch ~/prompt-ran` it'\''s {url}
 on two lines'
+WT_AFTER_NEW='echo "after $WT_PROJECT $WT_BRANCH $WT_PATH $WT_REPO $PWD" >> ~/wt-hooks.log && test ! -e ~/after-new-fails'
+WT_BEFORE_DONE='echo "before $WT_PROJECT $WT_BRANCH $WT_PATH $WT_REPO $PWD" >> ~/wt-hooks.log && test ! -e ~/before-done-fails'
 PROJECT_2_NAME=shop
 PROJECT_2_APP="show-args app"
 PROJECT_2_APP_PORT=3001
@@ -547,7 +575,8 @@ done
 pass "compress-pdf takes each file name as it is"
 
 # With zoxide, Omarchy's cd may jump to another directory than the one named
-for c in acme-wt-new acme-wt-done acme-task acme-task-clean _task_start _task_clean tmux-session; do
+for c in acme-wt-new acme-wt-done acme-task acme-task-clean _acme_wt_session _task_start _task_clean _task_me \
+  _task_worktree _task_agent _task_go tmux-session; do
   in_bash "declare -f $c" > "$LOG" 2>&1 || die "$c is not a function"
   if grep -qw zd "$LOG"; then die "Omarchy's alias for cd got into $c"; fi
 done
@@ -600,10 +629,32 @@ git -C "$HOME/acme/acme-demo" commit -q --allow-empty -m demo
 git -C "$HOME/acme/acme-demo" push > "$LOG" 2>&1 || die "the first push from a new worktree is refused"
 [ "$(git -C "$HOME/origin.git" rev-parse demo)" = "$(git -C "$HOME/acme/acme-demo" rev-parse HEAD)" ] ||
   die "the push did not create the branch on origin"
+# The command after a worktree was made runs in it, with the names of the task
+[ "$(cat "$HOME/wt-hooks.log")" = "after acme demo $HOME/acme/acme-demo $HOME/acme/core $HOME/acme/acme-demo" ] ||
+  die "WT_AFTER_NEW did not run once in the new worktree: $(cat "$HOME/wt-hooks.log")"
+: > "$HOME/wt-hooks.log"
+# A failing command before the removal stops it, and nothing is removed
+touch "$HOME/before-done-fails"
+if in_bash "acme-wt-done demo" > "$LOG" 2>&1; then die "wt-done went on after WT_BEFORE_DONE failed"; fi
+grep -q 'WT_BEFORE_DONE failed' "$LOG" || die "wt-done does not say that WT_BEFORE_DONE failed"
+[ -d "$HOME/acme/acme-demo" ] || die "wt-done removed the worktree after WT_BEFORE_DONE failed"
+git -C "$HOME/acme/core" rev-parse -q --verify demo > /dev/null || die "wt-done removed the branch after WT_BEFORE_DONE failed"
+tmux has-session -t =acme-demo 2> /dev/null || die "wt-done closed the session after WT_BEFORE_DONE failed"
+rm "$HOME/before-done-fails"
+: > "$HOME/wt-hooks.log"
 in_bash "acme-wt-done demo" > "$LOG" 2>&1 || die "wt-done failed"
+[ "$(cat "$HOME/wt-hooks.log")" = "before acme demo $HOME/acme/acme-demo $HOME/acme/core $HOME/acme/acme-demo" ] ||
+  die "WT_BEFORE_DONE did not run once in the worktree: $(cat "$HOME/wt-hooks.log")"
 [ ! -e "$HOME/acme/acme-demo" ] || die "wt-done left the worktree"
 if git -C "$HOME/acme/core" rev-parse -q --verify demo > /dev/null; then die "wt-done left the branch"; fi
 if tmux has-session -t =acme-demo 2> /dev/null; then die "wt-done left the session"; fi
+# A failing command after the worktree was made stops wt-new before the session
+touch "$HOME/after-new-fails"
+if in_bash "acme-wt-new demo3" > "$LOG" 2>&1; then die "wt-new went on after WT_AFTER_NEW failed"; fi
+grep -q 'WT_AFTER_NEW failed' "$LOG" || die "wt-new does not say that WT_AFTER_NEW failed"
+if tmux has-session -t =acme-demo3 2> /dev/null; then die "wt-new opened a session after WT_AFTER_NEW failed"; fi
+rm "$HOME/after-new-fails"
+in_bash "acme-wt-done demo3" > "$LOG" 2>&1 || die "wt-done failed for demo3"
 # There is no terminal to attach to, so only the session counts
 in_bash "tmux-session ~/acme/core 'one:2 two:1'" > "$LOG" 2>&1 || true
 [ "$(tmux list-windows -t =core -F '#{window_name}:#{window_panes}' | xargs)" = "one:2 two:1" ] ||
@@ -630,18 +681,35 @@ mv "$HOME/acme/core.away" "$HOME/acme/core"
 git -C "$HOME/elsewhere" rev-parse -q --verify x > /dev/null || die "wt-done deleted a branch of another repo"
 [ -d "$HOME/acme/acme-x" ] || die "wt-done deleted a directory although its main repo is missing"
 rm -rf "$HOME/elsewhere" "$HOME/acme/acme-x"
-pass "a session with a longer name stays; a missing main repo stops it"
+# A main repo that is only a folder inside another repo: git would act on that one
+mv "$HOME/acme/core" "$HOME/acme/core.away"
+git init -q "$HOME/acme"
+git -C "$HOME/acme" commit -q --allow-empty -m outer
+git -C "$HOME/acme" branch x
+mkdir "$HOME/acme/core" "$HOME/acme/acme-x"
+if in_bash "acme-wt-done x" > "$LOG" 2>&1; then die "wt-done went on in a folder inside another repo"; fi
+grep -qF "$HOME/acme/core" "$LOG" || die "wt-done does not name the main repo that is not one"
+git -C "$HOME/acme" rev-parse -q --verify x > /dev/null || die "wt-done deleted a branch of the outer repo"
+[ -d "$HOME/acme/acme-x" ] || die "wt-done deleted a directory of the outer repo"
+rm -rf "$HOME/acme/.git" "$HOME/acme/core" "$HOME/acme/acme-x"
+mv "$HOME/acme/core.away" "$HOME/acme/core"
+# Nothing removed is a failure
+: > "$HOME/wt-hooks.log"
+if in_bash "acme-wt-done nosuch" > "$LOG" 2>&1; then die "wt-done succeeded although it removed nothing"; fi
+grep -q 'Nothing to clean up' "$LOG" || die "wt-done does not say that nothing was removed"
+[ ! -s "$HOME/wt-hooks.log" ] || die "WT_BEFORE_DONE ran without a worktree"
+pass "a session with a longer name stays; a missing main repo, a folder inside another repo, or nothing removed stops it"
 
 step "Task: what stops it leaves nothing behind"
 mkdir "$TMP/tmpdir"
 # task_bash <code> — in_bash with the gh stand-in, and temporary files in $TMP/tmpdir
 task_bash() { PATH="$TMP/gh:$PATH" TMPDIR="$TMP/tmpdir" in_bash "$1"; }
-# issue <n> <state> <author association> [url] — an issue as the GitHub API
-# returns it, by the user author-<n>; its title and body are shell code that
-# must never run
+# issue <n> <state> <author association> [url] [login] — an issue (or a PR, by
+# its URL) as the GitHub API returns it, by the user author-<n> unless a login is
+# given; its title and body are shell code that must never run
 issue() {
   jq -n --arg url "${4:-https://github.com/acme/core/issues/$1}" --arg state "$2" --arg assoc "$3" \
-    --arg login "author-$1" \
+    --arg login "${5:-author-$1}" \
     '{html_url: $url, state: $state, author_association: $assoc, user: {login: $login},
       title: "$(touch ~/title-ran)", body: "`touch ~/title-ran`\"; touch ~/title-ran"}' \
     > "$GH_DATA/issue-$1.json"
@@ -667,6 +735,15 @@ comments() {
     html_url: "https://github.com/acme/core/issues/\($n)#issuecomment-\(.key)",
     body: "$(touch ~/title-ran)"}]' --args "$@" > "$GH_DATA/comments-$n.json"
 }
+# feedback <file> <login:association>... — comments or reviews in
+# $GH_DATA/<file>.json, each linked by its login
+feedback() {
+  local file="$1"
+  shift
+  jq -n '[$ARGS.positional[] | split(":") | {author_association: .[1], user: {login: .[0]},
+    html_url: ("https://github.com/acme/core/pull/1#" + .[0]), body: "$(touch ~/title-ran)"}]' \
+    --args "$@" > "$GH_DATA/$file.json"
+}
 issue 1 open OWNER
 comments 1 OWNER MEMBER COLLABORATOR
 issue 2 open NONE
@@ -686,12 +763,33 @@ grep -q -- --any-author "$LOG" || die "the refusal of an outside comment does no
 grep -q 'user-contributor' "$LOG" && grep -qF 'https://github.com/acme/core/issues/16#issuecomment-1' "$LOG" ||
   die "the refusal of an outside comment does not name the login and the link"
 refused 17 17 "comments that gh cannot read"
+# A comment counts also when its login ends in [bot]: only reviews spare bots
+issue 51 open OWNER
+feedback comments-51 "renovate[bot]:NONE"
+refused 51 51 "a comment of a bot"
+grep -qF 'https://github.com/acme/core/pull/1#renovate[bot]' "$LOG" || die "the refusal of a comment of a bot does not name it"
 refused 3 3 "a closed issue"
 refused 4 4 "a missing issue"
 refused 5 5 "a pull request"
 refused https://github.com/other/core/issues/1 1 "an issue of another repo"
-refused 1x 1 "no issue number"
-if grep -F 1x "$GH_DATA/calls"; then die "a word that is no issue number reached gh"; fi
+# A word that is no number is a task in words: the agent starts here, in the
+# main repo, to write its issue first; gh is not asked and nothing is made. A
+# Claude account runs it and is named in its prompt, for the start of the task
+# A prose CLAUDE_TASK_PROMPT serves only the task, so the words get the
+# default prompt; they reach it unchanged, also & (which bash 5.2 turns into
+# the pattern) and a placeholder
+task_bash "acme-task 1x 'R&D' '\\&' '{url}' claude-ci" > "$LOG" 2>&1 || die "acme-task with words failed"
+[ "$(sed -n 1p "$HOME/agent")" = "$HOME/acme/core" ] || die "the agent of a task in words runs in: $(cat "$HOME/agent")"
+[[ "$(sed -n 3p "$HOME/agent")" == 'This is a task in my words: 1x R&D \& {url}. Write a short GitHub issue'*'Change no file here.'* ]] ||
+  die "the agent of a task in words got: $(cat "$HOME/agent")"
+[ "$(tail -n 1 "$HOME/agent")" = "Claude account: claude-ci" ] || die "the prompt of a task in words does not name its account: $(cat "$HOME/agent")"
+[ "$(cat "$HOME/account" 2> /dev/null)" = claude-ci ] || die "acme-task 1x claude-ci started another agent"
+rm "$HOME/agent" "$HOME/account"
+no_task 1 "a task in words"
+if grep -F 1x "$GH_DATA/calls"; then die "a task in words reached gh"; fi
+[ -z "$(git -C "$HOME/acme/core" status --porcelain --ignored)" ] || die "a task in words changed the main repo"
+if task_bash "acme-task" > "$LOG" 2>&1; then die "acme-task without words went on"; fi
+grep -q 'Usage: acme-task' "$LOG" || die "acme-task without words does not show its usage"
 cp "$GH_DATA/calls" "$TMP/a"
 refused "1 claude-nosuch" 1 "an unknown account"
 grep -q 'No command claude-nosuch' "$LOG" || die "the refusal of an unknown account does not name it"
@@ -714,51 +812,75 @@ if task_bash "acme-task 1" > "$LOG" 2>&1; then die "acme-task went on next to a 
 grep -q 'has a tmux session already' "$LOG" || die "acme-task does not name the session that exists"
 [ ! -e "$HOME/acme/acme-issue-1" ] || die "a session of its name: a worktree was made"
 tmux kill-server
-# A branch issue-<n> left from an earlier task: wt-new would check it out, and
-# task-clean could take the new task for the old merged one
-# branch_refused <n> <case> <text> — acme-task <n> names the branch with the text
-# and creates nothing
+# What a task does not come back from, each named, and nothing changed:
+# branch_refused <n> <case> <text> — acme-task <n> says the text and creates nothing
 branch_refused() {
   if task_bash "acme-task $1" > "$LOG" 2>&1; then die "$2: acme-task $1 went on"; fi
   grep -qF "$3" "$LOG" || die "$2: the refusal does not say: $3"
   [ ! -e "$HOME/acme/acme-issue-$1" ] || die "$2: a worktree was made"
   if tmux has-session -t "=acme-issue-$1" 2> /dev/null; then die "$2: a session was made"; fi
 }
-for n in 12 13 14 15 18 19; do issue "$n" open OWNER; done
-# Only commands that keep work: git branch -d refuses unmerged commits, and a
-# branch with an open PR, maybe someone's, gets no delete command at all
-git -C "$HOME/acme/core" branch issue-12 origin/main
-branch_refused 12 "a local branch" "issue-12 (local)"
-grep -qF "git -C '$HOME/acme/core' branch -d issue-12" "$LOG" || die "the refusal does not show git branch -d for the local branch"
-grep -qF "git -C '$HOME/acme/core' log issue-12" "$LOG" || die "the refusal does not say to check the local branch first"
-if grep -F 'branch -D' "$LOG"; then die "the refusal suggests git branch -D"; fi
+# pr <state> <author> <number> — a PR of a branch as `gh pr list --state all` gives it
+pr() { printf '{"state": "%s", "author": {"login": "%s"}, "url": "https://github.com/acme/core/pull/%s"}' "$@"; }
+for n in 13 14 15 19 21 22 23; do issue "$n" open OWNER; done
+# An open PR of someone else on the branch of the issue: not taken over (old
+# decision 37 named it too, and still offers no delete command)
 git -C "$HOME/origin.git" branch issue-14 main
-echo '[{"url": "https://github.com/acme/core/pull/40"}]' > "$GH_DATA/pr-open-issue-14.json"
-branch_refused 14 "a branch on origin with an open PR" "issue-14 on origin"
-grep -qF "https://github.com/acme/core/pull/40" "$LOG" || die "the refusal does not name the open PR of the branch on origin"
+echo "[$(pr OPEN someone 40)]" > "$GH_DATA/pr-all-issue-14.json"
+branch_refused 14 "a branch on origin with an open PR of someone else" "issue-14 has an open PR of someone"
+grep -qF "https://github.com/acme/core/pull/40" "$LOG" || die "the refusal does not name the open PR of someone else"
 if grep -F -- '--delete' "$LOG"; then die "the refusal suggests deleting a branch that has an open PR"; fi
-grep -qF "$HOME/acme/core: gh pr list --head issue-14 --state open " "$GH_DATA/calls" ||
-  die "gh was not asked for an open PR of the branch in the project's repo"
-git -C "$HOME/origin.git" branch issue-18 main
-branch_refused 18 "a branch on origin without an open PR" "issue-18 on origin"
-grep -qF "git -C '$HOME/acme/core' push origin --delete issue-18" "$LOG" ||
-  die "the refusal does not show how to delete the branch on origin"
-grep -qF "git -C '$HOME/acme/core' fetch origin issue-18" "$LOG" || die "the refusal does not say to check the branch on origin first"
+grep -qF "$HOME/acme/core: gh pr list --head issue-14 --state all " "$GH_DATA/calls" ||
+  die "gh was not asked for the PRs of the branch in the project's repo"
+# A merged or a closed PR: the task is over
+echo "[$(pr MERGED ci-user 41)]" > "$GH_DATA/pr-all-issue-21.json"
+branch_refused 21 "a merged PR" "The PR of issue-21 is merged"
+grep -qF "https://github.com/acme/core/pull/41" "$LOG" || die "the refusal does not name the merged PR"
+echo "[$(pr CLOSED ci-user 42)]" > "$GH_DATA/pr-all-issue-22.json"
+git -C "$HOME/origin.git" branch issue-22 main
+branch_refused 22 "a closed PR" "The PR of issue-22 is closed"
+grep -qF "https://github.com/acme/core/pull/42" "$LOG" || die "the refusal does not name the closed PR"
+# A local branch that cannot move fast-forward to the one on origin
+git -C "$HOME/acme/core" branch issue-23 origin/main
+git -C "$HOME/origin.git" update-ref refs/heads/issue-23 \
+  "$(git -C "$HOME/origin.git" commit-tree "main^{tree}" -p main -m "on origin")"
+git -C "$HOME/acme/core" update-ref refs/heads/issue-23 \
+  "$(git -C "$HOME/acme/core" commit-tree "origin/main^{tree}" -p origin/main -m "local")"
+local_23="$(git -C "$HOME/acme/core" rev-parse issue-23)"
+origin_23="$(git -C "$HOME/origin.git" rev-parse issue-23)"
+branch_refused 23 "a diverged branch" "issue-23 and origin/issue-23 have diverged"
+grep -qF "git -C '$HOME/acme/core' log --oneline --left-right issue-23...origin/issue-23" "$LOG" ||
+  die "the refusal does not show how to compare the diverged branches"
+[ "$(git -C "$HOME/acme/core" rev-parse issue-23)" = "$local_23" ] || die "the diverged local branch was moved"
+[ "$(git -C "$HOME/origin.git" rev-parse issue-23)" = "$origin_23" ] || die "the diverged branch on origin was moved"
+# Its branch checked out in the main repo, which a task must not take over
+issue 25 open OWNER
+git -C "$HOME/acme/core" checkout -q -b issue-25
+branch_refused 25 "a branch checked out in the main repo" "issue-25 is checked out in the main repo"
+git -C "$HOME/acme/core" checkout -q -
+git -C "$HOME/acme/core" branch -q -D issue-25
+# A worktree that git still lists, but whose folder is gone
+issue 26 open OWNER
+git -C "$HOME/acme/core" worktree add -q "$HOME/acme/acme-issue-26" -b issue-26 origin/main
+rm -rf "$HOME/acme/acme-issue-26"
+branch_refused 26 "a missing worktree" "The worktree of issue-26 is missing"
+grep -qF "git -C '$HOME/acme/core' worktree prune" "$LOG" || die "the refusal does not say how to let git forget the worktree"
+git -C "$HOME/acme/core" worktree prune
+git -C "$HOME/acme/core" branch -q -D issue-26
 git -C "$HOME/origin.git" branch issue-19 main
 echo 'error connecting to api.github.com' > "$GH_DATA/fail-pr"
-branch_refused 19 "a branch on origin and no answer about its PR" "issue-19 on origin"
+branch_refused 19 "no answer about the PRs of the branch" "gh could not tell whether issue-19 has a PR"
 rm "$GH_DATA/fail-pr"
-if grep -F -- '--delete' "$LOG"; then die "the refusal suggests deleting a branch whose PR is unknown"; fi
 git -C "$HOME/acme/core" remote set-url origin "$HOME/nowhere.git"
 branch_refused 15 "an origin that cannot be asked" "Nothing was created"
 git -C "$HOME/acme/core" remote set-url origin "$HOME/origin.git"
-for n in 14 15 18 19; do
+for n in 14 15 19 21 22; do
   if git -C "$HOME/acme/core" rev-parse -q --verify "refs/heads/issue-$n" > /dev/null; then
     die "acme-task $n made a local branch"
   fi
 done
 [ -z "$(ls -A "$TMP/tmpdir")" ] || die "a refusal left a file in the temporary directory"
-pass "an outside author of the issue or a comment, a closed or missing issue, a pull request, another repo, gh signed out or missing, a session or branch of its name"
+pass "an outside author of the issue or a comment, a closed or missing issue, a pull request of someone else, another repo, gh signed out or missing, a session of its name, an open PR of someone else, a merged or closed PR, a diverged branch, its branch in the main repo or a missing worktree"
 
 step "Task: from an issue number to the agent in its own worktree and session"
 : > "$CALLS"
@@ -774,8 +896,16 @@ grep -qF "$HOME/acme/core: gh api repos/{owner}/{repo}/issues/1/comments --pagin
   die "the layout has no window agent, so acme-task adds one"
 agent_ran() { [ -e "$HOME/agent" ]; }
 eventually agent_ran || die "the agent did not start"
-# expected_prompt <url> — CLAUDE_TASK_PROMPT with the URL in place of {url}
-expected_prompt() { printf 'Plan %s: "say" $(touch ~/prompt-ran) `touch ~/prompt-ran` it'\''s %s\non two lines' "$1" "$1"; }
+# expected_prompt <url> [language] — CLAUDE_TASK_PROMPT with the URL in place of
+# {url} and the language in place of {lang}
+expected_prompt() {
+  printf 'Plan %s %s: "say" $(touch ~/prompt-ran) `touch ~/prompt-ran` it'\''s %s\non two lines' "$1" "${2:-}" "$1"
+}
+# expected_review <urls> — the default review prompt, which a prose
+# CLAUDE_TASK_PROMPT leaves as it is
+expected_review() {
+  printf 'Review the GitHub pull request %s (several are one set). Its code is here only to be read: install, build and run nothing. Tell me what it does, how it works and what is risky, and post nothing on GitHub without my approval. Talk to me in the language whose code is "", in English when it is empty.' "$1"
+}
 [ "$(cat "$HOME/agent")" = "$HOME/acme/acme-issue-1
 1
 $(expected_prompt https://github.com/acme/core/issues/1)" ] || die "the agent got: $(cat "$HOME/agent")"
@@ -787,14 +917,47 @@ fi
 [ ! -e "$HOME/account" ] || die "without an account acme-task did not start PROJECT_1_AGENT"
 pass "worktree, session, window agent; the agent got the prompt as one unchanged argument"
 
+step "Task: an open task is opened again"
+# Its agent has ended: it starts again in the same window, and the layout stays
 rm "$HOME/agent"
-if task_bash "acme-task 1" > "$LOG" 2>&1; then die "a second acme-task 1 went on"; fi
-grep -q 'has a worktree already' "$LOG" || die "a second acme-task 1 does not say that the worktree exists"
+task_bash "acme-task 1 ru" > "$LOG" 2>&1 || die "acme-task 1 failed for an open task"
+grep -q 'Task opened again, agent started' "$LOG" || die "acme-task 1 does not say that it opened the task again"
+eventually agent_ran || die "the agent of an open task did not start again"
+[ "$(cat "$HOME/agent")" = "$HOME/acme/acme-issue-1
+1
+$(expected_prompt https://github.com/acme/core/issues/1 ru)" ] || die "the agent of the open task got: $(cat "$HOME/agent")"
 [ "$(tmux list-windows -t =acme-issue-1 -F '#{window_name}' | xargs)" = "bash code agent" ] ||
-  die "a second acme-task 1 changed the session"
+  die "opening the task again changed the session"
+# Something runs in the window agent (an agent): it gets no keys. Inside tmux
+# the command switches to the session; a stand-in records that
+rm "$HOME/agent"
+tmux respawn-pane -k -t "=acme-issue-1:=agent" 'sleep 60'
+tmux select-window -t "=acme-issue-1:=bash"
+cat > "$HOME/.local/bin/tmux" <<TMUX
+#!/bin/sh
+case "\$1" in switch-client | attach*) echo "tmux \$*" >> "\$CALLS"; exit 0 ;; esac
+exec "$TMP/bin/tmux" "\$@"
+TMUX
+chmod +x "$HOME/.local/bin/tmux"
+: > "$CALLS"
+TMUX="$TMP/t/tmux-$(id -u)/default,1,0" task_bash "acme-task 1" > "$LOG" 2>&1 || die "acme-task 1 failed next to a running agent"
+rm "$HOME/.local/bin/tmux"
+grep -q 'Something runs there already' "$LOG" || die "acme-task 1 does not say that something runs in the window agent"
 sleep 1
-[ ! -e "$HOME/agent" ] || die "a second acme-task 1 started the agent again"
-pass "a task that exists is left as it is"
+[ ! -e "$HOME/agent" ] || die "acme-task 1 started a second agent"
+if tmux capture-pane -p -t "=acme-issue-1:=agent" | grep -q ci-agent; then die "a running agent got keys"; fi
+grep -qxF "tmux switch-client -t =acme-issue-1" "$CALLS" || die "acme-task 1 did not switch to the session: $(cat "$CALLS")"
+tmux list-windows -t =acme-issue-1 -F '#{window_active} #{window_name}' | grep -qx '1 agent' ||
+  die "acme-task 1 did not show the window agent"
+# Its session is gone: it is laid out again, and the agent starts
+tmux kill-session -t =acme-issue-1
+task_bash "acme-task 1" > "$LOG" 2>&1 || die "acme-task 1 failed for an open task without its session"
+eventually agent_ran || die "the agent did not start in the new session of the open task"
+[ "$(sed -n 1p "$HOME/agent")" = "$HOME/acme/acme-issue-1" ] || die "the agent of the new session runs in: $(cat "$HOME/agent")"
+[ "$(tmux list-windows -t =acme-issue-1 -F '#{window_name}:#{window_panes}' | xargs)" = "bash:2 code:1 agent:1" ] ||
+  die "the new session of the open task is not laid out by TMUX_WINDOWS"
+rm "$HOME/agent"
+pass "its agent starts again where it ended, a running one gets no keys, a missing session is made; inside tmux it switches there"
 
 task_bash "acme-task --any-author https://github.com/acme/core/issues/2" > "$LOG" 2>&1 ||
   die "acme-task with a URL and --any-author failed"
@@ -827,6 +990,252 @@ fi
   die "issue-13 does not start from the base"
 eventually agent_ran || die "the agent did not start for issue 13"
 pass "a stale remote-tracking branch is dropped"
+
+step "Task: a removed task comes back from its branch"
+# on_origin <branch> <message> — a commit on top of main, on origin only
+on_origin() {
+  git -C "$HOME/origin.git" update-ref "refs/heads/$1" \
+    "$(git -C "$HOME/origin.git" commit-tree "main^{tree}" -p main -m "$2")"
+}
+# A local branch without its worktree (old decision 35 refused it): the task goes on there
+issue 12 open OWNER
+git -C "$HOME/acme/core" branch issue-12 \
+  "$(git -C "$HOME/acme/core" commit-tree "origin/main^{tree}" -p origin/main -m "local work")"
+tip_12="$(git -C "$HOME/acme/core" rev-parse issue-12)"
+rm "$HOME/agent"
+task_bash "acme-task 12" > "$LOG" 2>&1 || die "acme-task 12 failed for a local branch"
+[ "$(git -C "$HOME/acme/acme-issue-12" rev-parse HEAD)" = "$tip_12" ] || die "the task did not go on on its local branch"
+eventually agent_ran || die "the agent did not start for issue 12"
+# Pushed, without a PR yet (old decision 35 refused it): from the branch on origin
+issue 18 open OWNER
+on_origin issue-18 pushed
+rm "$HOME/agent"
+task_bash "acme-task 18" > "$LOG" 2>&1 || die "acme-task 18 failed for a branch on origin"
+[ "$(git -C "$HOME/acme/acme-issue-18" rev-parse HEAD)" = "$(git -C "$HOME/origin.git" rev-parse issue-18)" ] ||
+  die "the task did not come back on its branch on origin"
+eventually agent_ran || die "the agent did not start for issue 18"
+# The user's open PR (old decision 37 refused it), and a local branch behind
+# it: moved forward, then worktree, install, session and agent
+issue 24 open OWNER
+git -C "$HOME/acme/core" branch issue-24 origin/main
+on_origin issue-24 reviewed
+echo "[$(pr OPEN ci-user 43)]" > "$GH_DATA/pr-all-issue-24.json"
+rm "$HOME/agent"
+task_bash "acme-task 24 ua claude-ci" > "$LOG" 2>&1 || die "acme-task 24 failed for the user's open PR"
+[ "$(git -C "$HOME/acme/core" rev-parse issue-24)" = "$(git -C "$HOME/origin.git" rev-parse issue-24)" ] ||
+  die "the local branch did not move forward to origin"
+[ "$(git -C "$HOME/acme/acme-issue-24" rev-parse HEAD)" = "$(git -C "$HOME/origin.git" rev-parse issue-24)" ] ||
+  die "the task did not come back on the branch of its PR"
+[ -e "$HOME/acme/acme-issue-24/installed" ] || die "the task came back without the install"
+[ "$(tmux list-windows -t =acme-issue-24 -F '#{window_name}' | xargs)" = "bash code agent" ] ||
+  die "the task came back without its session"
+eventually agent_ran || die "the agent did not start for issue 24"
+[ "$(cat "$HOME/account" 2> /dev/null)" = claude-ci ] || die "acme-task 24 claude-ci started another agent"
+[ "$(cat "$HOME/agent")" = "$HOME/acme/acme-issue-24
+1
+$(expected_prompt https://github.com/acme/core/issues/24 ua)" ] || die "the agent of issue 24 got: $(cat "$HOME/agent")"
+rm "$HOME/account"
+for n in 12 18 24; do in_bash "acme-wt-done issue-$n" > "$LOG" 2>&1 || die "wt-done failed for issue $n"; done
+pass "a local branch, a pushed branch, and the user's open PR with a local branch behind it"
+
+step "Task: the number of the user's own PR leads into its task"
+# A branch made by hand, pushed, with the user's open PR 30
+issue 30 open OWNER https://github.com/acme/core/pull/30 ci-user
+echo '{"state": "OPEN", "headRefName": "ticket-30-export"}' > "$GH_DATA/pr-view-30.json"
+echo "[$(pr OPEN ci-user 30)]" > "$GH_DATA/pr-all-ticket-30-export.json"
+on_origin ticket-30-export "by hand"
+rm "$HOME/agent"
+task_bash "acme-task 30" > "$LOG" 2>&1 || die "acme-task 30 failed for the user's own PR"
+[ "$(git -C "$HOME/acme/acme-ticket-30-export" rev-parse HEAD)" = \
+  "$(git -C "$HOME/origin.git" rev-parse ticket-30-export)" ] || die "PR 30 did not lead to a worktree of its branch"
+eventually agent_ran || die "the agent did not start for PR 30"
+[ "$(cat "$HOME/agent")" = "$HOME/acme/acme-ticket-30-export
+1
+$(expected_prompt https://github.com/acme/core/pull/30)" ] || die "the agent of PR 30 got: $(cat "$HOME/agent")"
+# A worktree of that branch made by hand elsewhere is found by its branch
+in_bash "acme-wt-done ticket-30-export" > "$LOG" 2>&1 || die "wt-done failed for PR 30"
+git -C "$HOME/acme/core" worktree add -q "$HOME/acme/by-hand" ticket-30-export
+rm "$HOME/agent"
+task_bash "acme-task https://github.com/acme/core/pull/30" > "$LOG" 2>&1 || die "acme-task failed for the URL of PR 30"
+grep -q 'Task opened again' "$LOG" || die "the URL of PR 30 did not open its task again"
+eventually agent_ran || die "the agent did not start in the worktree made by hand"
+[ "$(sed -n 1p "$HOME/agent")" = "$HOME/acme/by-hand" ] || die "the agent of PR 30 runs in: $(cat "$HOME/agent")"
+[ ! -e "$HOME/acme/acme-ticket-30-export" ] || die "a second worktree was made for PR 30"
+tmux kill-session -t =acme-ticket-30-export
+git -C "$HOME/acme/core" worktree remove --force "$HOME/acme/by-hand"
+# A merged PR of the user's, and somebody else's PR, are not taken
+issue 31 closed OWNER https://github.com/acme/core/pull/31 ci-user
+echo '{"state": "MERGED", "headRefName": "issue-31"}' > "$GH_DATA/pr-view-31.json"
+if task_bash "acme-task 31" > "$LOG" 2>&1; then die "acme-task 31 went on for a merged PR"; fi
+grep -q 'Pull request 31 is merged' "$LOG" || die "acme-task 31 does not say that the PR is merged"
+[ ! -e "$HOME/acme/acme-issue-31" ] || die "a merged PR made a worktree"
+pass "the user's own open PR, also on a branch made by hand; not a merged one"
+
+step "Task: somebody else's PR gets a review in a worktree of its own"
+# head_of <n> — a commit only the PR's ref on origin has, as for a PR from a fork
+head_of() {
+  git -C "$HOME/origin.git" update-ref "refs/pull/$1/head" \
+    "$(git -C "$HOME/origin.git" commit-tree "main^{tree}" -p main -m "pull request $1")"
+}
+echo '{"state": "OPEN", "headRefName": "feature-x"}' > "$GH_DATA/pr-view-5.json"
+head_of 5
+: > "$HOME/wt-hooks.log"
+rm -f "$HOME/agent"
+# A git hook of the main repo would run on the PR's files: none runs
+mkdir "$HOME/git-hooks"
+printf '#!/bin/sh\ntouch "$HOME/hook-ran"\n' > "$HOME/git-hooks/post-checkout"
+chmod +x "$HOME/git-hooks/post-checkout"
+git -C "$HOME/acme/core" config core.hooksPath "$HOME/git-hooks"
+# A main repo whose config would apply to every worktree once each has its own
+# (core.worktree) is refused before anything is made or changed
+git -C "$HOME/acme/core" config core.worktree "$HOME/acme/core"
+if task_bash "acme-task 5" > "$LOG" 2>&1; then die "acme-task 5 went on with core.worktree in the main repo"; fi
+grep -q 'core.worktree' "$LOG" || die "the refusal does not name core.worktree: $(cat "$LOG")"
+[ ! -e "$HOME/acme/acme-review-5" ] || die "a refused review made a worktree"
+[ -z "$(git -C "$HOME/acme/core" config --local --get extensions.worktreeConfig)" ] || die "a refused review changed the repo config"
+git -C "$HOME/acme/core" config --unset core.worktree
+task_bash "acme-task 5" > "$LOG" 2>&1 || die "acme-task 5 failed for somebody else's PR"
+[ ! -e "$HOME/hook-ran" ] || die "the review of PR 5 ran a git hook of the main repo"
+# Nor later, in any shell, also outside its tmux session: the review folder
+# has its own git config, which the main repo and other worktrees do not share
+[ "$(git -C "$HOME/acme/core" config --local --get extensions.worktreeConfig)" = true ] ||
+  die "extensions.worktreeConfig is not on in the main repo"
+[ "$(git -C "$HOME/acme/acme-review-5" config --worktree --get core.hooksPath)" = /dev/null ] ||
+  die "the review folder has no core.hooksPath of its own"
+# checkout_fires <dir> <branch> — a checkout there runs the marker hook
+checkout_fires() {
+  rm -f "$HOME/hook-ran"
+  (cd "$1" && env -u TMUX git checkout -q --detach && env -u TMUX git checkout -q "$2") || die "the checkout in $1 failed"
+  [ -e "$HOME/hook-ran" ]
+}
+if checkout_fires "$HOME/acme/acme-review-5" review-5; then die "a checkout in the review folder ran a git hook of the main repo"; fi
+checkout_fires "$HOME/acme/core" "$(git -C "$HOME/acme/core" branch --show-current)" || die "the main repo lost its git hooks"
+git -C "$HOME/acme/core" worktree add -q -b hooks-kept "$HOME/acme/hooks-kept"
+checkout_fires "$HOME/acme/hooks-kept" hooks-kept || die "another worktree lost its git hooks"
+git -C "$HOME/acme/core" worktree remove "$HOME/acme/hooks-kept"
+git -C "$HOME/acme/core" branch -q -D hooks-kept
+git -C "$HOME/acme/core" config --unset core.hooksPath
+rm -f "$HOME/hook-ran"
+grep -q 'Review started' "$LOG" || die "acme-task 5 does not say that the review started"
+[ "$(git -C "$HOME/acme/acme-review-5" rev-parse HEAD)" = "$(git -C "$HOME/origin.git" rev-parse refs/pull/5/head)" ] ||
+  die "the review of PR 5 is not on the PR's head"
+[ "$(git -C "$HOME/acme/acme-review-5" branch --show-current)" = review-5 ] || die "the review of PR 5 is not on the branch review-5"
+[ ! -e "$HOME/acme/acme-review-5/installed" ] || die "the review of PR 5 installed its dependencies"
+[ ! -s "$HOME/wt-hooks.log" ] || die "the review of PR 5 ran WT_AFTER_NEW: $(cat "$HOME/wt-hooks.log")"
+if git -C "$HOME/acme/core" rev-parse -q --verify "review-5@{upstream}" > /dev/null 2>&1; then
+  die "the review branch has an upstream, so a push would reach origin"
+fi
+[ "$(tmux list-windows -t =acme-review-5 -F '#{window_name}' | xargs)" = "bash code agent" ] ||
+  die "the review of PR 5 has no session with the layout and a window agent"
+eventually agent_ran || die "the agent did not start for the review of PR 5"
+[ "$(cat "$HOME/agent")" = "$HOME/acme/acme-review-5
+1
+$(expected_review https://github.com/acme/core/pull/5)" ] || die "the review agent got: $(cat "$HOME/agent")"
+# Again: the review is opened again, and a review folder made before its own
+# git config existed gets it
+rm "$HOME/agent"
+git -C "$HOME/acme/acme-review-5" config --worktree --unset core.hooksPath
+task_bash "acme-task 5" > "$LOG" 2>&1 || die "acme-task 5 failed for an open review"
+[ "$(git -C "$HOME/acme/acme-review-5" config --worktree --get core.hooksPath)" = /dev/null ] ||
+  die "the reopened review folder has no core.hooksPath of its own"
+grep -q 'Review opened again, agent started' "$LOG" && grep -q 'Pull request 5: https://github.com/acme/core/pull/5' "$LOG" ||
+  die "acme-task 5 did not say that the review was opened again: $(cat "$LOG")"
+eventually agent_ran || die "the agent did not start again for the review of PR 5"
+rm "$HOME/agent"
+# Not taken: a merged PR of somebody else, and an author from outside the repo
+issue 38 closed MEMBER https://github.com/acme/core/pull/38
+echo '{"state": "MERGED", "headRefName": "y"}' > "$GH_DATA/pr-view-38.json"
+if task_bash "acme-task 38" > "$LOG" 2>&1; then die "acme-task 38 went on for a merged PR"; fi
+grep -q 'Pull request 38 is merged' "$LOG" || die "acme-task 38 does not say that the PR is merged"
+issue 39 open CONTRIBUTOR https://github.com/acme/core/pull/39
+if task_bash "acme-task 39" > "$LOG" 2>&1; then die "acme-task 39 went on for an outside author"; fi
+grep -q -- --any-author "$LOG" || die "the refusal of an outside PR author does not name --any-author"
+[ ! -e "$HOME/acme/acme-review-38" ] && [ ! -e "$HOME/acme/acme-review-39" ] || die "a refused review made a worktree"
+# An issue with open PRs of somebody else linked to it: only their review, as
+# one set named after the first, with a warning; the user's own linked PR and
+# a closed one do not count
+issue 33 open OWNER
+# a closed one do not count, and one of another repo (by an outside author) is
+# only named
+linked 33 "35 alice MEMBER OPEN" "34 alice MEMBER OPEN" "40 ci-user OWNER OPEN" "41 bob MEMBER CLOSED" \
+  "7 carol CONTRIBUTOR OPEN other/web"
+head_of 34
+task_bash "acme-task 33" > "$LOG" 2>&1 || die "acme-task 33 failed for an issue with linked PRs: $(cat "$LOG")"
+grep -q 'already being done' "$LOG" || die "acme-task 33 gives no warning that the task is already being done"
+grep -qF 'https://github.com/other/web/pull/7' "$LOG" || die "acme-task 33 does not name the linked PR of another repo"
+[ ! -e "$HOME/acme/acme-issue-33" ] || die "acme-task 33 started a task of its own"
+[ "$(git -C "$HOME/acme/acme-review-34" rev-parse HEAD)" = "$(git -C "$HOME/origin.git" rev-parse refs/pull/34/head)" ] ||
+  die "the review of issue 33 is not on the head of its first linked PR"
+eventually agent_ran || die "the agent did not start for the review of issue 33"
+[ "$(cat "$HOME/agent")" = "$HOME/acme/acme-review-34
+1
+$(expected_review "https://github.com/acme/core/pull/34 https://github.com/acme/core/pull/35")" ] ||
+  die "the review agent of issue 33 got: $(cat "$HOME/agent")"
+grep -qF "$HOME/acme/core: gh api graphql " "$GH_DATA/calls" || die "gh was not asked for the linked PRs in the project's repo"
+# Linked PRs of other repos only: the task of the issue starts, and they are named
+issue 43 open OWNER
+linked 43 "8 carol MEMBER OPEN other/web"
+task_bash "acme-task 43" > "$LOG" 2>&1 || die "acme-task 43 failed for an issue linked only to a PR of another repo: $(cat "$LOG")"
+grep -qF 'https://github.com/other/web/pull/8' "$LOG" || die "acme-task 43 does not name the linked PR of another repo"
+[ -d "$HOME/acme/acme-issue-43" ] && [ ! -e "$HOME/acme/acme-review-8" ] || die "acme-task 43 did not start the task of the issue"
+in_bash "acme-wt-done issue-43" > "$LOG" 2>&1 || die "wt-done failed for issue-43"
+# The comments of a linked PR count as those of a PR: an outside author is
+# refused without --any-author
+issue 44 open OWNER
+linked 44 "45 alice MEMBER OPEN"
+comments 45 MEMBER NONE
+if task_bash "acme-task 44" > "$LOG" 2>&1; then die "acme-task 44 went on with an outside comment on its linked PR"; fi
+grep -qF 'https://github.com/acme/core/issues/45#issuecomment-1' "$LOG" && grep -q -- --any-author "$LOG" ||
+  die "the refusal does not name the outside comment of the linked PR and --any-author: $(cat "$LOG")"
+[ ! -e "$HOME/acme/acme-review-45" ] && [ ! -e "$HOME/acme/acme-issue-44" ] || die "a refused linked review made a worktree"
+head_of 45
+task_bash "acme-task 44 --any-author" > "$LOG" 2>&1 || die "acme-task 44 --any-author failed: $(cat "$LOG")"
+[ -d "$HOME/acme/acme-review-45" ] || die "acme-task 44 --any-author did not start the review of PR 45"
+# The reviews and review comments of a PR count too, also on a linked PR; a
+# login that ends in [bot] does not count; --any-author skips them all
+for n in 46 47 48; do
+  issue "$n" open MEMBER "https://github.com/acme/core/pull/$n"
+  echo '{"state": "OPEN", "headRefName": "feature-'"$n"'"}' > "$GH_DATA/pr-view-$n.json"
+done
+feedback reviews-46 alice:MEMBER stranger:NONE
+feedback pull-comments-47 alice:MEMBER stranger:CONTRIBUTOR
+feedback reviews-48 "copilot-pull-request-reviewer[bot]:NONE" alice:MEMBER
+feedback pull-comments-48 "coderabbitai[bot]:NONE"
+feedback comments-48 "renovate[bot]:NONE"
+for n in 46 47 48; do head_of "$n"; done
+# Bots count among the comments of a PR, but not among its reviews
+if task_bash "acme-task 48" > "$LOG" 2>&1; then die "acme-task 48 went on with a comment of a bot"; fi
+grep -qF 'https://github.com/acme/core/pull/1#renovate[bot]' "$LOG" || die "the refusal of acme-task 48 does not name the comment of a bot"
+[ ! -e "$HOME/acme/acme-review-48" ] || die "a refused review of PR 48 made a worktree"
+rm "$GH_DATA/comments-48.json"
+for n in 46 47; do
+  if task_bash "acme-task $n" > "$LOG" 2>&1; then die "acme-task $n went on with an outside review or review comment"; fi
+  grep -qF 'https://github.com/acme/core/pull/1#stranger' "$LOG" && grep -q -- --any-author "$LOG" ||
+    die "the refusal of acme-task $n does not name the outside review and --any-author: $(cat "$LOG")"
+  [ ! -e "$HOME/acme/acme-review-$n" ] || die "a refused review of PR $n made a worktree"
+done
+grep -qF "$HOME/acme/core: gh api repos/{owner}/{repo}/pulls/46/reviews --paginate " "$GH_DATA/calls" &&
+  grep -qF "$HOME/acme/core: gh api repos/{owner}/{repo}/pulls/47/comments --paginate " "$GH_DATA/calls" ||
+  die "gh was not asked for all reviews and review comments in the project's repo"
+task_bash "acme-task 48" > "$LOG" 2>&1 || die "acme-task 48 failed for reviews and comments of bots: $(cat "$LOG")"
+task_bash "acme-task 46 --any-author" > "$LOG" 2>&1 || die "acme-task 46 --any-author failed: $(cat "$LOG")"
+[ -d "$HOME/acme/acme-review-48" ] && [ -d "$HOME/acme/acme-review-46" ] || die "the reviews of PRs 46 and 48 did not start"
+issue 49 open OWNER
+linked 49 "50 alice MEMBER OPEN"
+feedback pull-comments-50 stranger:NONE
+head_of 50
+if task_bash "acme-task 49" > "$LOG" 2>&1; then die "acme-task 49 went on with an outside review comment on its linked PR"; fi
+grep -qF 'https://github.com/acme/core/pull/1#stranger' "$LOG" || die "the refusal of acme-task 49 does not name the outside review comment"
+[ ! -e "$HOME/acme/acme-review-50" ] && [ ! -e "$HOME/acme/acme-issue-49" ] || die "a refused linked review made a worktree"
+# A linked PR by an author from outside the repo is refused without --any-author
+issue 36 open OWNER
+linked 36 "37 stranger CONTRIBUTOR OPEN"
+if task_bash "acme-task 36" > "$LOG" 2>&1; then die "acme-task 36 went on for a linked PR of an outside author"; fi
+grep -q 'stranger' "$LOG" && grep -q -- --any-author "$LOG" || die "the refusal does not name the outside author and --any-author"
+[ ! -e "$HOME/acme/acme-review-37" ] && [ ! -e "$HOME/acme/acme-issue-36" ] || die "a refused linked review made a worktree"
+for n in 5 34 45 46 48; do in_bash "acme-wt-done review-$n" > "$LOG" 2>&1 || die "wt-done failed for review-$n"; done
+rm -f "$HOME/agent"
+pass "somebody else's PR, or an issue with linked open PRs of others (one set, with a warning): a review worktree from the PR's head, nothing installed or run, no upstream; not a merged PR or an outside author"
 
 step "Task cleanup"
 # task_wt <n> — the worktree of a task with one commit, as acme-task leaves it

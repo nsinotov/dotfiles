@@ -140,12 +140,30 @@ DOTFILES_MODULES="zsh git cli tmux nvim starship sesh ghostty aerospace"
 # PROJECT_1_WT_INSTALL="yarn"
 # PROJECT_1_TMUX_WINDOWS="bash:4:tiled agent:1 code:1"
 # PROJECT_1_AGENT=claude-work                    # what <name>-task starts (default: claude);
-#                                                # <name>-task <issue> claude-<account> starts another one
+#                                                # <name>-task <issue> ru claude-<account> starts another one
 
-# Prompt that <name>-task gives the agent; {url} stands for the issue. The
-# default asks it to read the issue and the code, ask what is unclear, then
-# write a plan and wait for your approval before it changes anything.
-# CLAUDE_TASK_PROMPT="Read the GitHub issue {url} and plan it with me before any change."
+# Prompt that <name>-task gives the agent. A slash command serves a task, the
+# review of somebody else's PR and a task in words alike (an orchestrator tells
+# them apart); any other prompt is only the task's, and the review and the task
+# in words keep their defaults, which tell the agent to run nothing and to
+# change no file. {url} stands for the issue or PR, the PRs to review, or the
+# words, and {lang} for the language word after the number (empty, meaning
+# English, without one or with a wrong one). A prompt without {lang} gets the
+# language added: after a slash command as its argument, else on a line
+# "Chat language: <code>". The Claude account of a task in words is added the
+# same way (else on a line "Claude account: claude-<name>"), so that its task
+# starts under it too. Without it, each case has its default: plan the issue
+# with you before any
+# change; review the PR without installing or running anything; write the
+# issue of the words with you, then start its task.
+# CLAUDE_TASK_PROMPT="/my-flow {url} {lang}"
+
+# Commands for every project's worktrees, run in the worktree with WT_PROJECT,
+# WT_BRANCH, WT_PATH and WT_REPO (the main repo) set: after <name>-wt-new made
+# and installed one (a failure stops before the tmux session), and before
+# <name>-wt-done removes one (a failure stops the removal)
+# WT_AFTER_NEW="$HOME/.config/dotfiles/local/bin/restore-task-files"
+# WT_BEFORE_DONE="$HOME/.config/dotfiles/local/bin/save-task-files"
 
 # ------------------------------------
 # Claude Code accounts (module: claude)

@@ -231,101 +231,198 @@ pass "only worktrees named acme-<name>, without the main repo"
 step "Task commands: docs, help and defaults"
 task_docs="$(env -i HOME="$BUILD" PATH="$PATH" zsh -fc "
   DOTFILES_DIR='$REPO'; source '$REPO/shell/aliases/dotfiles.sh'; dotfiles acme-task; dotfiles acme-task-clean")"
-[[ "$task_docs" == *"acme-task — Start an agent"*"acme-task <issue> [claude-<account>] [--any-author]"*Details*"a window agent added to the tmux session acme-issue-<n>"* ]] ||
+[[ "$task_docs" == *"acme-task — Start or open again"*"acme-task <issue> [<language>] [claude-<account>] [--any-author] | <task in words>"*Details*"a window agent added to the tmux session acme-issue-<n>"* ]] ||
   die "dotfiles acme-task misses the usage or where the agent starts"
 [[ "$task_docs" == *"acme-task-clean — Remove the tasks"*"acme-task-clean [--dry-run] [--yes]"*Details*".task/ goes with the worktree"* ]] ||
   die "dotfiles acme-task-clean misses the usage or .task/"
 task_help="$(env -i HOME="$BUILD" PATH="$PATH" zsh -fc "
   source '$BUILD/.aliases.d/project-acme.sh'; acme-task --help; acme-task-clean --help")"
-[[ "$task_help" == *"Usage: acme-task <issue> [claude-<account>] [--any-author]"*Arguments:*"claude-<account>"*--any-author*Examples:*"acme-task 42 claude-work"* ]] ||
+[[ "$task_help" == *"Usage: acme-task <issue> [<language>] [claude-<account>] [--any-author]"*"acme-task <task in words>"*Arguments:*"<language>"*"claude-<account>"*--any-author*"<task in words>"*Examples:*"acme-task 42 ru claude-work"*"acme-task add a CSV export"* ]] ||
   die "acme-task --help is not Usage / description / Arguments / Examples"
 [[ "$task_help" == *"Usage: acme-task-clean [--dry-run] [--yes]"*".task/ is ignored by git"*Arguments:*--dry-run*Examples:* ]] ||
   die "acme-task-clean --help is not Usage / description / Arguments / Examples, or misses .task/"
 # What stops acme-task, and what keeps a task, in both the docs and --help
-for text in "authors of its comments" "branch issue-<n> exists" "how to check and delete" "names its open PR" \
-  "stale origin/issue-<n>" "last commit origin does not have" "could not be fetched from origin" "needs it deleted first"; do
+for text in "authors of its comments" "told apart by their form" "{lang}" "a wrong" "English with a warning" "is opened again" \
+  "Inside tmux it switches there" "comes back from its branch" "moved fast-forward" "a merged or closed PR" \
+  "an open PR of someone else" "has diverged from origin's" "review-<n>" "nothing is installed" "with a warning" \
+  "stale origin/issue-<n>" "last commit origin does not have" "could not be fetched from origin" \
+  "the merged PR and opens nothing" "is taken as the account" "first word is a number" "same language and account" "the agent is told" "reviews and review comments" "ends in [bot]" "its own git config" "extensions.worktreeConfig"; do
   [[ "$task_docs" == *"$text"* ]] || die "dotfiles acme-task or acme-task-clean does not say: $text"
   [[ "$task_help" == *"$text"* ]] || die "--help of acme-task or acme-task-clean does not say: $text"
 done
 project_acme="$BUILD/.aliases.d/project-acme.sh"
 grep -qF "  _task_start 'acme' '$CONF/projects/acme-core' 'claude' '" "$project_acme" || die "the default agent is not claude"
-grep -qF "'Read the GitHub issue {url} and the code it concerns. Ask me about anything unclear, then write a plan and wait for my approval before you change anything.' 'new' \"\$@\"" \
-  "$project_acme" || die "the default prompt is missing, or the layout without a window agent does not add one"
+grep -qF "wait for my approval before you change anything. Talk to me in the language whose code is \"{lang}\", in English when it is empty.' 'tmux' \\" \
+  "$project_acme" || die "the default prompt has no {lang}, or the layout without a window agent does not add one"
+grep -qF "    'Review the GitHub pull request {url} (several are one set). Its code is here only to be read: install, build and run nothing." \
+  "$project_acme" || die "the default review prompt is missing"
+grep -qF "'This is a task in my words: {url}. Write a short GitHub issue for it" "$project_acme" &&
+  grep -qF "start it with acme-task <number>, adding the code of the language we talk in (none for English) and the claude-<account> word of the line \"Claude account:\", if there is one. Change no file here." "$project_acme" ||
+  die "the default prompt for a task in words is missing or does not name acme-task"
 grep -qF 'tmux kill-session -t "=$session_name"' "$project_acme" || die "wt-done closes a session by a prefix of its name"
 pass "docs, --help, default agent and prompt"
 
-step "Task commands: the Claude account, in zsh and bash"
+step "Task commands: the words, the language and the Claude account, in zsh and bash"
 git init -q --bare "$wt_root/origin.git"
 git -C "$wt_root/acme-core" remote add origin "$wt_root/origin.git"
+git -C "$wt_root/acme-core" push -q origin HEAD:refs/pull/42/head
 # task_start <shell> <arguments>... — the shared part of acme-task for a project
-# without TMUX_WINDOWS and with the default agent, so it prints the command. gh
-# and acme-wt-new are stand-ins that log their calls in $CONF/calls;
-# claude-dated is a function of the user's own
+# without TMUX_WINDOWS and with the default agent, so it prints the command.
+# The prompt of a task is $PROMPT, by default "Plan {url} {lang}"; that of a
+# task in words $WORDS, by default "Issue for: {url}". gh and acme-wt-new are stand-ins that log
+# their calls in $CONF/calls; claude and claude-work log in $CONF/agent where
+# they run and what they get; claude-dated is a function of the user's own.
+# $GH_ISSUE is what gh says of the issue: "<url> <state> <association> <login>"
+lang_prompt='Plan {url} {lang}'
+words_prompt='Issue for: {url}'
 task_start() {
   local shell="$1"
   shift
   : > "$CONF/calls"
-  env -i HOME="$BUILD" PATH="$PATH" CALLS="$CONF/calls" "$shell" -c '
+  : > "$CONF/agent"
+  env -i HOME="$BUILD" PATH="$PATH" CALLS="$CONF/calls" AGENT_LOG="$CONF/agent" GH_ISSUE="${GH_ISSUE:-}" "$shell" -c '
     for f in "$1/shell/aliases/tasks.sh" "$2/.aliases.d/project-acme.sh" "$2/.aliases.d/claude-accounts.sh"; do . "$f"; done
-    repo="$3"
-    shift 3
+    repo="$3" prompt="$4" words="$5"
+    shift 5
+    claude() { printf "%s\n%s\n%s" "$PWD" "$#" "$1" > "$AGENT_LOG"; }
+    claude-work() { claude "$@"; }
     claude-dated() { :; }
     acme-wt-new() { echo "wt-new $*" >> "$CALLS"; }
     gh() {
       echo "gh $*" >> "$CALLS"
-      case "$2" in */comments) ;; *) echo "https://github.com/acme/core/issues/42 open OWNER owner" ;; esac
+      case "$1 $2" in
+        "api "*/comments | "api "*/reviews | "pr list" | "api graphql") ;;
+        "api user") echo owner ;;
+        "pr view") echo "OPEN feature-42" ;;
+        *) echo "${GH_ISSUE:-https://github.com/acme/core/issues/42 open OWNER owner}" ;;
+      esac
     }
-    _task_start acme "$repo" claude "Plan {url}" "" "$@"' _ "$REPO" "$BUILD" "$wt_root/acme-core" "$@" 2>&1
+    _task_start acme "$repo" claude "$prompt" "" "Review {url} {lang}" "$words" "$@"' \
+    _ "$REPO" "$BUILD" "$wt_root/acme-core" "${PROMPT:-$lang_prompt}" "${WORDS:-$words_prompt}" "$@" 2>&1
 }
 for shell in zsh /bin/bash; do
-  # starts <agent> <arguments>... — the printed command starts the agent with the prompt
+  # starts <agent> <language> <arguments>... — the printed command starts the
+  # agent with the prompt, {lang} replaced by the language
   starts() {
-    local agent="$1" out
-    shift
+    local agent="$1" lang="$2"
+    shift 2
     out="$(task_start "$shell" "$@")" || die "$shell: acme-task $* failed: $out"
-    [[ "$out" == *"acme-issue-42' && $agent 'Plan https://github.com/acme/core/issues/42'" ]] ||
-      die "$shell: acme-task $* does not start $agent: $out"
+    [[ "$out" == *"acme-issue-42' && $agent 'Plan https://github.com/acme/core/issues/42 $lang'" ]] ||
+      die "$shell: acme-task $* does not start $agent in $lang: $out"
   }
-  starts claude 42
-  starts claude-work 42 claude-work
+  starts claude "" 42
+  starts claude-work "" 42 claude-work
+  # The form of each word decides, in any order after the number
+  starts claude-work ru 42 ru claude-work
+  starts claude-work ua 42 claude-work ua
+  starts claude-work ua claude-work 42 ua
+  starts claude "pt-BR" https://github.com/acme/core/issues/42 pt-BR
+  starts claude-work "" claude-work 42
   grep -q '/comments' "$CONF/calls" || die "$shell: an account turned the check of the comments off"
-  starts claude-dated 42 claude-dated
+  starts claude-dated "" 42 claude-dated
+  starts claude-work zh --any-author 42 zh claude-work
   for args in "--any-author 42 claude-work" "42 --any-author claude-work" "42 claude-work --any-author"; do
     # shellcheck disable=SC2086  # a word list
-    starts claude-work $args
+    starts claude-work "" $args
     if grep '/comments' "$CONF/calls"; then die "$shell: --any-author has no effect in: $args"; fi
   done
+  # A wrong language word: English, with a warning
+  for value in RU r russ ru-br ru-B ru-BRA "ru x" "ru;x" 'ru$(x)' $'ru\nx' work claude --nosuch "" "#42" -42 42x; do
+    starts claude "" 42 "$value"
+    [[ "$out" == *"Not a language code"*"English"* ]] || die "$shell: acme-task 42 $value gives no warning: $out"
+  done
+  # A prompt without {lang} gets the language too: after a slash command as its
+  # argument, after other text on a line of its own
+  out="$(PROMPT="Plan {url}" task_start "$shell" 42)" || die "$shell: acme-task 42 failed without {lang}: $out"
+  [[ "$out" == *"claude 'Plan https://github.com/acme/core/issues/42'" ]] || die "$shell: a prompt without {lang} changed: $out"
+  out="$(PROMPT="Plan {url}" task_start "$shell" 42 ru)" || die "$shell: acme-task 42 ru failed without {lang}: $out"
+  [[ "$out" == *"claude 'Plan https://github.com/acme/core/issues/42
+Chat language: ru'" ]] || die "$shell: the language was not added to a prompt without {lang}: $out"
+  out="$(PROMPT="/plan {url}" task_start "$shell" 42 ru)" || die "$shell: acme-task 42 ru failed for a slash command: $out"
+  [[ "$out" == *"claude '/plan https://github.com/acme/core/issues/42 ru'" ]] ||
+    die "$shell: the language was not added to a slash command: $out"
   # refuses <text> <arguments>... — stops with the text before gh or wt-new is called
   refuses() {
     local text="$1" out
     shift
     if out="$(task_start "$shell" "$@")"; then die "$shell: acme-task $* went on"; fi
     [[ "$out" == *"$text"* ]] || die "$shell: the refusal of acme-task $* does not say: $text: $out"
-    [ ! -s "$CONF/calls" ] || die "$shell: acme-task $* went as far as: $(cat "$CONF/calls")"
+    [ ! -s "$CONF/calls" ] && [ ! -s "$CONF/agent" ] || die "$shell: acme-task $* went as far as: $(cat "$CONF/calls" "$CONF/agent")"
   }
   refuses "No command claude-nosuch" 42 claude-nosuch
-  for value in "" work claude claude- --nosuch "claude-work x" "claude-work;x" 'claude-$(x)' 'claude-`x`' "claude-'x'" \
+  for value in claude- "claude-work x" "claude-work;x" 'claude-$(x)' 'claude-`x`' "claude-'x'" \
     'claude-"x"' claude-work/x $'claude-work\nx'; do
     refuses "letters, digits, _ and -" 42 "$value"
   done
-  refuses "Too many arguments" 42 claude-work claude-dated
-  refuses "<issue> is a number" claude-work 42
+  # A second word of one kind creates nothing
+  refuses "Only one claude-<account>: claude-work, claude-dated" 42 claude-work claude-dated
+  refuses "Only one <language>: ru, ua" 42 ru ua
+  refuses "Only one <language>: ru, x" 42 ru x
+  refuses "Only one <issue>: 42, 43" 42 43
+  refuses "Only one --any-author" --any-author 42 --any-author
+  # Without words there is nothing to do
+  refuses "Usage: acme-task <issue>" 
+  refuses "Usage: acme-task <issue>" claude-work --any-author
+  # A task in words: the agent starts here, in the main repo, with the words in
+  # its prompt, to write the issue first; gh is not asked and nothing is made.
+  # The account runs the agent and is named in the prompt, for the task's start
+  out="$(task_start "$shell" implement 'CSV $(touch pwned)' "it's \`x\`" export claude-work)" ||
+    die "$shell: acme-task with words failed: $out"
+  [ "$(cat "$CONF/agent")" = "$wt_root/acme-core
+1
+Issue for: implement CSV \$(touch pwned) it's \`x\` export
+Claude account: claude-work" ] || die "$shell: the agent of a task in words got: $(cat "$CONF/agent")"
+  [ ! -s "$CONF/calls" ] || die "$shell: a task in words went as far as: $(cat "$CONF/calls")"
+  [ -z "$(find "$wt_root" "$BUILD" -name pwned)" ] || die "$shell: the words ran as shell code"
+  [ -z "$(git -C "$wt_root/acme-core" status --porcelain --ignored)" ] || die "$shell: a task in words changed the main repo"
+  task_start "$shell" add an export > /dev/null || die "$shell: acme-task add an export failed"
+  [ "$(sed -n 3,4p "$CONF/agent")" = "Issue for: add an export" ] || die "$shell: a task in words without an account got: $(cat "$CONF/agent")"
+  # The words stay as they are, also & (which bash 5.2 turns into the pattern)
+  # and the placeholders themselves
+  task_start "$shell" export 'R&D' '\&' '{url}' '{lang}' > /dev/null || die "$shell: acme-task export R&D failed"
+  [ "$(sed -n 3p "$CONF/agent")" = 'Issue for: export R&D \& {url} {lang}' ] ||
+    die "$shell: the words of a task in words changed: $(cat "$CONF/agent")"
+  # A prose prompt gets the account on a line of its own, also with a URL in it
+  WORDS="Issue for {url} as in https://example.com/x" task_start "$shell" add an export claude-work > /dev/null ||
+    die "$shell: acme-task add an export claude-work failed for a prose prompt with a URL"
+  [ "$(sed -n 3,4p "$CONF/agent")" = "Issue for add an export as in https://example.com/x
+Claude account: claude-work" ] || die "$shell: the account was not put on a line of its own: $(cat "$CONF/agent")"
+  # Somebody else's PR without a tmux layout: the review folder keeps git hooks
+  # off through its own git config, and the printed command starts the agent
+  out="$(GH_ISSUE="https://github.com/acme/core/pull/42 open MEMBER someone" task_start "$shell" 42)" ||
+    die "$shell: acme-task 42 failed for somebody else's PR: $out"
+  [[ "$out" == *"(nothing was installed or run there):"*"cd '$wt_root/acme-review-42' && claude 'Review https://github.com/acme/core/pull/42 '"* ]] ||
+    die "$shell: the command for the review is not printed: $out"
+  [ "$(git -C "$wt_root/acme-review-42" config --worktree --get core.hooksPath)" = /dev/null ] ||
+    die "$shell: the review folder has no core.hooksPath of its own"
+  git -C "$wt_root/acme-core" worktree remove --force "$wt_root/acme-review-42"
+  git -C "$wt_root/acme-core" branch -q -D review-42
+  # After a slash command the account is one more argument, like the language
+  WORDS="/flow {url} {lang}" task_start "$shell" claude-work add an export > /dev/null ||
+    die "$shell: acme-task claude-work add an export failed for a slash command"
+  [ "$(sed -n 3,4p "$CONF/agent")" = "/flow add an export  claude-work" ] ||
+    die "$shell: the account was not added to a slash command: $(cat "$CONF/agent")"
 done
-pass "any claude-<name> command that exists; anything else is refused before gh is asked"
+pass "the issue, a language (English with a warning when wrong) and a claude-<name> command that exists, in any order; a second word of a kind and no words are refused before gh is asked; words start the agent here to write the issue, with the account named in its prompt"
 
 step "wt-new reuses an existing local branch"
 grep -q 'show-ref --verify --quiet "refs/heads/$branch"' "$BUILD/.aliases.d/project-acme.sh" ||
   die "wt-new does not check for an existing local branch"
 pass "local branch check generated"
 
-step "wm exists only in comparison mode (both window managers enabled)"
-# After the steps that read build/: a second dry run rebuilds it with HyprMac as the only window manager
+step "wm exists only in comparison mode (both window managers enabled); a slash command prompt"
+# After the steps that read build/: a second dry run rebuilds it with HyprMac
+# as the only window manager, and with a CLAUDE_TASK_PROMPT that is a slash
+# command, which serves the task, the review and the task in words alike
 sed -i '' 's/ aerospace hyprmac / hyprmac /' "$CONF/dotfiles/config.sh"
+echo "CLAUDE_TASK_PROMPT='/flow {url} {lang}'" >> "$CONF/dotfiles/config.sh"
 env -i HOME="$HOME" PATH="$PATH" XDG_CONFIG_HOME="$CONF" /bin/bash "$REPO/install.sh" --dry-run > /dev/null
 [ ! -e "$BUILD/bin/wm" ] || die "wm was installed with a single window manager"
 [ ! -e "$BUILD/.aerospace.toml" ] || die "AeroSpace config generated although the module is off"
 [ -e "$BUILD/Library/Application Support/HyprMac/config.json" ] || die "HyprMac config missing"
-pass "no wm with one window manager"
+[ "$(grep -o "'/flow {url} {lang}'" "$BUILD/.aliases.d/project-acme.sh" | wc -l | tr -d ' ')" = 3 ] ||
+  die "a slash command CLAUDE_TASK_PROMPT does not serve all three prompts"
+pass "no wm with one window manager; a slash command prompt serves all three"
 
 step "uninstall.sh asks about every backup and removes every link"
 /bin/bash "$REPO/test/uninstall-prompts.sh" || die "uninstall.sh loses answers or keeps links"

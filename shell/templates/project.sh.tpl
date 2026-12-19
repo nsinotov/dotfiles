@@ -34,8 +34,19 @@
 #   PROJECT_<N>_TMUX_WINDOWS  "name:panes[:layout] ..." — wt-new opens a tmux
 #                             session <name>-<branch> (module: tmux).
 #   PROJECT_<N>_AGENT         What <name>-task starts (default: claude), with
-#                             CLAUDE_TASK_PROMPT; {url} stands for the issue.
+#                             CLAUDE_TASK_PROMPT; {url} stands for the issue or
+#                             PR (for a slash command also the PRs of a review
+#                             and the words of a task in words), {lang} for the
+#                             language word of the command.
 #                             <name>-task <issue> claude-<account> starts another one.
+#
+# Global settings for every project's worktrees, run in the worktree with
+# WT_PROJECT, WT_BRANCH, WT_PATH and WT_REPO (the main repo) set:
+#
+#   WT_AFTER_NEW              Runs after wt-new made a worktree and installed it;
+#                             a failure stops before the tmux session.
+#   WT_BEFORE_DONE            Runs before wt-done removes a worktree; a failure
+#                             stops the removal.
 #
 # Commands with arguments append extra arguments to the configured command
 # (aliases). Servers with ports are freed first: the listener and its parent

@@ -68,7 +68,7 @@ PROJECT_1_WT_REPO="$HOME/projects/acme-core"
 PROJECT_2_NAME=shop
 PROJECT_2_WT_REPO="$HOME/projects/shop-core"
 PROJECT_2_TMUX_WINDOWS="bash:1 agent:1"
-CLAUDE_TASK_PROMPT='Plan {url}: "say" $(touch ~/prompt-ran) `touch ~/prompt-ran` it'\''s {url}
+CLAUDE_TASK_PROMPT='Plan {url} {lang}: "say" $(touch ~/prompt-ran) `touch ~/prompt-ran` it'\''s {url}
 on two lines'
 NVIM_EXTRAS="lang.prisma"
 NVIM_PLUGINS="ThePrimeagen/vim-be-good"
@@ -321,25 +321,28 @@ pass "existing local branch reused"
 
 step "Task commands in zsh"
 # A stand-in for gh: every issue is open, by the owner, with one comment by the
-# owner; `pr list` prints the "<number> <commit>" lines in ~/.ci-gh-merged as
-# the merged PRs and their last commits
+# owner, and no PR linked to it; no branch has an open PR; `pr list --state merged` prints the
+# "<number> <commit>" lines in ~/.ci-gh-merged as the merged PRs and their last commits
 gh_stub="$(mktemp -d)"
 cat > "$gh_stub/gh" <<'EOF'
 #!/bin/sh
 case "$1 $2" in
+  "api user") echo owner ;;
+  "api graphql") ;;
   "api "*/comments) echo "OWNER owner https://github.com/acme/core/issues/1#issuecomment-1" ;;
   "api "*)
     printf '{"html_url": "https://github.com/acme/core/issues/%s", "state": "open",
       "author_association": "OWNER", "user": {"login": "owner"}, "title": "$(touch ~/title-ran)"}' \
       "${2##*/}" | jq -r "$4" ;;
-  "pr "*) cat "$HOME/.ci-gh-merged" 2> /dev/null || true ;;
+  "pr list")
+    case "$*" in *"--state merged"*) cat "$HOME/.ci-gh-merged" 2> /dev/null || true ;; esac ;;
 esac
 EOF
 chmod +x "$gh_stub/gh"
-# expected_args <worktree> <issue> — what the fake claude records for the task
+# expected_args <worktree> <issue> [language] — what the fake claude records for the task
 expected_args() {
-  printf '%s\n1\nPlan %s: "say" $(touch ~/prompt-ran) `touch ~/prompt-ran` it'\''s %s\non two lines' \
-    "$1" "https://github.com/acme/core/issues/$2" "https://github.com/acme/core/issues/$2"
+  printf '%s\n1\nPlan %s %s: "say" $(touch ~/prompt-ran) `touch ~/prompt-ran` it'\''s %s\non two lines' \
+    "$1" "https://github.com/acme/core/issues/$2" "${3:-}" "https://github.com/acme/core/issues/$2"
 }
 claude_ran() { [ -e "$HOME/.ci-claude-args" ]; }
 # Without TMUX_WINDOWS it prints the command; run as printed, it gives the prompt unchanged
@@ -350,6 +353,22 @@ rm -f "$HOME/.ci-claude-args"
 zsh -i -c "${task_cmd#  }" > /dev/null 2>&1 || die "the printed command failed: $task_cmd"
 [ "$(cat "$HOME/.ci-claude-args")" = "$(expected_args "$wt_root/acme-issue-3" 3)" ] ||
   die "the printed command gave claude: $(cat "$HOME/.ci-claude-args")"
+# The task exists: the same command again, in the language given
+task_out="$(PATH="$gh_stub:$PATH" zsh -i -c 'acme-task 3 ru' 2>&1)" || die "acme-task for an open task failed: $task_out"
+grep -q 'has its worktree already' <<< "$task_out" || die "acme-task does not say that the task exists: $task_out"
+task_cmd="$(sed '1,/^Start the agent in the worktree:$/d' <<< "$task_out")"
+rm -f "$HOME/.ci-claude-args"
+zsh -i -c "${task_cmd#  }" > /dev/null 2>&1 || die "the printed command failed: $task_cmd"
+[ "$(cat "$HOME/.ci-claude-args")" = "$(expected_args "$wt_root/acme-issue-3" 3 ru)" ] ||
+  die "the printed command for the open task gave claude: $(cat "$HOME/.ci-claude-args")"
+# A wrong language word: English, with a warning
+task_out="$(PATH="$gh_stub:$PATH" zsh -i -c 'acme-task 3 RU' 2>&1)" || die "acme-task 3 RU failed: $task_out"
+grep -q 'Not a language code: RU' <<< "$task_out" || die "acme-task 3 RU gives no warning: $task_out"
+task_cmd="$(sed '1,/^Start the agent in the worktree:$/d' <<< "$task_out")"
+rm -f "$HOME/.ci-claude-args"
+zsh -i -c "${task_cmd#  }" > /dev/null 2>&1 || die "the printed command failed: $task_cmd"
+[ "$(cat "$HOME/.ci-claude-args")" = "$(expected_args "$wt_root/acme-issue-3" 3)" ] ||
+  die "a wrong language word did not give English: $(cat "$HOME/.ci-claude-args")"
 # With a window agent in the layout, the agent starts there
 git init -q "$wt_root/shop-core"
 git -C "$wt_root/shop-core" commit -q --allow-empty -m init
@@ -365,20 +384,28 @@ claude_ran || die "claude did not start in the window agent"
 [ "$(tmux list-windows -t =shop-issue-4 -F '#{window_name}' | xargs)" = "bash agent" ] ||
   die "shop-task changed the layout"
 [ ! -e "$HOME/prompt-ran" ] && [ ! -e "$HOME/title-ran" ] || die "the prompt or the issue ran as shell code"
-pass "acme-task prints the command, shop-task starts claude in the window agent"
+# Its agent has ended, so it starts again in the zsh of the window agent
+rm -f "$HOME/.ci-claude-args"
+task_out="$(PATH="$gh_stub:$PATH" zsh -i -c 'shop-task 4' 2>&1)" || die "shop-task for an open task failed: $task_out"
+grep -q 'Task opened again, agent started' <<< "$task_out" || die "shop-task did not open the task again: $task_out"
+for _ in $(seq 100); do claude_ran && break; sleep 0.2; done
+claude_ran || die "claude did not start again in the window agent"
+[ "$(cat "$HOME/.ci-claude-args")" = "$(expected_args "$wt_root/shop-issue-4" 4)" ] ||
+  die "claude in the open task got: $(cat "$HOME/.ci-claude-args")"
+pass "acme-task prints the command, shop-task starts claude in the window agent, also again for an open task"
 
 # With an account, its function runs instead of the default one, in the tmux shell too
 rm -f "$HOME/.ci-claude-args"
-task_out="$(PATH="$gh_stub:$PATH" zsh -i -c 'shop-task 5 claude-other' 2>&1)" || die "shop-task 5 claude-other failed: $task_out"
+task_out="$(PATH="$gh_stub:$PATH" zsh -i -c 'shop-task 5 claude-other ua' 2>&1)" || die "shop-task 5 claude-other ua failed: $task_out"
 for _ in $(seq 100); do claude_ran && break; sleep 0.2; done
 claude_ran || die "claude-other did not start in the window agent"
-[ "$(cat "$HOME/.ci-claude-args")" = "$(expected_args "$wt_root/shop-issue-5" 5)" ] ||
+[ "$(cat "$HOME/.ci-claude-args")" = "$(expected_args "$wt_root/shop-issue-5" 5 ua)" ] ||
   die "claude-other got: $(cat "$HOME/.ci-claude-args")"
 tmux capture-pane -p -t "=shop-issue-5:=agent" | grep -q 'FAKE_CLAUDE dir=.claude-other ' ||
   die "shop-task 5 claude-other did not run the account other"
 if PATH="$gh_stub:$PATH" zsh -i -c 'shop-task 6 claude-nosuch' > /dev/null 2>&1; then die "shop-task took an unknown account"; fi
 [ ! -e "$wt_root/shop-issue-6" ] || die "an unknown account left a worktree"
-pass "shop-task starts the given Claude account and refuses an unknown one"
+pass "shop-task starts the given Claude account in the given language and refuses an unknown one"
 
 # task-clean: issue-3 is merged, issue-4 has an untracked file
 printf '3 %s\n' "$(git -C "$wt_root/acme-core" rev-parse issue-3)" > "$HOME/.ci-gh-merged"

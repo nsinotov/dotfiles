@@ -16,182 +16,69 @@ _task_quote() {
 }
 
 # ----
-# _task_start <name> <repo> <agent> <prompt> <window> [args...] — <project>-task.
-# <agent> starts unless the arguments name a Claude account, claude-<account>.
-# <window>: "agent" when the tmux layout has a window agent, "new" when one is
-# added, empty without a layout (then it prints the command that starts the agent)
-_task_start() {
-  local name="$1" project_dir="$2" agent_cmd="$3" task_prompt="$4" window="$5"
-  shift 5
-  local arg="" account="" account_given=false any_author=false
-  local usage="Usage: $name-task <issue> [claude-<account>] [--any-author]"
-  while [ $# -gt 0 ]; do
-    case "$1" in
-      --any-author) any_author=true ;;
-      *)
-        if [ -z "$arg" ]; then
-          arg="$1"
-        elif [ "$account_given" = true ]; then
-          _wt_log_red "$usage" "Too many arguments"
-          return 1
-        else
-          account="$1"
-          account_given=true
-        fi
+# _task_is_lang <word> — two or three lower-case letters, optionally with a
+# region of two capitals (ru, ua, pt-BR). Only the form is checked, so the code
+# of any language passes and no list is kept
+_task_is_lang() {
+  local base="${1%%-*}"
+  case "$base" in
+    '' | *[!abcdefghijklmnopqrstuvwxyz]*) return 1 ;;
+  esac
+  [ ${#base} -ge 2 ] && [ ${#base} -le 3 ] || return 1
+  case "${1#"$base"}" in
+    '' | -[ABCDEFGHIJKLMNOPQRSTUVWXYZ][ABCDEFGHIJKLMNOPQRSTUVWXYZ]) return 0 ;;
+  esac
+  return 1
+}
+
+# ----
+# _task_me <repo> — set me to the login gh is signed in with, unless it is set
+_task_me() {
+  [ -n "$me" ] && return 0
+  if ! me="$(builtin cd "$1" && gh api user --jq .login)" || [ -z "$me" ]; then
+    _wt_log_red "gh could not tell who you are" "Is gh signed in? See: gh auth status"
+    return 1
+  fi
+}
+
+# ----
+# _task_worktree <repo> <branch> — print the worktree that has the branch
+# checked out, nothing when none has; status 2 when it is the main repo
+_task_worktree() {
+  local list line wt="" first=""
+  list="$(git -C "$1" worktree list --porcelain)" || return 1
+  while IFS= read -r line; do
+    case "$line" in
+      "worktree "*)
+        wt="${line#worktree }"
+        [ -z "$first" ] && first="$wt"
+        ;;
+      "branch refs/heads/$2")
+        [ "$wt" = "$first" ] && return 2
+        printf '%s\n' "$wt"
+        return 0
         ;;
     esac
-    shift
-  done
-  local n="${arg##*/issues/}"
-  case "$n" in
-    '' | *[!0-9]*)
-      _wt_log_red "$usage" "<issue> is a number or an issue URL"
-      return 1
-      ;;
-  esac
-  if [ "$account_given" = true ]; then
-    # It is typed into a shell later, so only a plain command name passes
-    case "${account#claude-}" in
-      "$account" | '' | *[!A-Za-z0-9_-]*)
-        _wt_log_red "$usage" "Not a Claude account: $account" "<account> has only letters, digits, _ and -"
-        return 1
-        ;;
-    esac
-    # Any such command counts: a generated account or a function of the user's own
-    if ! command -v "$account" > /dev/null 2>&1; then
-      _wt_log_red "No command $account in this shell" "Claude accounts: CLAUDE_ACCOUNT_<N>_NAME in config.sh"
-      return 1
-    fi
-    agent_cmd="$account"
-  fi
-  if ! command -v gh > /dev/null 2>&1; then
-    _wt_log_red "$name-task needs gh (GitHub CLI)"
-    return 1
-  fi
-  local info issue_url issue_state author login comment_url authors
-  # Only these fields are read, and the login is only printed: title and body
-  # never reach the shell
-  if ! info="$(builtin cd "$project_dir" && gh api "repos/{owner}/{repo}/issues/$n" \
-    --jq '[.html_url, .state, .author_association, .user.login] | join(" ")')"; then
-    _wt_log_red "gh could not read issue $n" "Is gh signed in? See: gh auth status"
-    return 1
-  fi
-  read -r issue_url issue_state author login <<< "$info"
-  case "$issue_url" in
-    */issues/"$n") ;;
-    *)
-      _wt_log_red "$n is not an issue (a pull request?)"
-      return 1
-      ;;
-  esac
-  if [ "$arg" != "$n" ] && [ "$arg" != "$issue_url" ]; then
-    _wt_log_red "Not an issue of this project's repo" "expected: $issue_url"
-    return 1
-  fi
-  if [ "$issue_state" != open ]; then
-    _wt_log_red "Issue $n is $issue_state"
-    return 1
-  fi
-  case "$author" in
-    OWNER | MEMBER | COLLABORATOR) ;;
-    *)
-      if [ "$any_author" != true ]; then
-        _wt_log_red "The author of issue $n is outside the repo" "$login ($author)" "$issue_url" \
-          "Read it first; --any-author takes it anyway"
-        return 1
-      fi
-      ;;
-  esac
-  # The agent reads the comments too, so their authors count as well; only their
-  # association, login and link are read, never their text
-  if [ "$any_author" != true ]; then
-    if ! authors="$(builtin cd "$project_dir" && gh api "repos/{owner}/{repo}/issues/$n/comments" \
-      --paginate --jq '.[] | "\(.author_association) \(.user.login) \(.html_url)"')"; then
-      _wt_log_red "gh could not read the comments of issue $n" "Is gh signed in? See: gh auth status"
-      return 1
-    fi
-    while read -r author login comment_url; do
-      case "$author" in
-        '' | OWNER | MEMBER | COLLABORATOR) ;;
-        *)
-          _wt_log_red "A comment on issue $n is by an author outside the repo" "$login ($author)" \
-            "$comment_url" "Read the comments first; --any-author takes it anyway"
-          return 1
-          ;;
-      esac
-    done <<< "$authors"
-  fi
-  local branch="issue-$n" session_name="$name-issue-$n" wt_path pane prompt_file quoted_file tries=0
-  wt_path="$(dirname "$project_dir")/$name-$branch"
-  if [ -e "$wt_path" ]; then
-    _wt_log_red "Issue $n has a worktree already" "$wt_path"
-    return 1
-  fi
-  # wt-new would check out an old branch, and task-clean could take the new task
-  # for its merged PR; to redo a task, the old branch is deleted first. Only
-  # commands that keep work are offered: branch -d refuses unmerged commits
-  local repo_q open_pr
-  repo_q="$(_task_quote "$project_dir")"
-  if git -C "$project_dir" show-ref --verify --quiet "refs/heads/$branch"; then
-    _wt_log_red "Issue $n has a branch already: $branch (local)" \
-      "Check it first, its unpushed commits would be lost:" "git -C $repo_q log $branch" \
-      "Then delete it (git refuses unmerged commits):" "git -C $repo_q branch -d $branch"
-    return 1
-  fi
-  # Exit 2: origin has no such branch; anything else but 0: origin did not answer
-  git -C "$project_dir" ls-remote --exit-code origin "refs/heads/$branch" > /dev/null 2>&1
-  case $? in
-    2)
-      # A remote-tracking branch that origin no longer has (deleted after its
-      # merge) is stale: wt-new must not check it out
-      if git -C "$project_dir" show-ref --verify --quiet "refs/remotes/origin/$branch" &&
-        ! git -C "$project_dir" update-ref -d "refs/remotes/origin/$branch"; then
-        _wt_log_red "Cannot remove the stale origin/$branch" "Nothing was created"
-        return 1
-      fi
-      ;;
-    0)
-      # An open PR of the branch, maybe someone's, would be closed by its deletion
-      if ! open_pr="$(builtin cd "$project_dir" && gh pr list --head "$branch" --state open \
-        --json url --jq '.[].url')"; then
-        _wt_log_red "Issue $n has a branch already: $branch on origin" \
-          "gh could not tell whether it has an open PR" "Nothing was created"
-      elif [ -n "$open_pr" ]; then
-        _wt_log_red "Issue $n has a branch already: $branch on origin" "It has an open PR:" \
-          "${open_pr%%$'\n'*}" "Continue the task there, or close that PR first"
-      else
-        _wt_log_red "Issue $n has a branch already: $branch on origin" \
-          "Check it first, it may be someone's work:" \
-          "git -C $repo_q fetch origin $branch && git -C $repo_q log FETCH_HEAD" \
-          "Then delete it:" "git -C $repo_q push origin --delete $branch"
-      fi
-      return 1
-      ;;
-    *)
-      _wt_log_red "Cannot ask origin whether $branch exists" "Nothing was created"
-      return 1
-      ;;
-  esac
-  task_prompt="${task_prompt//\{url\}/$issue_url}"
-  # Its windows may run programs that must not get the agent's keys
-  if [ -n "$window" ] && tmux has-session -t "=$session_name" 2> /dev/null; then
-    _wt_log_red "Issue $n has a tmux session already" "$session_name"
-    return 1
-  fi
-  if ! "$name-wt-new" "$branch"; then
-    _wt_log_red "$name-wt-new failed; the agent was not started"
-    return 1
-  fi
-  if [ -z "$window" ]; then
-    printf '\nStart the agent in the worktree:\n  cd %s && %s %s\n' \
-      "$(_task_quote "$wt_path")" "$agent_cmd" "$(_task_quote "$task_prompt")"
-    return 0
-  fi
-  if [ "$window" = agent ]; then
-    pane="$(tmux list-panes -t "=$session_name:=agent" -F '#{pane_id}' | head -n 1)"
-  else
+  done <<< "$list"
+}
+
+# ----
+# _task_agent <session> <worktree> <agent> <prompt> <check> — start the agent in
+# the window agent of the session, added when it has none. With <check> true a
+# window that runs anything but a shell, such as an agent, gets no keys: status 2
+_task_agent() {
+  local session_name="$1" wt_path="$2" agent_cmd="$3" task_prompt="$4" check="$5"
+  local pane running prompt_file quoted_file tries=0
+  pane="$(tmux list-panes -t "=$session_name:=agent" -F '#{pane_id}' 2> /dev/null | head -n 1)"
+  if [ -z "$pane" ]; then
     pane="$(tmux new-window -d -P -F '#{pane_id}' -t "=$session_name:" -n agent -c "$wt_path")"
     _tmux_resurrect_save
+  elif [ "$check" = true ]; then
+    running="$(tmux display-message -p -t "$pane" '#{pane_current_command}')"
+    case "${running#-}" in
+      sh | bash | zsh | dash | ksh | fish) ;;
+      *) return 2 ;;
+    esac
   fi
   if [ -z "$pane" ]; then
     _wt_log_red "No tmux window for the agent" "session: $session_name"
@@ -208,7 +95,563 @@ _task_start() {
   done
   tmux send-keys -t "$pane" -l "$agent_cmd \"\$(cat $quoted_file; rm -f $quoted_file)\""
   tmux send-keys -t "$pane" Enter
-  _wt_log_green "Agent started" "issue: $issue_url" "tmux: $session_name, window agent"
+}
+
+# ----
+# _task_go <session> — show the window agent of the session: switch to it inside
+# tmux, attach to it in a terminal; elsewhere (a script) the message says where
+_task_go() {
+  if [ -n "${TMUX:-}" ]; then
+    tmux select-window -t "=$1:=agent" && tmux switch-client -t "=$1"
+  elif [ -t 0 ] && [ -t 1 ]; then
+    tmux select-window -t "=$1:=agent" && tmux attach -t "=$1"
+  fi
+}
+
+# ----
+# _task_warn <line>... — a warning that does not stop the command
+_task_warn() {
+  printf '\033[1;33m⚠ %s\033[0m\n' "$@"
+}
+
+# ----
+# _task_put <placeholder> <value> — replace each placeholder in filled by the
+# value, literally: ${x//p/v} would turn & in the value into p on bash 5.2
+_task_put() {
+  local rest="$filled" out=""
+  while :; do
+    case "$rest" in
+      *"$1"*) ;;
+      *) break ;;
+    esac
+    out="$out${rest%%"$1"*}$2"
+    rest="${rest#*"$1"}"
+  done
+  filled="$out$rest"
+}
+
+# ----
+# _task_add <prompt> <label> <value> — add a value the prompt has no place for
+# to filled: after a slash command as one more argument, else on a line
+# "<label>: <value>"; nothing when the value is empty
+_task_add() {
+  [ -n "$3" ] || return 0
+  case "$1" in
+    /*) filled="$filled $3" ;;
+    *) filled="$filled
+$2: $3" ;;
+  esac
+}
+
+# ----
+# _task_fill <prompt> <url> — set filled to the prompt with {url} and {lang}
+# (from $lang) replaced; a language the prompt has no {lang} for is added
+_task_fill() {
+  filled="$1"
+  case "$1" in
+    *'{lang}'*) _task_put '{lang}' "$lang" ;;
+    *) _task_add "$1" "Chat language" "$lang" ;;
+  esac
+  _task_put '{url}' "$2"
+}
+
+# ----
+# _task_authors <repo> <what> <api path>... — refuse when a comment or review at
+# one of the paths (issues/<n>/comments, pulls/<n>/reviews, pulls/<n>/comments)
+# is by an author outside the repo: the agent reads them too. Among reviews and
+# review comments a login that ends in [bot] does not count. Only their
+# association, login and link are read, never their text
+_task_authors() {
+  local repo="$1" what="$2" api_path kind bots authors author login url
+  shift 2
+  for api_path; do
+    case "$api_path" in
+      */reviews) kind="A review" bots=true ;;
+      pulls/*) kind="A review comment" bots=true ;;
+      *) kind="A comment" bots=false ;;
+    esac
+    if ! authors="$(builtin cd "$repo" && gh api "repos/{owner}/{repo}/$api_path" \
+      --paginate --jq '.[] | "\(.author_association) \(.user.login) \(.html_url)"' < /dev/null)"; then
+      _wt_log_red "gh could not read the comments and reviews of $what" "Is gh signed in? See: gh auth status"
+      return 1
+    fi
+    while read -r author login url; do
+      case "$bots:$login" in
+        true:*'[bot]') continue ;;
+      esac
+      case "$author" in
+        '' | OWNER | MEMBER | COLLABORATOR) ;;
+        *)
+          _wt_log_red "$kind on $what is by an author outside the repo" "$login ($author)" \
+            "$url" "Read them first; --any-author takes it anyway"
+          return 1
+          ;;
+      esac
+    done <<< "$authors"
+  done
+}
+
+# ----
+# _task_locate <repo> <branch> — set found to the worktree of the branch, empty
+# when none has it; refuses the main repo and a worktree whose folder is gone
+_task_locate() {
+  found="$(_task_worktree "$1" "$2")"
+  case $? in
+    0) ;;
+    2)
+      _wt_log_red "$2 is checked out in the main repo" "$1" "Nothing was created"
+      return 1
+      ;;
+    *)
+      _wt_log_red "Cannot list the worktrees of the main repo" "$1"
+      return 1
+      ;;
+  esac
+  if [ -n "$found" ] && [ ! -d "$found" ]; then
+    _wt_log_red "The worktree of $2 is missing" "$found" \
+      "Let git forget it first:" "git -C $(_task_quote "$1") worktree prune"
+    return 1
+  fi
+}
+
+# ----
+# _task_ff <repo> <branch> <tip> <rev> — a local branch behind the tip (a local
+# commit, named <rev> in messages) moves forward to it; one that has gone
+# another way is left to the user
+_task_ff() {
+  local repo="$1" branch="$2" tip="$3" rev="$4" local_tip
+  local_tip="$(git -C "$repo" rev-parse -q --verify "refs/heads/$branch")"
+  if [ -z "$local_tip" ] || [ "$local_tip" = "$tip" ]; then
+    return 0
+  fi
+  if git -C "$repo" merge-base --is-ancestor "$local_tip" "$tip"; then
+    git -C "$repo" update-ref "refs/heads/$branch" "$tip" "$local_tip" && return 0
+    _wt_log_red "Cannot move $branch forward to $rev" "Nothing was created"
+    return 1
+  elif ! git -C "$repo" merge-base --is-ancestor "$tip" "$local_tip"; then
+    _wt_log_red "$branch and $rev have diverged" "It cannot move fast-forward; compare them:" \
+      "git -C $(_task_quote "$repo") log --oneline --left-right $branch...$rev" "Nothing was created"
+    return 1
+  fi
+}
+
+# ----
+# _task_no_hooks <repo> [<worktree>] — make sure each worktree of the repo can
+# have its own git config (extensions.worktreeConfig in the repo's local config,
+# turned on once), then give the worktree core.hooksPath=/dev/null: no git hook
+# runs on the files of a review there, whoever runs git, also later. A main repo
+# whose core.bare or core.worktree would then apply to every worktree is refused
+_task_no_hooks() {
+  if [ "$(git -C "$1" config --local --bool extensions.worktreeConfig)" != true ]; then
+    if [ "$(git -C "$1" config --local --bool core.bare)" = true ] ||
+      [ -n "$(git -C "$1" config --local core.worktree)" ]; then
+      _wt_log_red "The main repo sets core.bare or core.worktree" "$1" \
+        "A review needs extensions.worktreeConfig, which would apply them to every worktree" "Nothing was created"
+      return 1
+    fi
+    if ! git -C "$1" config --local extensions.worktreeConfig true; then
+      _wt_log_red "Cannot turn on extensions.worktreeConfig in the main repo" "$1" "Nothing was created"
+      return 1
+    fi
+  fi
+  [ -n "${2:-}" ] || return 0
+  [ "$(git -C "$2" config --worktree core.hooksPath)" = /dev/null ] && return 0
+  if ! git -C "$2" config --worktree core.hooksPath /dev/null; then
+    _wt_log_red "Cannot turn git hooks off in the review worktree" "$2" "Remove it before you use it:" \
+      "git -C $(_task_quote "$1") worktree remove --force $(_task_quote "$2")"
+    return 1
+  fi
+}
+
+# ----
+# _task_open <name> <repo> <agent> <tmux> <kind> <what> <url> <branch> <prompt>
+# <make> [<make args>...] — open the task or review (<kind>) of a branch in its
+# worktree <name>-<branch>, tmux session of that name and window agent. An
+# open one is opened again: a missing session or agent is started, an agent
+# that runs gets no keys, and inside tmux it switches there. Else, unless that
+# folder or session exists already, <make> <worktree> <make args>... makes the
+# worktree. <tmux> is empty without a tmux layout: then the command that starts
+# the agent is printed
+_task_open() {
+  local name="$1" project_dir="$2" agent_cmd="$3" use_tmux="$4" kind="$5" what="$6" url="$7" branch="$8" agent_prompt="$9"
+  shift 9
+  local make="$1" found label=Task started="Agent started" note="" check=true session_name wt_path
+  shift
+  session_name="$name-${branch//\//-}"
+  wt_path="$(dirname "$project_dir")/$session_name"
+  if [ "$kind" = review ]; then
+    label=Review started="Review started; nothing was installed or run" note=" (nothing was installed or run there)"
+  fi
+  _task_locate "$project_dir" "$branch" || return 1
+  if [ -n "$found" ]; then
+    # One made before reviews had their own git config gets it now
+    if [ "$kind" = review ]; then
+      _task_no_hooks "$project_dir" "$found" || return 1
+    fi
+    if [ -z "$use_tmux" ]; then
+      printf '\n%s has its worktree already.\nStart the agent in the worktree%s:\n  cd %s && %s %s\n' \
+        "$what" "$note" "$(_task_quote "$found")" "$agent_cmd" "$(_task_quote "$agent_prompt")"
+      return 0
+    fi
+    if ! tmux has-session -t "=$session_name" 2> /dev/null; then
+      "_${name}_wt_session" "$session_name" "$found"
+      check=false
+    fi
+    _task_agent "$session_name" "$found" "$agent_cmd" "$agent_prompt" "$check"
+    case $? in
+      0) _wt_log_green "$label opened again, agent started" "$what: $url" "tmux: $session_name, window agent" ;;
+      2)
+        _wt_log_green "$label opened again" "$what: $url" "tmux: $session_name, window agent" \
+          "Something runs there already, so it got no keys"
+        ;;
+      *) return 1 ;;
+    esac
+    _task_go "$session_name"
+    return
+  fi
+  if [ -e "$wt_path" ]; then
+    _wt_log_red "$wt_path exists" "but it is not the worktree of $branch" "Nothing was created"
+    return 1
+  fi
+  # Its windows may run programs that must not get the agent's keys
+  if [ -n "$use_tmux" ] && tmux has-session -t "=$session_name" 2> /dev/null; then
+    _wt_log_red "$what has a tmux session already" "$session_name" "but no worktree; nothing was created"
+    return 1
+  fi
+  "$make" "$wt_path" "$@" || return 1
+  if [ -z "$use_tmux" ]; then
+    printf '\nStart the agent in the worktree%s:\n  cd %s && %s %s\n' \
+      "$note" "$(_task_quote "$wt_path")" "$agent_cmd" "$(_task_quote "$agent_prompt")"
+    return 0
+  fi
+  tmux has-session -t "=$session_name" 2> /dev/null || "_${name}_wt_session" "$session_name" "$wt_path"
+  _task_agent "$session_name" "$wt_path" "$agent_cmd" "$agent_prompt" false || return 1
+  _wt_log_green "$started" "$what: $url" "tmux: $session_name, window agent"
+}
+
+# ----
+# _task_make_review <worktree> <repo> <branch> <n> — the worktree of the review
+# of PR n, from the PR's head (also from a fork). Its code is only read: no env
+# files, no install, no WT_AFTER_NEW, no git hook (one would run on the PR's
+# files; the worktree's own git config keeps them off), and no upstream
+_task_make_review() {
+  local wt_path="$1" project_dir="$2" branch="$3" n="$4" head
+  if ! git -C "$project_dir" fetch -q origin "refs/pull/$n/head" < /dev/null ||
+    ! head="$(git -C "$project_dir" rev-parse -q --verify FETCH_HEAD)"; then
+    _wt_log_red "Cannot fetch pull request $n from origin" "Nothing was created"
+    return 1
+  fi
+  _task_ff "$project_dir" "$branch" "$head" "$head" || return 1
+  _task_no_hooks "$project_dir" || return 1
+  # Its own config does not exist yet, so the checkout gets the setting directly
+  if git -C "$project_dir" show-ref --verify --quiet "refs/heads/$branch"; then
+    git -C "$project_dir" -c core.hooksPath=/dev/null worktree add -q "$wt_path" "$branch"
+  else
+    git -C "$project_dir" -c core.hooksPath=/dev/null worktree add -q -b "$branch" "$wt_path" "$head"
+  fi || {
+    _wt_log_red "Cannot make the worktree of $branch" "Nothing was installed or run"
+    return 1
+  }
+  _task_no_hooks "$project_dir" "$wt_path"
+}
+
+# ----
+# _task_make_task <worktree> <name> <repo> <branch> <what> <n> — the worktree of
+# a task, by <name>-wt-new. It comes back from its branch, but not after its PR
+# was merged or closed, and not into the PR of someone else
+_task_make_task() {
+  local name="$2" project_dir="$3" branch="$4" what="$5" n="$6"
+  local prs pr_state pr_author pr_url open_url="" open_author="" ended="" ended_state=""
+  if ! prs="$(builtin cd "$project_dir" && gh pr list --head "$branch" --state all \
+    --json state,author,url --jq '.[] | "\(.state) \(.author.login) \(.url)"')"; then
+    _wt_log_red "gh could not tell whether $branch has a PR" "Nothing was created"
+    return 1
+  fi
+  while read -r pr_state pr_author pr_url; do
+    case "$pr_state" in
+      OPEN) open_url="$pr_url" open_author="$pr_author" ;;
+      MERGED | CLOSED) [ -z "$ended" ] && ended="$pr_url" ended_state="$pr_state" ;;
+    esac
+  done <<< "$prs"
+  if [ -n "$open_url" ]; then
+    _task_me "$project_dir" || return 1
+    if [ "$open_author" != "$me" ]; then
+      _wt_log_red "$branch has an open PR of $open_author" "$open_url" "Nothing was created"
+      return 1
+    fi
+  elif [ -n "$ended" ]; then
+    _wt_log_red "The PR of $branch is $(printf '%s' "$ended_state" | tr '[:upper:]' '[:lower:]')" "$ended" \
+      "Its task is not opened again; nothing was created"
+    return 1
+  fi
+  local remote="" remote_tip=""
+  # Exit 2: origin has no such branch; anything else but 0: origin did not answer
+  remote="$(git -C "$project_dir" ls-remote --exit-code origin "refs/heads/$branch" 2> /dev/null)"
+  case $? in
+    0) remote_tip="${remote%%[[:space:]]*}" ;;
+    2)
+      if [ "$what" = "Pull request $n" ]; then
+        _wt_log_red "The branch $branch of pull request $n is not on origin" "Nothing was created"
+        return 1
+      fi
+      # A remote-tracking branch that origin no longer has (deleted after its
+      # merge) is stale: wt-new must not check it out
+      if git -C "$project_dir" show-ref --verify --quiet "refs/remotes/origin/$branch" &&
+        ! git -C "$project_dir" update-ref -d "refs/remotes/origin/$branch"; then
+        _wt_log_red "Cannot remove the stale origin/$branch" "Nothing was created"
+        return 1
+      fi
+      ;;
+    *)
+      _wt_log_red "Cannot ask origin whether $branch exists" "Nothing was created"
+      return 1
+      ;;
+  esac
+  if [ -n "$remote_tip" ] && git -C "$project_dir" show-ref --verify --quiet "refs/heads/$branch" &&
+    [ "$(git -C "$project_dir" rev-parse "refs/heads/$branch")" != "$remote_tip" ]; then
+    if ! git -C "$project_dir" fetch -q origin "refs/heads/$branch" < /dev/null; then
+      _wt_log_red "Cannot fetch $branch from origin" "Nothing was created"
+      return 1
+    fi
+    _task_ff "$project_dir" "$branch" "$remote_tip" "origin/$branch" || return 1
+  fi
+  if ! "$name-wt-new" "$branch"; then
+    _wt_log_red "$name-wt-new failed; the agent was not started"
+    return 1
+  fi
+}
+
+# ----
+# _task_start <name> <repo> <agent> <prompt> <tmux> <review prompt> <words
+# prompt> [words...] — <project>-task. The first word that is not claude-<account>
+# or --any-author decides: the number or URL of an issue or PR starts or opens
+# its task (the user's own PR) or its review (somebody else's PR, or the open
+# PRs of others linked to the issue); any other words are a task in words, for
+# which the agent starts here, in the main repo, to write its issue first; its
+# prompt names claude-<account>, so that the task starts under it too.
+# After a number, claude-<account> starts instead of <agent>, and one other
+# word is the language for {lang}: a code like ru or pt-BR, else English with a
+# warning. A second word of a kind creates nothing. <tmux> is empty without a
+# tmux layout (then it prints the command that starts the agent)
+_task_start() {
+  local name="$1" project_dir="$2" agent_cmd="$3" task_prompt="$4" use_tmux="$5" review_prompt="$6"
+  local words_prompt="$7"
+  shift 7
+  local word n arg="" text="" lang="" lang_word="" lang_given=false account="" any_author=false me="" filled
+  local usage="Usage: $name-task <issue> [<language>] [claude-<account>] [--any-author] | $name-task <task in words>"
+  for word in "$@"; do
+    case "$word" in
+      --any-author)
+        if [ "$any_author" = true ]; then
+          _wt_log_red "$usage" "Only one --any-author"
+          return 1
+        fi
+        any_author=true
+        continue
+        ;;
+      claude-*)
+        if [ -n "$account" ]; then
+          _wt_log_red "$usage" "Only one claude-<account>: $account, $word"
+          return 1
+        fi
+        account="$word"
+        continue
+        ;;
+    esac
+    n="${word##*/issues/}"
+    n="${n##*/pull/}"
+    case "$n" in
+      '' | *[!0-9]*) n="" ;;
+    esac
+    if [ -n "$text" ] || { [ -z "$arg" ] && [ -z "$n" ]; }; then
+      text="${text:+$text }$word"
+    elif [ -z "$arg" ]; then
+      arg="$word"
+    elif [ -n "$n" ]; then
+      _wt_log_red "$usage" "Only one <issue>: $arg, $word"
+      return 1
+    elif [ "$lang_given" = true ]; then
+      _wt_log_red "$usage" "Only one <language>: $lang_word, $word"
+      return 1
+    else
+      lang_word="$word"
+      lang_given=true
+    fi
+  done
+  if [ -z "$arg" ] && [ -z "$text" ]; then
+    _wt_log_red "$usage" "Give an issue or PR (number or URL), or the task in words"
+    return 1
+  fi
+  if [ -n "$account" ]; then
+    # It is typed into a shell later, so only a plain command name passes
+    case "${account#claude-}" in
+      '' | *[!A-Za-z0-9_-]*)
+        _wt_log_red "$usage" "Not a Claude account: $account" "<account> has only letters, digits, _ and -"
+        return 1
+        ;;
+    esac
+    # Any such command counts: a generated account or a function of the user's own
+    if ! command -v "$account" > /dev/null 2>&1; then
+      _wt_log_red "No command $account in this shell" "Claude accounts: CLAUDE_ACCOUNT_<N>_NAME in config.sh"
+      return 1
+    fi
+    agent_cmd="$account"
+  fi
+  if [ -n "$text" ]; then
+    # A task in words: the agent talks about its issue here and creates it after
+    # the user's yes, then starts it by its number. The words are one argument,
+    # never shell code; nothing is made in the main repo. The account is named
+    # for the task's start, like a language without {lang}
+    _task_fill "$words_prompt" "$text"
+    _task_add "$words_prompt" "Claude account" "$account"
+    _wt_log_green "The agent writes the issue first, here" "Nothing is made in the main repo; after your yes" \
+      "it creates the issue and starts $name-task <number>"
+    (builtin cd "$project_dir" && eval "$agent_cmd \"\$filled\"")
+    return
+  fi
+  if [ "$lang_given" = true ]; then
+    if _task_is_lang "$lang_word"; then
+      lang="$lang_word"
+    else
+      _task_warn "Not a language code: $lang_word" "The chat stays in English (codes: ru, ua, pt-BR)"
+    fi
+  fi
+  if ! command -v gh > /dev/null 2>&1; then
+    _wt_log_red "$name-task needs gh (GitHub CLI)"
+    return 1
+  fi
+  n="${arg##*/issues/}"
+  n="${n##*/pull/}"
+  local info issue_url issue_state author login by what branch pr_info pr_state
+  # Only these fields are read, and the login is only printed: title and body
+  # never reach the shell. Issues and pull requests share their numbers
+  if ! info="$(builtin cd "$project_dir" && gh api "repos/{owner}/{repo}/issues/$n" \
+    --jq '[.html_url, .state, .author_association, .user.login] | join(" ")')"; then
+    _wt_log_red "gh could not read issue $n" "Is gh signed in? See: gh auth status"
+    return 1
+  fi
+  read -r issue_url issue_state author login <<< "$info"
+  by="$login"
+  case "$issue_url" in
+    */issues/"$n") what="Issue $n" ;;
+    */pull/"$n") what="Pull request $n" ;;
+    *)
+      _wt_log_red "GitHub gave no issue or pull request $n"
+      return 1
+      ;;
+  esac
+  if [ "$arg" != "$n" ] && [ "$arg" != "$issue_url" ]; then
+    _wt_log_red "Not an issue or PR of this project's repo" "expected: $issue_url"
+    return 1
+  fi
+  if [ "$what" = "Issue $n" ] && [ "$issue_state" != open ]; then
+    _wt_log_red "Issue $n is $issue_state"
+    return 1
+  fi
+  case "$author" in
+    OWNER | MEMBER | COLLABORATOR) ;;
+    *)
+      if [ "$any_author" != true ]; then
+        _wt_log_red "The author of $what is outside the repo" "$login ($author)" "$issue_url" \
+          "Read it first; --any-author takes it anyway"
+        return 1
+      fi
+      ;;
+  esac
+  [ "$any_author" = true ] || _task_authors "$project_dir" "$what" "issues/$n/comments" || return 1
+  local found
+  branch="issue-$n"
+  if [ "$what" = "Pull request $n" ]; then
+    if ! pr_info="$(builtin cd "$project_dir" && gh pr view "$n" --json state,headRefName \
+      --jq '[.state, .headRefName] | join(" ")')"; then
+      _wt_log_red "gh could not read pull request $n" "Is gh signed in? See: gh auth status"
+      return 1
+    fi
+    read -r pr_state branch <<< "$pr_info"
+    case "$pr_state" in
+      OPEN) ;;
+      *)
+        _wt_log_red "Pull request $n is $(printf '%s' "$pr_state" | tr '[:upper:]' '[:lower:]')" "$issue_url" \
+          "It is not opened again"
+        return 1
+        ;;
+    esac
+    _task_me "$project_dir" || return 1
+    if [ "$by" != "$me" ]; then
+      # Somebody else's PR: its review, which reads its reviews too
+      [ "$any_author" = true ] || _task_authors "$project_dir" "$what" "pulls/$n/reviews" "pulls/$n/comments" ||
+        return 1
+      _task_fill "$review_prompt" "$issue_url"
+      _task_open "$name" "$project_dir" "$agent_cmd" "$use_tmux" review "$what" "$issue_url" "review-$n" "$filled" \
+        _task_make_review "$project_dir" "review-$n" "$n"
+      return
+    fi
+    # The user's own PR leads into its task: the worktree of its head branch,
+    # whose name is a name of a worktree, a session and a branch here
+    case "$branch" in
+      '' | -* | *[!A-Za-z0-9._/-]*)
+        _wt_log_red "The branch of pull request $n has an unusual name" "$branch" "Nothing was created"
+        return 1
+        ;;
+    esac
+  else
+    # An open task of the issue is opened again before anything else is asked
+    _task_locate "$project_dir" "$branch" || return 1
+    if [ -z "$found" ]; then
+      # Open PRs of others that GitHub links to the issue (as by "closes #42"):
+      # the task is being done there, so only their review starts, as one set.
+      # Only those of this repo count; the others are named
+      local linked pr_n pr_login pr_assoc pr_url first="" review_url="" elsewhere=""
+      if ! linked="$(builtin cd "$project_dir" && gh api graphql -F owner='{owner}' -F repo='{repo}' \
+        -F n="$n" -f query='query($owner: String!, $repo: String!, $n: Int!) {
+          repository(owner: $owner, name: $repo) { issue(number: $n) {
+            closedByPullRequestsReferences(first: 50, includeClosedPrs: false) {
+              nodes { number state url authorAssociation author { login } } } } } }' \
+        --jq '.data.repository.issue.closedByPullRequestsReferences.nodes[] | select(.state == "OPEN") |
+          "\(.number) \(.author.login) \(.authorAssociation) \(.url)"')"; then
+        _wt_log_red "gh could not read the PRs linked to issue $n" "Is gh signed in? See: gh auth status"
+        return 1
+      fi
+      while read -r pr_n pr_login pr_assoc pr_url; do
+        [ -n "$pr_n" ] || continue
+        case "$pr_url" in
+          "${issue_url%/issues/*}/pull/$pr_n") ;;
+          *)
+            elsewhere="${elsewhere:+$elsewhere }$pr_url"
+            continue
+            ;;
+        esac
+        _task_me "$project_dir" || return 1
+        [ "$pr_login" = "$me" ] && continue
+        case "$pr_assoc" in
+          OWNER | MEMBER | COLLABORATOR) ;;
+          *)
+            if [ "$any_author" != true ]; then
+              _wt_log_red "A PR linked to issue $n is by an author outside the repo" "$pr_login ($pr_assoc)" \
+                "$pr_url" "Read it first; --any-author takes it anyway"
+              return 1
+            fi
+            ;;
+        esac
+        # Its comments and reviews count as those of a PR given by its number
+        [ "$any_author" = true ] || _task_authors "$project_dir" "pull request $pr_n" "issues/$pr_n/comments" \
+          "pulls/$pr_n/reviews" "pulls/$pr_n/comments" || return 1
+        [ -z "$first" ] && first="$pr_n"
+        review_url="${review_url:+$review_url }$pr_url"
+      done <<< "$(printf '%s\n' "$linked" | sort -n)"
+      [ -z "$elsewhere" ] || _task_warn "PRs of other repos are linked to issue $n: $elsewhere" "They are not reviewed here"
+      if [ -n "$first" ]; then
+        _task_warn "Issue $n is already being done: $review_url" "Only the review starts, no task of your own"
+        _task_fill "$review_prompt" "$review_url"
+        _task_open "$name" "$project_dir" "$agent_cmd" "$use_tmux" review "Pull request $first" "$review_url" \
+          "review-$first" "$filled" _task_make_review "$project_dir" "review-$first" "$first"
+        return
+      fi
+    fi
+  fi
+  _task_fill "$task_prompt" "$issue_url"
+  _task_open "$name" "$project_dir" "$agent_cmd" "$use_tmux" task "$what" "$issue_url" "$branch" "$filled" \
+    _task_make_task "$name" "$project_dir" "$branch" "$what" "$n"
 }
 
 # ----
