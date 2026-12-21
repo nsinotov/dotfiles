@@ -246,7 +246,8 @@ for text in "authors of its comments" "told apart by their form" "{lang}" "a wro
   "Inside tmux it switches there" "comes back from its branch" "moved fast-forward" "a merged or closed PR" \
   "an open PR of someone else" "has diverged from origin's" "review-<n>" "nothing is installed" "with a warning" \
   "stale origin/issue-<n>" "last commit origin does not have" "could not be fetched from origin" \
-  "the merged PR and opens nothing" "is taken as the account" "first word is a number" "same language and account" "the agent is told" "reviews and review comments" "ends in [bot]" "its own git config" "extensions.worktreeConfig"; do
+  "the merged PR and opens nothing" "is taken as the account" "first word is a number" "same language and account" "the agent is told" "reviews and review comments" "ends in [bot]" "its own git config" "extensions.worktreeConfig" \
+  "--setting-sources user" "review-<n> whose PR is merged or closed" "a review whose PR is open"; do
   [[ "$task_docs" == *"$text"* ]] || die "dotfiles acme-task or acme-task-clean does not say: $text"
   [[ "$task_help" == *"$text"* ]] || die "--help of acme-task or acme-task-clean does not say: $text"
 done
@@ -391,7 +392,7 @@ Claude account: claude-work" ] || die "$shell: the account was not put on a line
   # off through its own git config, and the printed command starts the agent
   out="$(GH_ISSUE="https://github.com/acme/core/pull/42 open MEMBER someone" task_start "$shell" 42)" ||
     die "$shell: acme-task 42 failed for somebody else's PR: $out"
-  [[ "$out" == *"(nothing was installed or run there):"*"cd '$wt_root/acme-review-42' && claude 'Review https://github.com/acme/core/pull/42 '"* ]] ||
+  [[ "$out" == *"(nothing was installed or run there):"*"cd '$wt_root/acme-review-42' && claude --setting-sources user 'Review https://github.com/acme/core/pull/42 '"* ]] ||
     die "$shell: the command for the review is not printed: $out"
   [ "$(git -C "$wt_root/acme-review-42" config --worktree --get core.hooksPath)" = /dev/null ] ||
     die "$shell: the review folder has no core.hooksPath of its own"

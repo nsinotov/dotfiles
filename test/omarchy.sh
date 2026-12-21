@@ -522,8 +522,8 @@ cat > "$HOME/path-a/ci-agent" <<'AGENT'
 printf '%s\n%s\n%s' "$PWD" "$#" "$1" > "$HOME/agent.new"
 mv "$HOME/agent.new" "$HOME/agent"
 AGENT
-# A Claude account: ci-agent that also records its own name
-printf '#!/bin/sh\necho claude-ci > "$HOME/account"\nexec ci-agent "$@"\n' > "$HOME/path-a/claude-ci"
+# A Claude account: ci-agent that also records its own name and all its arguments
+printf '#!/bin/sh\necho claude-ci > "$HOME/account"\nprintf "%%s\\n" "$@" > "$HOME/account-args"\nexec ci-agent "$@"\n' > "$HOME/path-a/claude-ci"
 chmod +x "$HOME/path-a/show-args" "$HOME/path-a/ci-agent" "$HOME/path-a/claude-ci"
 echo 'ci-local() { cd ~; }' > "$HOME/.config/dotfiles/local/ci.sh"
 echo 'touch "$HOME/hook-sourced"' > "$HOME/.config/dotfiles/local/install.sh"
@@ -1142,6 +1142,15 @@ grep -q 'Review opened again, agent started' "$LOG" && grep -q 'Pull request 5: 
   die "acme-task 5 did not say that the review was opened again: $(cat "$LOG")"
 eventually agent_ran || die "the agent did not start again for the review of PR 5"
 rm "$HOME/agent"
+# Claude starts a review with the user's settings only: the PR's own .claude/settings*.json
+# (its project hooks among them) are its content, never loaded. Another agent gets no option
+task_bash "acme-task 5 claude-ci" > "$LOG" 2>&1 || die "acme-task 5 claude-ci failed for an open review"
+eventually agent_ran || die "claude-ci did not start for the review of PR 5"
+[ "$(cat "$HOME/account-args")" = "--setting-sources
+user
+$(expected_review https://github.com/acme/core/pull/5)" ] ||
+  die "Claude started the review without --setting-sources user: $(cat "$HOME/account-args")"
+rm "$HOME/agent" "$HOME/account" "$HOME/account-args"
 # Not taken: a merged PR of somebody else, and an author from outside the repo
 issue 38 closed MEMBER https://github.com/acme/core/pull/38
 echo '{"state": "MERGED", "headRefName": "y"}' > "$GH_DATA/pr-view-38.json"
@@ -1291,9 +1300,25 @@ git -C "$HOME/acme/core" worktree add -q "$HOME/acme/acme-feature" -b feature or
 merged feature "$(tip feature)"
 git -C "$HOME/acme/core" worktree add -q "$HOME/acme/other-issue-10" -b issue-10 origin/main
 merged issue-10 "$(tip issue-10)"
+# Reviews, as acme-task makes them: a worktree review-<n> from the PR's head, no upstream, its
+# .task/ ignored. Removed when the PR is merged or closed; kept while it is open, with
+# untracked files, or when it runs in its tmux session
+review_wt() {
+  git -C "$HOME/acme/core" worktree add -q "$HOME/acme/acme-review-$1" -b "review-$1" origin/main
+  git -C "$HOME/acme/acme-review-$1" commit -q --allow-empty -m "the PR's commit"
+  mkdir "$HOME/acme/acme-review-$1/.task"
+  echo "look 1" > "$HOME/acme/acme-review-$1/.task/notes.md"
+  printf '{"state": "%s", "headRefName": "feature-%s"}\n' "$2" "$1" > "$GH_DATA/pr-view-$1.json"
+}
+review_wt 50 MERGED
+review_wt 51 CLOSED
+review_wt 52 OPEN
+review_wt 53 MERGED
+touch "$HOME/acme/acme-review-53/notes"
+tmux new-session -d -s acme-review-50 -c "$HOME/acme/acme-review-50"
 # all_there <case> — every worktree is still there
 all_there() {
-  for wt in issue-1 issue-2 issue-6 issue-7 issue-8 issue-9 issue-11 feature; do
+  for wt in issue-1 issue-2 issue-6 issue-7 issue-8 issue-9 issue-11 feature review-50 review-51 review-52 review-53; do
     [ -d "$HOME/acme/acme-$wt" ] || die "$1 removed acme-$wt"
   done
 }
@@ -1320,7 +1345,8 @@ all_there "acme-task-clean without origin"
 task_bash "acme-task-clean --dry-run" > "$LOG" 2>&1 || die "acme-task-clean --dry-run failed"
 all_there "acme-task-clean --dry-run"
 for line in "  issue-1" "  issue-6" "  issue-9" "  issue-2  no merged PR" "  issue-7  uncommitted or untracked files" \
-  "  issue-8  commits that are not in its merged PR" "  issue-11  the last commit of its merged PR is not on origin"; do
+  "  issue-8  commits that are not in its merged PR" "  issue-11  the last commit of its merged PR is not on origin" \
+  "  review-50" "  review-51" "  review-52  its PR is open" "  review-53  uncommitted or untracked files"; do
   grep -qxF "$line" "$LOG" || die "the dry run does not list: $line"
 done
 if grep -e feature -e issue-10 "$LOG"; then die "a worktree that is no task is listed"; fi
@@ -1341,6 +1367,17 @@ for n in 1 6; do
   git -C "$HOME/origin.git" rev-parse -q --verify "issue-$n" > /dev/null || die "the branch issue-$n on GitHub was deleted"
 done
 if tmux has-session -t =acme-issue-1 2> /dev/null; then die "the merged task 1 kept its session"; fi
+for n in 50 51; do
+  [ ! -e "$HOME/acme/acme-review-$n" ] || die "the review of the finished PR $n kept its worktree"
+  if git -C "$HOME/acme/core" rev-parse -q --verify "review-$n" > /dev/null; then die "the review of PR $n kept its branch"; fi
+done
+if tmux has-session -t =acme-review-50 2> /dev/null; then die "the review of the merged PR 50 kept its session"; fi
+for n in 52 53; do
+  [ -d "$HOME/acme/acme-review-$n" ] || die "the review of PR $n was removed"
+  git -C "$HOME/acme/core" rev-parse -q --verify "review-$n" > /dev/null || die "the branch of the review of PR $n was deleted"
+done
+grep -qF "$HOME/acme/core: gh pr view 50 --json state" "$GH_DATA/calls" ||
+  die "gh was not asked for the state of the reviewed PR in the project's repo"
 for n in 2 7 8 9 11; do
   [ -d "$HOME/acme/acme-issue-$n" ] || die "the task $n was removed"
   git -C "$HOME/acme/core" rev-parse -q --verify "issue-$n" > /dev/null || die "the branch of the task $n was deleted"
@@ -1348,7 +1385,7 @@ done
 tmux has-session -t =acme-issue-2 2> /dev/null || die "the session of the kept task 2 was closed"
 grep -qxF "  issue-9  this command runs in its tmux session" "$LOG" || die "the own session is not named as the reason"
 [ -d "$HOME/acme/acme-feature" ] && [ -d "$HOME/acme/other-issue-10" ] || die "a worktree that is no task was removed"
-pass "merged tasks removed with their .task/, also after a squash merge; the kept ones named with the reason"
+pass "merged tasks and the reviews of merged or closed PRs removed with their .task/, also after a squash merge; the kept ones named with the reason"
 
 task_bash "acme-task-clean --yes" > "$LOG" 2>&1 || die "acme-task-clean --yes failed"
 if grep -qF '[y/N]' "$LOG"; then die "acme-task-clean --yes asked"; fi

@@ -687,6 +687,8 @@ WTDONE_END
       "detail:get a review in the worktree review-<n> from the PR's head: nothing is installed, copied or run there, git hooks stay off" \
       "detail:there through its own git config (extensions.worktreeConfig is turned on once in the repo's local config), and the agent is told" \
       "detail:to only read the code (by the default prompt, or by a slash command prompt that tells the cases apart)." \
+      "detail:Claude (claude or a claude-<name> account) starts there with --setting-sources user: only your own and the managed" \
+      "detail:settings load, never the PR's .claude/settings*.json, so its project hooks don't run." \
       "detail:Not taken, and named: a merged or closed PR, an open PR of someone else on the branch, a local branch that has diverged from origin's." \
       "detail:A stale origin/issue-<n> that origin no longer has is dropped. The command makes and runs nothing in the main repo." \
       "detail:A task in words starts its task in the same language and account: a claude-<name> word in it is taken as the account," \
@@ -726,7 +728,9 @@ copied or run there, git hooks stay off there through its own git config
 (extensions.worktreeConfig is turned on once in the repo's local config), the
 branch has no upstream, and the agent is told to only
 read the code (by the default prompt, or by a slash command prompt that tells
-the cases apart).
+the cases apart). Claude (claude or a claude-<name> account) starts there with
+--setting-sources user: only your own and the managed settings load, never the
+PR's .claude/settings*.json, so its project hooks don't run.
 Not taken, and named: a merged or closed PR, an open PR of someone else on
 the branch, and a local branch that has diverged from origin's.
 A stale origin/issue-<n> that origin no longer has is dropped.
@@ -763,12 +767,14 @@ HELP
 
 TASKEOF
 
-    emit_doc "Remove the tasks whose pull request is merged" "[--dry-run] [--yes]" \
+    emit_doc "Remove the tasks whose pull request is merged, and the finished reviews" "[--dry-run] [--yes]" \
       "arg:--dry-run  Only list what would be removed and what is kept" \
       "arg:--yes      Remove without the question" \
-      "detail:Removes the worktree, tmux session and local branch of each merged ${name}-task (issue-<n>) through ${name}-wt-done." \
+      "detail:Removes the worktree, tmux session and local branch of each merged ${name}-task (issue-<n>) through ${name}-wt-done," \
+      "detail:and of each review-<n> whose PR is merged or closed (its commits are the PR's)." \
       "detail:Keeps, with the reason: uncommitted or untracked files, commits not in the merged PR, no merged PR, its own session," \
-      "detail:and a merged PR whose last commit origin does not have or could not be fetched from origin (from the PR's ref)." \
+      "detail:a merged PR whose last commit origin does not have or could not be fetched from origin (from the PR's ref)," \
+      "detail:and a review whose PR is open." \
       "detail:Without gh, or when GitHub does not answer, it removes nothing." \
       "detail:The branch on GitHub is not touched; ${name}-task for that issue then names the merged PR and opens nothing." \
       "detail:.task/ goes with the worktree: what must last belongs in the PR, an issue or the docs." \
@@ -780,19 +786,21 @@ ${name}-task-clean() {
     cat <<'HELP'
 Usage: ${name}-task-clean [--dry-run] [--yes]
 
-Remove the ${name} tasks whose pull request is merged: the worktree, the tmux
-session and the local branch of each worktree that ${name}-task made
-(branch issue-<n>), through ${name}-wt-done, after one question that lists
-them. Merged means: GitHub has a merged PR of the branch, and the local branch
-has no commit that the PR lacks, also after a squash merge. The branch on
+Remove the ${name} tasks whose pull request is merged, and the finished
+reviews: the worktree, the tmux session and the local branch of each worktree
+that ${name}-task made (branch issue-<n>, or review-<n> for a review), through
+${name}-wt-done, after one question that lists them. Merged means: GitHub has
+a merged PR of the branch, and the local branch has no commit that the PR
+lacks, also after a squash merge. A review is finished: the
+review-<n> whose PR is merged or closed (its commits are the PR's). The branch on
 GitHub is not touched; ${name}-task for that issue then names
 the merged PR and opens nothing.
 
 Kept, each with the reason: a worktree with uncommitted or untracked files, a
 branch with commits that are not in its merged PR, a task without a merged PR,
 a merged PR whose last commit origin does not have or that
-could not be fetched from origin, and the task whose tmux session this runs
-in. A last commit that is not local is fetched from the PR's ref on origin.
+could not be fetched from origin, a review whose PR is open,
+and the task or review whose tmux session this runs in. A last commit that is not local is fetched from the PR's ref on origin.
 Without gh, or when GitHub does not answer, nothing is removed.
 
 .task/ is ignored by git and goes with the worktree: what must last belongs in

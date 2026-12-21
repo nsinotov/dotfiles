@@ -281,6 +281,11 @@ _task_open() {
   wt_path="$(dirname "$project_dir")/$session_name"
   if [ "$kind" = review ]; then
     label=Review started="Review started; nothing was installed or run" note=" (nothing was installed or run there)"
+    # Claude reads only the user's settings there (and the managed ones): the PR's own
+    # .claude/settings*.json, its project hooks among them, are the PR's content
+    case "${agent_cmd%% *}" in
+      claude | claude-*) agent_cmd="$agent_cmd --setting-sources user" ;;
+    esac
   fi
   _task_locate "$project_dir" "$branch" || return 1
   if [ -n "$found" ]; then
@@ -676,13 +681,14 @@ _task_clean() {
     return 1
   fi
   local list line wt="" main_wt="" prefix="" branch tip heads number head contained missing unfetched current="" answer failed=0
-  local tasks=() remove=() kept=()
+  local tasks=() reviews=() remove=() kept=() pr_state
   if ! list="$(git -C "$project_dir" worktree list --porcelain)"; then
     _wt_log_red "Cannot list the worktrees of the main repo" "$project_dir"
     return 1
   fi
-  # Tasks are the worktrees <name>-issue-<n> on their branch issue-<n>; the
-  # first entry is the main repo, whose path as git prints it gives the prefix
+  # Tasks are the worktrees <name>-issue-<n> on their branch issue-<n>, reviews
+  # the worktrees <name>-review-<n> on review-<n>; the first entry is the main
+  # repo, whose path as git prints it gives the prefix
   while IFS= read -r line; do
     case "$line" in
       "worktree "*)
@@ -697,6 +703,13 @@ _task_clean() {
         case "${branch#issue-}" in
           '' | *[!0-9]*) ;;
           *) [ "$wt" = "$prefix$branch" ] && tasks+=("$branch") ;;
+        esac
+        ;;
+      "branch refs/heads/review-"*)
+        branch="${line#branch refs/heads/}"
+        case "${branch#review-}" in
+          '' | *[!0-9]*) ;;
+          *) [ "$wt" = "$prefix$branch" ] && reviews+=("$branch") ;;
         esac
         ;;
     esac
@@ -753,8 +766,28 @@ _task_clean() {
       kept+=("$branch  commits that are not in its merged PR")
     fi
   done
+  # A review is done when its PR is merged or closed; its commits are the PR's
+  for branch in "${reviews[@]}"; do
+    if [ "$current" = "$name-$branch" ]; then
+      kept+=("$branch  this command runs in its tmux session")
+      continue
+    fi
+    if [ -n "$(git -C "$prefix$branch" status --porcelain --untracked-files=normal \
+      --ignore-submodules=none 2>&1)" ]; then
+      kept+=("$branch  uncommitted or untracked files")
+      continue
+    fi
+    if ! pr_state="$(builtin cd "$project_dir" && gh pr view "${branch#review-}" --json state --jq .state)"; then
+      _wt_log_red "GitHub did not answer about pull request ${branch#review-}" "Nothing was removed"
+      return 1
+    fi
+    case "$pr_state" in
+      MERGED | CLOSED) remove+=("$branch") ;;
+      *) kept+=("$branch  its PR is open") ;;
+    esac
+  done
   if [ ${#remove[@]} -gt 0 ]; then
-    printf 'Merged, to be removed (worktree, tmux session, local branch):\n'
+    printf 'Done, to be removed (worktree, tmux session, local branch):\n'
     printf '  %s\n' "${remove[@]}"
   fi
   if [ ${#kept[@]} -gt 0 ]; then
@@ -762,12 +795,12 @@ _task_clean() {
     printf '  %s\n' "${kept[@]}"
   fi
   if [ ${#remove[@]} -eq 0 ]; then
-    _wt_log_green "No merged task to remove"
+    _wt_log_green "No merged task or finished review to remove"
     return 0
   fi
   [ "$dry_run" = true ] && return 0
   if [ "$yes" != true ]; then
-    printf 'Remove %s merged task(s)? Their .task/ goes too. [y/N] ' "${#remove[@]}"
+    printf 'Remove %s merged task(s) and finished review(s)? Their .task/ goes too. [y/N] ' "${#remove[@]}"
     read -r answer
     case "$answer" in
       y | Y) ;;
