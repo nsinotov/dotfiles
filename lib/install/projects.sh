@@ -121,11 +121,13 @@ wt_before_done="${WT_BEFORE_DONE:-}"
 # A CLAUDE_TASK_PROMPT that is a slash command serves all three (an
 # orchestrator tells them apart); any other replaces only the task's, so that
 # the review and the task in words keep the defaults that tell the agent to
-# run nothing and to change no file. The prompt for words names <project>-task.
+# run nothing and to change no file. The prompt for words has <project>-task run
+# in the interactive shell: the shell of an agent's tool may lack the functions
+# whose names start with an underscore, which the command calls.
 task_lang='Talk to me in the language whose code is "{lang}", in English when it is empty.'
 task_prompt="Read the GitHub issue {url} and the code it concerns. Ask me about anything unclear, then write a plan and wait for my approval before you change anything. $task_lang"
 review_prompt="Review the GitHub pull request {url} (several are one set). Its code is here only to be read: install, build and run nothing. Tell me what it does, how it works and what is risky, and post nothing on GitHub without my approval. $task_lang"
-words_prompt_tpl="This is a task in my words: {url}. Write a short GitHub issue for it, in my terms and adding nothing, show me its title and body, and wait for my yes. Then create it with gh issue create and start it with @TASK@ <number>, adding the code of the language we talk in (none for English) and the claude-<account> word of the line \"Claude account:\", if there is one. Change no file here. Talk to me in the language of my words."
+words_prompt_tpl="This is a task in my words: {url}. Write a short GitHub issue for it, in my terms and adding nothing, show me its title and body, and wait for my yes. Then create it with gh issue create and start it through my interactive shell, as other shells may lack parts of the command: \"\$SHELL\" -ic \"@TASK@ <number>\". Add inside the quotes only the code of the language we talk in (none for English) and the claude-<account> word of the line \"Claude account:\", if there is one. Change no file here. Talk to me in the language of my words."
 case "${CLAUDE_TASK_PROMPT:-}" in
   '') ;;
   /*)

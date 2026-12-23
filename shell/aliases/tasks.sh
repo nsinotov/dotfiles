@@ -63,22 +63,45 @@ _task_worktree() {
 }
 
 # ----
+# _task_at_prompt <pane> — whether the pane shows the prompt of a shell: the
+# foreground of its terminal is one shell and nothing else. The name of the
+# command alone does not tell: a script, or sh -c <command>, is named sh too
+_task_at_prompt() {
+  local tty stat cmd args count=0
+  tty="$(tmux display-message -p -t "$1" '#{pane_tty}')"
+  [ -n "$tty" ] || return 1
+  while read -r stat cmd args; do
+    case "$stat" in
+      *+*) ;; # in the foreground
+      *) continue ;;
+    esac
+    count=$((count + 1))
+    cmd="${cmd##*/}"
+    case "${cmd#-}" in
+      sh | bash | zsh | dash | ksh | fish) ;;
+      *) return 1 ;;
+    esac
+    # Anything but options is a script or a command
+    case " $args" in
+      *" "[!-]*) return 1 ;;
+    esac
+  done <<< "$(ps -t "${tty#/dev/}" -o stat= -o args=)"
+  [ "$count" -eq 1 ]
+}
+
+# ----
 # _task_agent <session> <worktree> <agent> <prompt> <check> — start the agent in
 # the window agent of the session, added when it has none. With <check> true a
-# window that runs anything but a shell, such as an agent, gets no keys: status 2
+# window that shows no shell prompt, as one with an agent, gets no keys: status 2
 _task_agent() {
   local session_name="$1" wt_path="$2" agent_cmd="$3" task_prompt="$4" check="$5"
-  local pane running prompt_file quoted_file tries=0
+  local pane prompt_file quoted_file tries=0
   pane="$(tmux list-panes -t "=$session_name:=agent" -F '#{pane_id}' 2> /dev/null | head -n 1)"
   if [ -z "$pane" ]; then
     pane="$(tmux new-window -d -P -F '#{pane_id}' -t "=$session_name:" -n agent -c "$wt_path")"
     _tmux_resurrect_save
   elif [ "$check" = true ]; then
-    running="$(tmux display-message -p -t "$pane" '#{pane_current_command}')"
-    case "${running#-}" in
-      sh | bash | zsh | dash | ksh | fish) ;;
-      *) return 2 ;;
-    esac
+    _task_at_prompt "$pane" || return 2
   fi
   if [ -z "$pane" ]; then
     _wt_log_red "No tmux window for the agent" "session: $session_name"

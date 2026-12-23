@@ -949,6 +949,17 @@ if tmux capture-pane -p -t "=acme-issue-1:=agent" | grep -q ci-agent; then die "
 grep -qxF "tmux switch-client -t =acme-issue-1" "$CALLS" || die "acme-task 1 did not switch to the session: $(cat "$CALLS")"
 tmux list-windows -t =acme-issue-1 -F '#{window_active} #{window_name}' | grep -qx '1 agent' ||
   die "acme-task 1 did not show the window agent"
+script_runs() { [[ "$(tmux capture-pane -p -t "=acme-issue-1:=agent")" == *script-runs* ]]; }
+# An agent that is a shell script has the name of a shell, also while it waits
+# for input itself
+for body in 'sleep 60; :' 'read -r line'; do
+  printf '#!/bin/sh\necho script-runs\n%s\n' "$body" > "$TMP/script-agent"
+  chmod +x "$TMP/script-agent"
+  tmux respawn-pane -k -t "=acme-issue-1:=agent" "$TMP/script-agent"
+  eventually script_runs || die "the script did not start in the window agent"
+  task_bash "acme-task 1" > "$LOG" 2>&1 || die "acme-task 1 failed next to a running script"
+  grep -q 'Something runs there already' "$LOG" || die "acme-task 1 takes a running shell script ($body) for a prompt"
+done
 # Its session is gone: it is laid out again, and the agent starts
 tmux kill-session -t =acme-issue-1
 task_bash "acme-task 1" > "$LOG" 2>&1 || die "acme-task 1 failed for an open task without its session"

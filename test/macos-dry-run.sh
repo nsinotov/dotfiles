@@ -258,8 +258,8 @@ grep -qF "wait for my approval before you change anything. Talk to me in the lan
 grep -qF "    'Review the GitHub pull request {url} (several are one set). Its code is here only to be read: install, build and run nothing." \
   "$project_acme" || die "the default review prompt is missing"
 grep -qF "'This is a task in my words: {url}. Write a short GitHub issue for it" "$project_acme" &&
-  grep -qF "start it with acme-task <number>, adding the code of the language we talk in (none for English) and the claude-<account> word of the line \"Claude account:\", if there is one. Change no file here." "$project_acme" ||
-  die "the default prompt for a task in words is missing or does not name acme-task"
+  grep -qF "start it through my interactive shell, as other shells may lack parts of the command: \"\$SHELL\" -ic \"acme-task <number>\". Add inside the quotes only the code of the language we talk in (none for English) and the claude-<account> word of the line \"Claude account:\", if there is one. Change no file here." "$project_acme" ||
+  die "the default prompt for a task in words is missing or does not start acme-task through the interactive shell"
 grep -qF 'tmux kill-session -t "=$session_name"' "$project_acme" || die "wt-done closes a session by a prefix of its name"
 pass "docs, --help, default agent and prompt"
 
