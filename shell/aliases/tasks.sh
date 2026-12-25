@@ -63,6 +63,18 @@ _task_worktree() {
 }
 
 # ----
+# _task_wt_path <name> <repo> <worktree name> — where the project's worktree of
+# that name is, or goes. Project files generated before PROJECT_<N>_WT_DIR
+# existed have no function for it: their worktrees are next to the main repo
+_task_wt_path() {
+  if command -v "_$1_wt_path" > /dev/null 2>&1; then
+    "_$1_wt_path" "$3"
+  else
+    printf '%s\n' "$(dirname "$2")/$1-$3"
+  fi
+}
+
+# ----
 # _task_at_prompt <pane> — whether the pane shows the prompt of a shell: the
 # foreground of its terminal is one shell and nothing else. The name of the
 # command alone does not tell: a script, or sh -c <command>, is named sh too
@@ -301,7 +313,7 @@ _task_open() {
   local make="$1" found label=Task started="Agent started" note="" check=true session_name wt_path
   shift
   session_name="$name-${branch//\//-}"
-  wt_path="$(dirname "$project_dir")/$session_name"
+  wt_path="$(_task_wt_path "$name" "$project_dir" "${branch//\//-}")"
   if [ "$kind" = review ]; then
     label=Review started="Review started; nothing was installed or run" note=" (nothing was installed or run there)"
     # Claude reads only the user's settings there (and the managed ones): the PR's own
@@ -703,7 +715,7 @@ _task_clean() {
     _wt_log_red "$name-task-clean needs gh (GitHub CLI)" "Nothing was removed"
     return 1
   fi
-  local list line wt="" main_wt="" prefix="" branch tip heads number head contained missing unfetched current="" answer failed=0
+  local list line wt="" main_wt="" prefix="" dir_prefix="" branch tip heads number head contained missing unfetched current="" answer failed=0
   local tasks=() reviews=() remove=() kept=() pr_state
   if ! list="$(git -C "$project_dir" worktree list --porcelain)"; then
     _wt_log_red "Cannot list the worktrees of the main repo" "$project_dir"
@@ -711,7 +723,11 @@ _task_clean() {
   fi
   # Tasks are the worktrees <name>-issue-<n> on their branch issue-<n>, reviews
   # the worktrees <name>-review-<n> on review-<n>; the first entry is the main
-  # repo, whose path as git prints it gives the prefix
+  # repo, whose path as git prints it gives the prefix. Those in WT_DIR have its
+  # path, also with symlinks resolved, as their prefix
+  if command -v "_${name}_wt_dir" > /dev/null 2>&1; then
+    dir_prefix="$(builtin cd "$("_${name}_wt_dir")" 2> /dev/null && pwd -P)/$name-"
+  fi
   while IFS= read -r line; do
     case "$line" in
       "worktree "*)
@@ -725,14 +741,14 @@ _task_clean() {
         branch="${line#branch refs/heads/}"
         case "${branch#issue-}" in
           '' | *[!0-9]*) ;;
-          *) [ "$wt" = "$prefix$branch" ] && tasks+=("$branch") ;;
+          *) { [ "$wt" = "$prefix$branch" ] || [ "$wt" = "$dir_prefix$branch" ]; } && tasks+=("$branch") ;;
         esac
         ;;
       "branch refs/heads/review-"*)
         branch="${line#branch refs/heads/}"
         case "${branch#review-}" in
           '' | *[!0-9]*) ;;
-          *) [ "$wt" = "$prefix$branch" ] && reviews+=("$branch") ;;
+          *) { [ "$wt" = "$prefix$branch" ] || [ "$wt" = "$dir_prefix$branch" ]; } && reviews+=("$branch") ;;
         esac
         ;;
     esac
@@ -745,7 +761,8 @@ _task_clean() {
       continue
     fi
     # Whatever git config hides from a plain status counts, and so does a failing status
-    if [ -n "$(git -C "$prefix$branch" status --porcelain --untracked-files=normal \
+    wt="$(_task_worktree "$project_dir" "$branch")"
+    if [ -n "$(git -C "$wt" status --porcelain --untracked-files=normal \
       --ignore-submodules=none 2>&1)" ]; then
       kept+=("$branch  uncommitted or untracked files")
       continue
@@ -795,7 +812,8 @@ _task_clean() {
       kept+=("$branch  this command runs in its tmux session")
       continue
     fi
-    if [ -n "$(git -C "$prefix$branch" status --porcelain --untracked-files=normal \
+    wt="$(_task_worktree "$project_dir" "$branch")"
+    if [ -n "$(git -C "$wt" status --porcelain --untracked-files=normal \
       --ignore-submodules=none 2>&1)" ]; then
       kept+=("$branch  uncommitted or untracked files")
       continue
