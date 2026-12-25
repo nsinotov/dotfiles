@@ -135,6 +135,7 @@ DOTFILES_MODULES="zsh git cli tmux nvim starship sesh ghostty aerospace"
 # PROJECT_1_PRETEST="$HOME/.config/dotfiles/local/bin/preflight-check"
 # PROJECT_1_ENV="NX_DAEMON=false"                # only for app/api/test/e2e/storybook
 # PROJECT_1_WT_REPO="$HOME/projects/acme/repo"
+# PROJECT_1_WT_DIR="$HOME/projects/worktrees"    # folder of its worktrees (default: next to WT_REPO)
 # PROJECT_1_WT_BRANCH=main
 # PROJECT_1_WT_ENV_FILES=".env apps/web/.env"
 # PROJECT_1_WT_INSTALL="yarn"
