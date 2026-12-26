@@ -155,6 +155,7 @@ for i in $(seq 1 99); do
   pretest_var="PROJECT_${i}_PRETEST";     pretest="${!pretest_var:-}"
   proj_env_var="PROJECT_${i}_ENV";        proj_env="${!proj_env_var:-}"
   wt_repo_var="PROJECT_${i}_WT_REPO";     wt_repo="${!wt_repo_var:-}"
+  wt_dir_var="PROJECT_${i}_WT_DIR";       wt_dir="${!wt_dir_var:-}"
   wt_branch_var="PROJECT_${i}_WT_BRANCH"; wt_branch="${!wt_branch_var:-main}"
   wt_env_var="PROJECT_${i}_WT_ENV_FILES"; wt_env="${!wt_env_var:-}"
   wt_install_var="PROJECT_${i}_WT_INSTALL"; wt_install="${!wt_install_var:-}"
@@ -361,7 +362,51 @@ TMUXEOF
 TMUXEOF
     fi
 
+    # The folder of new worktrees: WT_DIR, else the one that holds the main repo
     wt_parent="$(dirname "$wt_repo")"
+    wt_base="${wt_dir:-$wt_parent}"
+    [ "$wt_base" = / ] || wt_base="${wt_base%/}"
+    doc_wt_old=""
+    # _<name>_wt_dir: that folder; _<name>_wt_path <name of the worktree>: its path.
+    # shell/aliases/tasks.sh uses both too, and does without in files from before them
+    cat >> "$outfile" <<PATHEOF
+
+_${name}_wt_dir() { printf '%s\n' $(shq "$wt_base"); }
+PATHEOF
+    if [ "$wt_base" = "$wt_parent" ]; then
+      cat >> "$outfile" <<PATHEOF
+
+_${name}_wt_path() { printf '%s\n' $(shq "$wt_base")"/${name}-\$1"; }
+PATHEOF
+    else
+      doc_wt_old="detail:Worktrees next to the main repo, from before WT_DIR was set, are found there too."
+      cat >> "$outfile" <<PATHEOF
+
+# A worktree next to the main repo, from before WT_DIR was set, stays where it
+# is, so git is asked which of the two there is; a new one goes to WT_DIR
+_${name}_wt_path() {
+  local dir line main="" old=""
+  # As git prints it, with symlinks resolved
+  dir="\$(builtin cd "\$(_${name}_wt_dir)" 2>/dev/null && pwd -P)" || dir="\$(_${name}_wt_dir)"
+  while IFS= read -r line; do
+    case "\$line" in
+      "worktree "*) line="\${line#worktree }" ;;
+      *) continue ;;
+    esac
+    if [ -z "\$main" ]; then
+      main="\$line"
+    elif [ "\$line" = "\$dir/${name}-\$1" ]; then
+      printf '%s\n' "\$line"
+      return 0
+    elif [ "\$line" = "\$(dirname "\$main")/${name}-\$1" ]; then
+      old="\$line"
+    fi
+  done <<< "\$(git -C $(shq "$wt_repo") worktree list --porcelain 2>/dev/null)"
+  printf '%s\n' "\${old:-\$dir/${name}-\$1}"
+}
+PATHEOF
+    fi
+
     # What WT_AFTER_NEW and WT_BEFORE_DONE get, in the generated functions
     wt_hook_env="export WT_PROJECT=$(shq "$name") WT_BRANCH=\"\$branch\" WT_PATH=\"\$wt_path\" WT_REPO=\"\$project_dir\""
     doc_wt_env=""; doc_wt_install=""; doc_wt_tmux=""
@@ -374,7 +419,7 @@ TMUXEOF
     emit_doc "Create a worktree and branch, ready to work in" "<branch> [base-branch]" \
       "arg:<branch>       Branch to create; an existing local or origin/<branch> is checked out instead" \
       "arg:[base-branch]  Branch to start from (default: ${wt_branch})" \
-      "detail:Worktree: ${wt_parent}/${name}-<branch> (slashes become dashes)." \
+      "detail:Worktree: ${wt_base}/${name}-<branch> (slashes become dashes)." \
       "$doc_wt_env" "$doc_pretest" "$doc_wt_install" "$doc_wt_after" "$doc_wt_tmux" \
       "detail:Your current directory does not change." \
       "example:${name}-wt-new feature/login" "example:${name}-wt-new hotfix/DEV-123 release"
@@ -385,7 +430,7 @@ ${name}-wt-new() {
     cat <<'HELP'
 Usage: ${name}-wt-new <branch> [base-branch]
 
-Create a git worktree for ${name} at ${wt_parent}/${name}-<branch>
+Create a git worktree for ${name} at ${wt_base}/${name}-<branch>
 (slashes in the branch become dashes), then copy env files, install
 dependencies, run WT_AFTER_NEW in it and open a tmux session when configured.
 A failure of WT_AFTER_NEW stops before the session.
@@ -409,7 +454,7 @@ HELP
   local project_dir="${wt_repo}"
   local sanitized="\${branch//\//-}"
   local wt_name="${name}-\$sanitized"
-  local wt_path="\$(dirname "\$project_dir")/${name}-\$sanitized"
+  local wt_path="\$(_${name}_wt_path "\$sanitized")"
   local actual_base="\$base_branch"
   git -C "\$project_dir" fetch origin
   # An existing local branch is checked out as is; -b would refuse to recreate it
@@ -496,7 +541,7 @@ WTEOF2
     # wt-done function
     emit_doc "Remove a worktree, its local branch and its tmux session" "<branch>" \
       "arg:<branch>  Branch whose worktree to remove (as given to ${name}-wt-new)" \
-      "$doc_wt_before" \
+      "$doc_wt_before" "$doc_wt_old" \
       "detail:Force-deletes the local branch, so unpushed commits are lost. Removing nothing is a failure." \
       "detail:Refuses to touch the main repo, or a folder inside another repo; run it from outside the worktree's tmux session." \
       "example:${name}-wt-done feature/login"
@@ -528,7 +573,7 @@ HELP
   fi
   local project_dir="${wt_repo}"
   local sanitized="\${branch//\//-}"
-  local wt_path="\$(dirname "\$project_dir")/${name}-\$sanitized"
+  local wt_path="\$(_${name}_wt_path "\$sanitized")"
   local wt_name="${name}-\$sanitized"
   local removed=()
 WTDONE_HDR
@@ -613,7 +658,7 @@ WTDONE_REPORT
     emit_doc "List the worktree names that ${name}-wt-done accepts" "" \
       "detail:One name per line: the worktree directory name without the ${name}- prefix." \
       "detail:A branch with slashes is listed with dashes; pass the original branch to ${name}-wt-done so the branch is deleted too." \
-      "detail:The main repo and worktrees not named ${wt_parent}/${name}-<name> are not listed." \
+      "detail:The main repo and worktrees not named ${wt_base}/${name}-<name> are not listed." "$doc_wt_old" \
       "example:${name}-wt-ls"
     echo "# help" >> "$outfile"
     cat >> "$outfile" <<WTDONE_END
@@ -627,7 +672,8 @@ worktree directory name without the ${name}- prefix, one per line.
 
 A branch with slashes is listed with dashes; pass the original branch to
 ${name}-wt-done so the branch is deleted too. The main repository and
-worktrees not named ${wt_parent}/${name}-<name> are not listed.
+worktrees not named ${wt_base}/${name}-<name> are not listed.${doc_wt_old:+
+${doc_wt_old#detail:}}
 
 Examples:
   ${name}-wt-ls
@@ -635,8 +681,9 @@ HELP
     return 0
   fi
   # The first entry is the main repo; its path as git prints it (symlinks
-  # resolved) gives the prefix shared by the worktrees wt-new creates.
-  local line main_wt="" prefix=""
+  # resolved) gives the prefix of the worktrees next to it; WT_DIR has its own.
+  local line main_wt="" prefix="" dir=""
+  dir="\$(builtin cd "\$(_${name}_wt_dir)" 2>/dev/null && pwd -P)"
   git -C "${wt_repo}" worktree list --porcelain | while IFS= read -r line; do
     case "\$line" in
       "worktree "*)
@@ -646,6 +693,8 @@ HELP
           prefix="\$(dirname "\$main_wt")/${name}-"
         else
           case "\$line" in
+            # First, as WT_DIR itself may be called <main repo's folder>/${name}-...
+            "\$dir/${name}-"*) printf '%s\n' "\${line#"\$dir/${name}-"}" ;;
             "\$prefix"*) printf '%s\n' "\${line#"\$prefix"}" ;;
           esac
         fi

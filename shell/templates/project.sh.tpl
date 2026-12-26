@@ -28,6 +28,9 @@
 #                             to app/api/test/e2e/storybook only. No spaces in values.
 #   PROJECT_<N>_DIR +         Git email for every repo under DIR (module: git,
 #   PROJECT_<N>_GIT_EMAIL     via includeIf in ~/.gitconfig).
+#   PROJECT_<N>_WT_DIR        Folder of the worktrees (default: the one that holds
+#                             WT_REPO). Projects may share it. Worktrees from before
+#                             it was set stay next to WT_REPO and are still found.
 #   PROJECT_<N>_WT_BRANCH     Base branch for wt-new (default: main).
 #   PROJECT_<N>_WT_ENV_FILES  Files copied from the main repo into new worktrees.
 #   PROJECT_<N>_WT_INSTALL    Dependency install run in new worktrees.
@@ -52,8 +55,9 @@
 # (aliases). Servers with ports are freed first: the listener and its parent
 # processes are killed, and Ctrl-C stops the whole process tree.
 #
-# Worktrees are created next to WT_REPO as <name>-<branch>, with slashes in the
-# branch replaced by dashes (hotfix/DEV-1 → ~/projects/acme-hotfix-DEV-1).
+# Worktrees are created next to WT_REPO, or in WT_DIR, as <name>-<branch>, with
+# slashes in the branch replaced by dashes (hotfix/DEV-1 →
+# ~/projects/acme-hotfix-DEV-1).
 #
 # Example config.sh:
 #
