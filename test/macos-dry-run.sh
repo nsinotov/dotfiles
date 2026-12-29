@@ -414,8 +414,10 @@ for shell in zsh /bin/bash; do
     source '$project_acme'; _tmux_resurrect_save() { :; }
     _acme_wt_session acme-panes '$BUILD'" 2>&1 > /dev/null)" || true
   windows="$(env -u TMUX TMUX_TMPDIR="$tmux_dir" tmux list-windows -t =acme-panes -F '#{window_name}:#{window_panes}' 2> /dev/null | xargs)" || true
+  columns="$(env -u TMUX TMUX_TMPDIR="$tmux_dir" tmux list-panes -t =acme-panes:=api -F '#{pane_left}' 2> /dev/null | sort -u | wc -l | xargs)" || true
   env -u TMUX TMUX_TMPDIR="$tmux_dir" tmux kill-server 2> /dev/null || true
   [ "$windows" = "api:3 code:2" ] || die "$shell: the session has the windows $windows: $errors"
+  [ "$columns" = 2 ] || die "$shell: the layout main-vertical was not applied: $errors"
   [ -z "$errors" ] || die "$shell: tmux complains: $errors"
 done
 rm -rf "$tmux_dir"
