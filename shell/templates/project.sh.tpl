@@ -28,9 +28,8 @@
 #                             to app/api/test/e2e/storybook only. No spaces in values.
 #   PROJECT_<N>_DIR +         Git email for every repo under DIR (module: git,
 #   PROJECT_<N>_GIT_EMAIL     via includeIf in ~/.gitconfig).
-#   PROJECT_<N>_WT_DIR        Folder of the worktrees (default: the one that holds
-#                             WT_REPO). Projects may share it. Worktrees from before
-#                             it was set stay next to WT_REPO and are still found.
+#   PROJECT_<N>_WT_DIR        Folder of the worktrees (default: WT_DIR). Projects may
+#                             share it, unless it has {repo} in it.
 #   PROJECT_<N>_WT_BRANCH     Base branch for wt-new (default: main).
 #   PROJECT_<N>_WT_ENV_FILES  Files copied from the main repo into new worktrees.
 #   PROJECT_<N>_WT_INSTALL    Dependency install run in new worktrees.
@@ -43,9 +42,16 @@
 #                             language word of the command.
 #                             <name>-task <issue> claude-<account> starts another one.
 #
-# Global settings for every project's worktrees, run in the worktree with
-# WT_PROJECT, WT_BRANCH, WT_PATH and WT_REPO (the main repo) set:
+# Global settings for every project's worktrees; the last two are commands, run in
+# the worktree with WT_PROJECT, WT_BRANCH, WT_PATH and WT_REPO (the main repo) set:
 #
+#   WT_DIR                    Folder of the worktrees of a project that has no
+#                             PROJECT_<N>_WT_DIR (default: the one that holds
+#                             WT_REPO). {repo} in either stands for the path of
+#                             WT_REPO, and the worktrees are then called <branch>,
+#                             not <name>-<branch>: "{repo}.worktrees". Worktrees
+#                             named <name>-<branch> from before it was set or
+#                             changed stay where they are and are still found.
 #   WT_AFTER_NEW              Runs after wt-new made a worktree and installed it;
 #                             a failure stops before the tmux session.
 #   WT_BEFORE_DONE            Runs before wt-done removes a worktree; a failure
@@ -55,7 +61,7 @@
 # (aliases). Servers with ports are freed first: the listener and its parent
 # processes are killed, and Ctrl-C stops the whole process tree.
 #
-# Worktrees are created next to WT_REPO, or in WT_DIR, as <name>-<branch>, with
+# Worktrees are created next to WT_REPO, or in WT_DIR (see there), as <name>-<branch>, with
 # slashes in the branch replaced by dashes (hotfix/DEV-1 →
 # ~/projects/acme-hotfix-DEV-1).
 #
