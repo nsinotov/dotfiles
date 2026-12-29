@@ -367,6 +367,7 @@ WTHELPEOF
     if [ -n "$wt_tmux" ]; then
       cat >> "$outfile" <<TMUXEOF
 
+# The braces: zsh reads "\$name:a" as the path modifier :a, not as a window called a...
 _${name}_wt_session() {
   local session_name="\$1" wt_path="\$2"
 TMUXEOF
@@ -386,18 +387,18 @@ TMUXEOF
         fi
         for ((p=2; p<=win_panes; p++)); do
           cat >> "$outfile" <<TMUXEOF
-  tmux split-window -t "\$session_name:${win_name}" -c "\$wt_path"
+  tmux split-window -t "\${session_name}:${win_name}" -c "\$wt_path"
 TMUXEOF
         done
         if [ -n "${win_layout:-}" ]; then
           cat >> "$outfile" <<TMUXEOF
-  tmux select-layout -t "\$session_name:${win_name}" "${win_layout}"
+  tmux select-layout -t "\${session_name}:${win_name}" "${win_layout}"
 TMUXEOF
         fi
       done
       cat >> "$outfile" <<TMUXEOF
-  tmux select-window -t "\$session_name:1"
-  tmux select-pane -t "\$session_name:1.1"
+  tmux select-window -t "\${session_name}:1"
+  tmux select-pane -t "\${session_name}:1.1"
   _tmux_resurrect_save
 }
 TMUXEOF

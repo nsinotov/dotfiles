@@ -32,7 +32,7 @@ DOTFILES_MODULES="zsh git cli tmux nvim mermaid starship sesh ghostty aerospace 
 PROJECT_1_NAME=acme
 PROJECT_1_APP="yarn start"
 PROJECT_1_APP_PORT=3000
-PROJECT_1_TMUX_WINDOWS="bash:2 code:1"
+PROJECT_1_TMUX_WINDOWS="api:3:main-vertical code:2"
 CLAUDE_ACCOUNT_1_NAME=work
 NVIM_EXTRAS="lang.prisma"
 EOF
@@ -405,6 +405,21 @@ Claude account: claude-work" ] || die "$shell: the account was not put on a line
     die "$shell: the account was not added to a slash command: $(cat "$CONF/agent")"
 done
 pass "the issue, a language (English with a warning when wrong) and a claude-<name> command that exists, in any order; a second word of a kind and no words are refused before gh is asked; words start the agent here to write the issue, with the account named in its prompt"
+
+step "A worktree session has its windows and panes, in zsh and bash"
+# zsh reads "$name:a" as a path modifier, so a name with an "a" shows a missing brace
+tmux_dir="$(mktemp -d)"
+for shell in zsh /bin/bash; do
+  errors="$(env -i HOME="$BUILD" PATH="$PATH" TERM="${TERM:-dumb}" TMUX_TMPDIR="$tmux_dir" "$shell" -c "
+    source '$project_acme'; _tmux_resurrect_save() { :; }
+    _acme_wt_session acme-panes '$BUILD'" 2>&1 > /dev/null)" || true
+  windows="$(env -u TMUX TMUX_TMPDIR="$tmux_dir" tmux list-windows -t =acme-panes -F '#{window_name}:#{window_panes}' 2> /dev/null | xargs)" || true
+  env -u TMUX TMUX_TMPDIR="$tmux_dir" tmux kill-server 2> /dev/null || true
+  [ "$windows" = "api:3 code:2" ] || die "$shell: the session has the windows $windows: $errors"
+  [ -z "$errors" ] || die "$shell: tmux complains: $errors"
+done
+rm -rf "$tmux_dir"
+pass "one with three panes, one with two, no error from tmux"
 
 step "wt-new reuses an existing local branch"
 grep -q 'show-ref --verify --quiet "refs/heads/$branch"' "$BUILD/.aliases.d/project-acme.sh" ||
