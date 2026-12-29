@@ -1513,6 +1513,20 @@ git -C "$HOME/acme/core" worktree add -q "$new_dir/taken" -b taken origin/main
 in_bash "acme-wt-done taken" > "$LOG" 2>&1 || die "wt-done failed next to another's session"
 tmux has-session -t =acme-taken || die "wt-done closed the session of another repository"
 [ ! -e "$new_dir/taken" ] || die "wt-done left the worktree"
+# Another repository where a worktree was deleted by hand
+in_bash "acme-wt-new swap" > "$LOG" 2>&1 || die "wt-new failed"
+rm -rf "$new_dir/swap"
+git init -q "$new_dir/swap"
+keeps "another repository in the place of a worktree" swap "$new_dir/swap"
+rm -rf "$new_dir/swap"
+in_bash "acme-wt-done swap" > "$LOG" 2>&1 || die "wt-done failed for a worktree deleted by hand"
+# a/b and a-b, one of them under an old name elsewhere
+in_bash "acme-wt-new a/b" > "$LOG" 2>&1 || die "wt-new failed for a/b"
+git -C "$HOME/acme/core" worktree add -q "$HOME/acme/acme-a-b" -b a-b origin/main
+in_bash "acme-wt-done a-b" > "$LOG" 2>&1 || die "wt-done failed for a-b next to a/b"
+[ ! -e "$HOME/acme/acme-a-b" ] && [ -d "$new_dir/a-b" ] || die "wt-done a-b took a/b"
+in_bash "acme-wt-done a/b" > "$LOG" 2>&1 || die "wt-done failed for a/b"
+[ ! -e "$new_dir/a-b" ] || die "wt-done left a/b"
 # A dot in the branch: its session goes too
 in_bash "acme-wt-new release/1.2" > "$LOG" 2>&1 || die "wt-new failed for a branch with a dot"
 in_bash "acme-wt-done release/1.2" > "$LOG" 2>&1 || die "wt-done failed for a branch with a dot"

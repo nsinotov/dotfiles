@@ -438,22 +438,25 @@ PATHEOF
     cat >> "$outfile" <<PATHEOF
 
 # _${name}_wt_known: the project's worktrees, a line each: the branch with
-# dashes for slashes, a tab, the path. The name of the folder is not enough:
+# dashes for slashes, the branch as it is, and the path, tabs between. The name of the folder is not enough:
 # only the branch git has there tells whose it is
 _${name}_wt_known() {
-  local dir br lock wt
+  local dir br raw lock wt
   dir="\$(_wt_real "\$(_${name}_wt_dir)")"
   _wt_records $(shq "$wt_repo") | while IFS="\$(printf '\t')" read -r br lock wt; do
+    raw="\$br"
     br="\${br//\//-}"
     if [ "\$wt" = "\$dir/${wt_prefix}\$br" ] || { ${wt_old} && [ "\${wt##*/}" = "${name}-\$br" ] && [ "\${wt%/*}" != "\$dir" ]; }; then
-      printf '%s\t%s\n' "\$br" "${wt_shown}"
+      printf '%s\t%s\t%s\n' "\$br" "\$raw" "${wt_shown}"
     fi
   done
 }
-# The one there is, wherever it is; else where a new one goes
+# <branch with dashes> [<branch>]: the worktree there is, wherever it is; else
+# where a new one goes. With the branch itself a/b and a-b are told apart
 _${name}_wt_path() {
   local found
-  found="\$(_${name}_wt_known | awk -F '\t' -v b="\$1" '\$1 == b { print substr(\$0, length(b) + 2); exit }')"
+  found="\$(_${name}_wt_known | B="\$1" R="\${2:-}" awk -F '\t' '
+    \$1 == ENVIRON["B"] && (ENVIRON["R"] == "" || \$2 == ENVIRON["R"]) { print substr(\$0, length(\$1) + length(\$2) + 3); exit }')"
   printf '%s\n' "\${found:-${wt_new}}"
 }
 PATHEOF
@@ -504,7 +507,7 @@ HELP
   fi
   local project_dir="${wt_repo}"
   local sanitized="\${branch//\//-}"
-  local wt_path="\$(_${name}_wt_path "\$sanitized")"
+  local wt_path="\$(_${name}_wt_path "\$sanitized" "\$branch")"
   local wt_name="\${wt_path##*/}"
   local actual_base="\$base_branch"
 WTEOF
@@ -640,7 +643,9 @@ HELP
   fi
   local project_dir="${wt_repo}"
   local sanitized="\${branch//\//-}"
-  local wt_path="\$(_${name}_wt_path "\$sanitized")"
+  local wt_path="\$(_${name}_wt_path "\$sanitized" "\$branch")"
+  # Without one of that very branch: the name with dashes, as wt-ls prints it
+  [ -e "\$wt_path" ] || wt_path="\$(_${name}_wt_path "\$sanitized")"
   local wt_name="\${wt_path##*/}"
   local removed=()
 WTDONE_HDR
@@ -669,7 +674,7 @@ WTDONE_GUARD
     cat >> "$outfile" <<WTDONE_CHECK
   # Only a worktree git has on this branch goes, never another one or a plain folder
   local rec="" known=false held="" lock=""
-  rec="\$(_wt_records "\$project_dir" | awk -F '\t' -v p="\$(_wt_real "\$wt_path")" 'substr(\$0, length(\$1) + length(\$2) + 3) == p { print \$1 "\t" \$2; exit }')"
+  rec="\$(_wt_records "\$project_dir" | P="\$(_wt_real "\$wt_path")" awk -F '\t' 'substr(\$0, length(\$1) + length(\$2) + 3) == ENVIRON["P"] { print \$1 "\t" \$2; exit }')"
   if [ -n "\$rec" ]; then
     known=true
     held="\${rec%%"\$(printf '\t')"*}"
@@ -681,6 +686,11 @@ WTDONE_GUARD
     fi
     if [ "\$held" != "\$branch" ] && git show-ref --verify --quiet "refs/heads/\$branch"; then
       _wt_log_red "This worktree is on \$held, not on \$branch" "\$wt_path" "Nothing was removed"
+      return 1
+    fi
+    # Git remembers a worktree deleted by hand: what is at its place now may be another repository
+    if [ -e "\$wt_path" ] && [ "\$(builtin cd "\$wt_path" && builtin cd "\$(git rev-parse --git-common-dir 2>/dev/null || echo /)" && pwd -P)" != "\$(builtin cd "\$(git rev-parse --git-common-dir)" && pwd -P)" ]; then
+      _wt_log_red "This folder is no longer the worktree git knows" "\$wt_path" "Nothing was removed"
       return 1
     fi
     if [ "\$lock" = locked ]; then
@@ -760,7 +770,7 @@ WTDONE_REPORT
     emit_doc "List the worktree names that ${name}-wt-done accepts" "" \
       "detail:One name per line: the branch, as the worktree directory has it, without a ${name}- prefix." \
       "detail:A branch with slashes is listed with dashes; pass the original branch to ${name}-wt-done so the branch is deleted too." \
-      "detail:The main repo and other worktrees, or those that hold another branch than their folder says, are not listed." "$doc_wt_old" \
+      "detail:The main repo and other worktrees, or those that hold another branch than their folder says, are not listed; a locked one is, and stays until unlocked." "$doc_wt_old" \
       "example:${name}-wt-ls"
     echo "# help" >> "$outfile"
     cat >> "$outfile" <<WTDONE_END
@@ -774,7 +784,7 @@ branch, as the worktree directory has it, without a ${name}- prefix, one per lin
 
 A branch with slashes is listed with dashes; pass the original branch to
 ${name}-wt-done so the branch is deleted too. The main repository and
-other worktrees, or those that hold another branch than their folder says, are not listed.${doc_wt_old:+
+other worktrees, or those that hold another branch than their folder says, are not listed; a locked one is, and stays until unlocked.${doc_wt_old:+
 ${doc_wt_old#detail:}}
 
 Examples:
