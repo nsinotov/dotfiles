@@ -920,6 +920,7 @@ pass "worktree, session, window agent; the agent got the prompt as one unchanged
 step "Task: an open task is opened again"
 # Its agent has ended: it starts again in the same window, and the layout stays
 rm "$HOME/agent"
+other_pane="$(tmux split-window -P -F '#{pane_id}' -t "=acme-issue-1:=agent")"
 task_bash "acme-task 1 ru" > "$LOG" 2>&1 || die "acme-task 1 failed for an open task"
 grep -q 'Task opened again, agent started' "$LOG" || die "acme-task 1 does not say that it opened the task again"
 eventually agent_ran || die "the agent of an open task did not start again"
@@ -928,6 +929,9 @@ eventually agent_ran || die "the agent of an open task did not start again"
 $(expected_prompt https://github.com/acme/core/issues/1 ru)" ] || die "the agent of the open task got: $(cat "$HOME/agent")"
 [ "$(tmux list-windows -t =acme-issue-1 -F '#{window_name}' | xargs)" = "bash code agent" ] ||
   die "opening the task again changed the session"
+[ "$(tmux list-panes -t "=acme-issue-1:=agent" -F '#{pane_active}' | xargs)" = "1 0" ] ||
+  die "the cursor is not in the pane of the agent"
+tmux kill-pane -t "$other_pane"
 # Something runs in the window agent (an agent): it gets no keys. Inside tmux
 # the command switches to the session; a stand-in records that
 rm "$HOME/agent"

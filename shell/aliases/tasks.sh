@@ -130,6 +130,8 @@ _task_agent() {
   done
   tmux send-keys -t "$pane" -l "$agent_cmd \"\$(cat $quoted_file; rm -f $quoted_file)\""
   tmux send-keys -t "$pane" Enter
+  # In a window with several panes the last one made has the cursor
+  tmux select-pane -t "$pane"
 }
 
 # ----
