@@ -319,6 +319,47 @@ _wt_log_red() {
   done
   printf "${border}%s${reset}\n" "$(printf '─%.0s' $(seq 1 $width))"
 }
+
+# _wt_records <repo>: its worktrees but the main one, as git knows them, a line
+# each: the branch (- without one), "locked" or -, and the path, tabs between
+_wt_records() {
+  local line wt="" br=- lock=- first=true
+  { git -C "$1" worktree list --porcelain 2>/dev/null; echo; } | while IFS= read -r line; do
+    case "$line" in
+      "worktree "*) wt="${line#worktree }" ;;
+      "branch refs/heads/"*) br="${line#branch refs/heads/}" ;;
+      locked | "locked "*) lock=locked ;;
+      '')
+        [ -z "$wt" ] || [ "$first" = true ] || printf '%s\t%s\t%s\n' "$br" "$lock" "$wt"
+        [ -z "$wt" ] || first=false
+        wt=""; br=-; lock=-
+        ;;
+    esac
+  done
+}
+
+# _wt_real <folder>: its path as git prints it, symlinks resolved, also when the
+# folder itself is not there
+_wt_real() {
+  (builtin cd "$1" 2>/dev/null && pwd -P) && return 0
+  local up
+  if up="$(builtin cd "$(dirname "$1")" 2>/dev/null && pwd -P)"; then
+    printf '%s/%s\n' "${up%/}" "$(basename "$1")"
+  else
+    printf '%s\n' "$1"
+  fi
+}
+
+# _wt_session_of <session> <worktree>: the other repo or worktree the tmux
+# session was opened in; nothing when there is no such session or it is this one's
+_wt_session_of() {
+  local at top
+# tmux allows no colon in a name, and prints a tab as another character
+  at="$(tmux list-sessions -F '#{session_name}:#{session_path}' 2>/dev/null | awk -v s="$1:" 'index($0, s) == 1 { print substr($0, length(s) + 1); exit }')"
+  [ -n "$at" ] || return 0
+  top="$(git -C "$at" rev-parse --show-toplevel 2>/dev/null)" || return 0
+  [ "$top" = "$(_wt_real "$2")" ] || printf '%s\n' "$top"
+}
 WTHELPEOF
 
     # _<name>_wt_session <session> <dir>: the tmux session of a worktree, laid
@@ -382,39 +423,40 @@ TMUXEOF
 
 _${name}_wt_dir() { printf '%s\n' $(shq "$wt_base"); }
 PATHEOF
-    if [ "$wt_base" = "$wt_parent" ]; then
-      cat >> "$outfile" <<PATHEOF
-
-_${name}_wt_path() { printf '%s\n' $(shq "$wt_base")"/${name}-\$1"; }
-PATHEOF
-    else
+    # Where a worktree of the project can be: in that folder; with WT_DIR also
+    # anywhere under its older name, <name>-<branch>
+    wt_old=false
+    # Next to the main repo the path is as the configuration has it, else as git prints it
+    wt_shown="\$(_${name}_wt_dir)/${wt_prefix}\$br"
+    wt_new="\$(_${name}_wt_dir)/${wt_prefix}\$1"
+    if [ "$wt_base" != "$wt_parent" ]; then
+      wt_old=true
+      wt_shown="\$wt"
+      wt_new="\$(_wt_real \"\$(_${name}_wt_dir)\")/${wt_prefix}\$1"
       doc_wt_old="detail:Worktrees named ${name}-<branch> elsewhere, from before WT_DIR was set or changed, are found too."
-      cat >> "$outfile" <<PATHEOF
-
-# A worktree called ${name}-<branch>, from before WT_DIR was set or changed,
-# stays where it is, so git is asked which there is; a new one goes to WT_DIR
-_${name}_wt_path() {
-  local dir line main="" old=""
-  # As git prints it, with symlinks resolved
-  dir="\$(builtin cd "\$(_${name}_wt_dir)" 2>/dev/null && pwd -P)" || dir="\$(_${name}_wt_dir)"
-  while IFS= read -r line; do
-    case "\$line" in
-      "worktree "*) line="\${line#worktree }" ;;
-      *) continue ;;
-    esac
-    if [ -z "\$main" ]; then
-      main="\$line"
-    elif [ "\$line" = "\$dir/${wt_prefix}\$1" ]; then
-      printf '%s\n' "\$line"
-      return 0
-    elif [ "\${line##*/}" = "${name}-\$1" ] && [ "\${line%/*}" != "\$dir" ]; then
-      old="\$line"
     fi
-  done <<< "\$(git -C $(shq "$wt_repo") worktree list --porcelain 2>/dev/null)"
-  printf '%s\n' "\${old:-\$dir/${wt_prefix}\$1}"
+    cat >> "$outfile" <<PATHEOF
+
+# _${name}_wt_known: the project's worktrees, a line each: the branch with
+# dashes for slashes, a tab, the path. The name of the folder is not enough:
+# only the branch git has there tells whose it is
+_${name}_wt_known() {
+  local dir br lock wt
+  dir="\$(_wt_real "\$(_${name}_wt_dir)")"
+  _wt_records $(shq "$wt_repo") | while IFS="\$(printf '\t')" read -r br lock wt; do
+    br="\${br//\//-}"
+    if [ "\$wt" = "\$dir/${wt_prefix}\$br" ] || { ${wt_old} && [ "\${wt##*/}" = "${name}-\$br" ] && [ "\${wt%/*}" != "\$dir" ]; }; then
+      printf '%s\t%s\n' "\$br" "${wt_shown}"
+    fi
+  done
+}
+# The one there is, wherever it is; else where a new one goes
+_${name}_wt_path() {
+  local found
+  found="\$(_${name}_wt_known | awk -F '\t' -v b="\$1" '\$1 == b { print substr(\$0, length(b) + 2); exit }')"
+  printf '%s\n' "\${found:-${wt_new}}"
 }
 PATHEOF
-    fi
 
     # What WT_AFTER_NEW and WT_BEFORE_DONE get, in the generated functions
     wt_hook_env="export WT_PROJECT=$(shq "$name") WT_BRANCH=\"\$branch\" WT_PATH=\"\$wt_path\" WT_REPO=\"\$project_dir\""
@@ -465,6 +507,18 @@ HELP
   local wt_path="\$(_${name}_wt_path "\$sanitized")"
   local wt_name="\${wt_path##*/}"
   local actual_base="\$base_branch"
+WTEOF
+    if [ -n "$wt_tmux" ]; then
+      cat >> "$outfile" <<TMUXEOF
+  local other
+  other="\$(_wt_session_of "${name}-\${sanitized//./_}" "\$wt_path")"
+  if [ -n "\$other" ]; then
+    _wt_log_red "The tmux session ${name}-\$sanitized belongs to another worktree" "\$other" "Nothing was created"
+    return 1
+  fi
+TMUXEOF
+    fi
+    cat >> "$outfile" <<WTEOF
   git -C "\$project_dir" fetch origin
   # An existing local branch is checked out as is; -b would refuse to recreate it
   if git -C "\$project_dir" show-ref --verify --quiet "refs/heads/\$branch"; then
@@ -527,7 +581,8 @@ AFTEREOF
     # Tmux session (optional, from TMUX_WINDOWS config), laid out by the helper above
     if [ -n "$wt_tmux" ]; then
       cat >> "$outfile" <<TMUXEOF
-  local session_name="${name}-\$sanitized"
+  # tmux writes a dot in a name as _
+  local session_name="${name}-\${sanitized//./_}"
   _${name}_wt_session "\$session_name" "\$wt_path"
 TMUXEOF
     fi
@@ -565,7 +620,10 @@ Remove the ${name} worktree for <branch>: kill its tmux session, delete the
 worktree directory and force-delete the local branch (unpushed commits are
 lost). WT_BEFORE_DONE, when set, runs in the worktree first, and its failure
 stops the removal. Never removes the main repository, and stops when it is
-only a folder inside another repository. Removing nothing is a failure.
+only a folder inside another repository. Stops too when the folder is no
+worktree of the project, holds another branch, or is locked. Removing nothing
+is a failure.${doc_wt_old:+
+${doc_wt_old#detail:}}
 
 Arguments:
   <branch>  Branch whose worktree to remove (as given to ${name}-wt-new)
@@ -608,6 +666,36 @@ WTDONE_HDR
   fi
 WTDONE_GUARD
 
+    cat >> "$outfile" <<WTDONE_CHECK
+  # Only a worktree git has on this branch goes, never another one or a plain folder
+  local rec="" known=false held="" lock=""
+  rec="\$(_wt_records "\$project_dir" | awk -F '\t' -v p="\$(_wt_real "\$wt_path")" 'substr(\$0, length(\$1) + length(\$2) + 3) == p { print \$1 "\t" \$2; exit }')"
+  if [ -n "\$rec" ]; then
+    known=true
+    held="\${rec%%"\$(printf '\t')"*}"
+    lock="\${rec##*"\$(printf '\t')"}"
+    if [ "\${held//\//-}" != "\$sanitized" ]; then
+      [ "\$held" = - ] && held="no branch (detached, or in the middle of a rebase)"
+      _wt_log_red "This worktree is not on \$branch" "\$wt_path" "it has: \$held" "Nothing was removed"
+      return 1
+    fi
+    if [ "\$held" != "\$branch" ] && git show-ref --verify --quiet "refs/heads/\$branch"; then
+      _wt_log_red "This worktree is on \$held, not on \$branch" "\$wt_path" "Nothing was removed"
+      return 1
+    fi
+    if [ "\$lock" = locked ]; then
+      _wt_log_red "This worktree is locked (git worktree unlock)" "\$wt_path" "Nothing was removed"
+      return 1
+    fi
+  elif rec="\$(_wt_records "\$project_dir" | awk -F '\t' -v b="\$branch" '\$1 == b { print substr(\$0, length(\$1) + length(\$2) + 3); exit }')" && [ -n "\$rec" ]; then
+    _wt_log_red "\$branch is in a worktree outside the project's folder" "\$rec" "Nothing was removed; do it with git worktree remove"
+    return 1
+  elif [ -e "\$wt_path" ]; then
+    _wt_log_red "This folder is not a worktree of the project" "\$wt_path" "Nothing was removed"
+    return 1
+  fi
+WTDONE_CHECK
+
     # Before anything is closed or removed; only a worktree that exists has something to keep
     if [ -n "$wt_before_done" ]; then
       cat >> "$outfile" <<BEFOREEOF
@@ -621,13 +709,18 @@ BEFOREEOF
     # Kill tmux session BEFORE removing worktree (processes block directory removal)
     if [ -n "$wt_tmux" ]; then
       cat >> "$outfile" <<WTDONE_TMUX
-  local session_name="${name}-\$sanitized"
+  # tmux writes a dot in a name as _
+  local session_name="${name}-\${sanitized//./_}"
   if [ -n "\$TMUX" ] && [ "\$(tmux display-message -p '#S')" = "\$session_name" ]; then
     _wt_log_red "Cannot remove from inside its own tmux session" "Run from another session or terminal"
     return 1
   fi
   # "=" asks for the exact name; without it tmux also takes a longer one that starts with it
-  if tmux has-session -t "=\$session_name" 2>/dev/null; then
+  local other
+  other="\$(_wt_session_of "\$session_name" "\$wt_path")"
+  if [ -n "\$other" ]; then
+    _wt_log_red "The tmux session \$session_name stays: it belongs to" "\$other"
+  elif tmux has-session -t "=\$session_name" 2>/dev/null; then
     tmux kill-session -t "=\$session_name"
     removed+=("tmux: \$session_name")
     _tmux_resurrect_save
@@ -642,7 +735,7 @@ WTDONE_TMUX
     removed+=("worktree: \$wt_name")
   fi
   # Directory may survive git worktree remove (locked files, cwd inside it)
-  if [ -d "\$wt_path" ]; then
+  if [ "\$known" = true ] && [ -d "\$wt_path" ]; then
     rm -rf "\$wt_path"
   fi
   if [ "\$had_dir" = true ] && [ ! -d "\$wt_path" ]; then
@@ -664,14 +757,10 @@ WTDONE_REMOVE
 WTDONE_REPORT
 
     echo "}" >> "$outfile"
-    # Which worktrees outside the folder of new ones are the project's: with
-    # WT_DIR any called <name>-..., else none but those next to the main repo
-    wt_other="\"\$prefix\"*) printf '%s\\n' \"\${line#\"\$prefix\"}\" ;;"
-    [ "$wt_base" = "$wt_parent" ] || wt_other="*) case \"\${line##*/}\" in ${name}-*) line=\"\${line##*/}\"; printf '%s\\n' \"\${line#${name}-}\" ;; esac ;;"
     emit_doc "List the worktree names that ${name}-wt-done accepts" "" \
       "detail:One name per line: the branch, as the worktree directory has it, without a ${name}- prefix." \
       "detail:A branch with slashes is listed with dashes; pass the original branch to ${name}-wt-done so the branch is deleted too." \
-      "detail:The main repo and other worktrees not named ${wt_base}/${wt_prefix}<name> are not listed." "$doc_wt_old" \
+      "detail:The main repo and other worktrees, or those that hold another branch than their folder says, are not listed." "$doc_wt_old" \
       "example:${name}-wt-ls"
     echo "# help" >> "$outfile"
     cat >> "$outfile" <<WTDONE_END
@@ -685,7 +774,7 @@ branch, as the worktree directory has it, without a ${name}- prefix, one per lin
 
 A branch with slashes is listed with dashes; pass the original branch to
 ${name}-wt-done so the branch is deleted too. The main repository and
-other worktrees not named ${wt_base}/${wt_prefix}<name> are not listed.${doc_wt_old:+
+other worktrees, or those that hold another branch than their folder says, are not listed.${doc_wt_old:+
 ${doc_wt_old#detail:}}
 
 Examples:
@@ -693,28 +782,7 @@ Examples:
 HELP
     return 0
   fi
-  # The first entry is the main repo; its path as git prints it (symlinks
-  # resolved) gives the prefix of the worktrees next to it. A folder of new
-  # worktrees that does not exist yet holds none.
-  local line main_wt="" prefix="" dir=""
-  dir="\$(builtin cd "\$(_${name}_wt_dir)" 2>/dev/null && pwd -P)" || dir="\$(_${name}_wt_dir)"
-  git -C "${wt_repo}" worktree list --porcelain | while IFS= read -r line; do
-    case "\$line" in
-      "worktree "*)
-        line="\${line#worktree }"
-        if [ -z "\$main_wt" ]; then
-          main_wt="\$line"
-          prefix="\$(dirname "\$main_wt")/${name}-"
-        else
-          case "\$line" in
-            # First, as WT_DIR itself may be called <main repo's folder>/${name}-...
-            "\$dir/${wt_prefix}"*) printf '%s\n' "\${line#"\$dir/${wt_prefix}"}" ;;
-            ${wt_other}
-          esac
-        fi
-        ;;
-    esac
-  done
+  _${name}_wt_known | cut -f 1
 }
 WTDONE_END
 

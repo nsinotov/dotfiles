@@ -313,6 +313,7 @@ _task_open() {
   local make="$1" found label=Task started="Agent started" note="" check=true session_name wt_path
   shift
   session_name="$name-${branch//\//-}"
+  session_name="${session_name//./_}" # as tmux writes it
   wt_path="$(_task_wt_path "$name" "$project_dir" "${branch//\//-}")"
   if [ "$kind" = review ]; then
     label=Review started="Review started; nothing was installed or run" note=" (nothing was installed or run there)"
