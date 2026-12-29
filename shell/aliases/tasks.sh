@@ -715,7 +715,7 @@ _task_clean() {
     _wt_log_red "$name-task-clean needs gh (GitHub CLI)" "Nothing was removed"
     return 1
   fi
-  local list line wt="" main_wt="" prefix="" dir_prefix="" branch tip heads number head contained missing unfetched current="" answer failed=0
+  local list line wt="" main_wt="" prefix="" branch tip heads number head contained missing unfetched current="" answer failed=0
   local tasks=() reviews=() remove=() kept=() pr_state
   if ! list="$(git -C "$project_dir" worktree list --porcelain)"; then
     _wt_log_red "Cannot list the worktrees of the main repo" "$project_dir"
@@ -723,11 +723,8 @@ _task_clean() {
   fi
   # Tasks are the worktrees <name>-issue-<n> on their branch issue-<n>, reviews
   # the worktrees <name>-review-<n> on review-<n>; the first entry is the main
-  # repo, whose path as git prints it gives the prefix. Those in WT_DIR have its
-  # path, also with symlinks resolved, as their prefix
-  if command -v "_${name}_wt_dir" > /dev/null 2>&1; then
-    dir_prefix="$(builtin cd "$("_${name}_wt_dir")" 2> /dev/null && pwd -P)/$name-"
-  fi
+  # repo, whose path as git prints it gives the prefix. With WT_DIR the
+  # project's file knows where they are, and what they are called
   while IFS= read -r line; do
     case "$line" in
       "worktree "*)
@@ -741,14 +738,14 @@ _task_clean() {
         branch="${line#branch refs/heads/}"
         case "${branch#issue-}" in
           '' | *[!0-9]*) ;;
-          *) { [ "$wt" = "$prefix$branch" ] || [ "$wt" = "$dir_prefix$branch" ]; } && tasks+=("$branch") ;;
+          *) { [ "$wt" = "$prefix$branch" ] || [ "$wt" = "$(_task_wt_path "$name" "$project_dir" "$branch")" ]; } && tasks+=("$branch") ;;
         esac
         ;;
       "branch refs/heads/review-"*)
         branch="${line#branch refs/heads/}"
         case "${branch#review-}" in
           '' | *[!0-9]*) ;;
-          *) { [ "$wt" = "$prefix$branch" ] || [ "$wt" = "$dir_prefix$branch" ]; } && reviews+=("$branch") ;;
+          *) { [ "$wt" = "$prefix$branch" ] || [ "$wt" = "$(_task_wt_path "$name" "$project_dir" "$branch")" ]; } && reviews+=("$branch") ;;
         esac
         ;;
     esac

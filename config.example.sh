@@ -135,13 +135,18 @@ DOTFILES_MODULES="zsh git cli tmux nvim starship sesh ghostty aerospace"
 # PROJECT_1_PRETEST="$HOME/.config/dotfiles/local/bin/preflight-check"
 # PROJECT_1_ENV="NX_DAEMON=false"                # only for app/api/test/e2e/storybook
 # PROJECT_1_WT_REPO="$HOME/projects/acme/repo"
-# PROJECT_1_WT_DIR="$HOME/projects/worktrees"    # folder of its worktrees (default: next to WT_REPO)
+# PROJECT_1_WT_DIR="$HOME/projects/worktrees"    # folder of its worktrees (default: WT_DIR below)
 # PROJECT_1_WT_BRANCH=main
 # PROJECT_1_WT_ENV_FILES=".env apps/web/.env"
 # PROJECT_1_WT_INSTALL="yarn"
 # PROJECT_1_TMUX_WINDOWS="bash:4:tiled agent:1 code:1"
 # PROJECT_1_AGENT=claude-work                    # what <name>-task starts (default: claude);
 #                                                # <name>-task <issue> ru claude-<account> starts another one
+
+# Folder of the new worktrees of every project without one of its own (default:
+# next to WT_REPO, as <name>-<branch>). {repo} stands for the path of WT_REPO: in
+# this example acme's go to ~/projects/acme/repo.worktrees/<branch>
+# WT_DIR="{repo}.worktrees"
 
 # Prompt that <name>-task gives the agent. A slash command serves a task, the
 # review of somebody else's PR and a task in words alike (an orchestrator tells

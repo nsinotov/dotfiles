@@ -1467,6 +1467,48 @@ in_bash "acme-wt-done feature" > "$LOG" 2>&1 || die "wt-done failed for a worktr
 tmux kill-server
 pass "made, listed, opened again, cleaned up and removed in both places; older project files go on working"
 
+step "WT_DIR for all projects, with {repo}: <repo>.worktrees/<branch>, the old ones still found"
+issue 63 open OWNER
+issue 64 open OWNER
+task_wt 63                                                                     # next to the repo
+git -C "$HOME/acme/core" worktree add -q "$wt_dir/acme-shared" -b shared origin/main # in the former WT_DIR
+git -C "$HOME/acme/core" worktree add -q "$HOME/acme/elsewhere" -b elsewhere origin/main
+grep -v '^PROJECT_1_WT_DIR=' "$HOME/.config/dotfiles/config.sh" > "$TMP/config.sh"
+echo 'WT_DIR="{repo}.worktrees"' >> "$TMP/config.sh"
+cat "$TMP/config.sh" > "$HOME/.config/dotfiles/config.sh"
+run_install > "$LOG" 2>&1 || die "install failed"
+new_dir="$HOME/acme/core.worktrees"
+in_bash acme-wt-ls > "$TMP/a" 2> "$LOG"
+if grep -q / "$TMP/a"; then die "wt-ls prints paths before the folder exists: $(cat "$TMP/a")"; fi
+in_bash "acme-wt-new topic/login" > "$LOG" 2>&1 || die "wt-new failed with {repo}"
+[ "$(git -C "$new_dir/topic-login" branch --show-current)" = topic/login ] || die "wt-new made no worktree in <repo>.worktrees"
+tmux has-session -t =acme-topic-login || die "the session lost the project's name"
+# A branch that begins with the project's name is not mistaken for an old worktree
+in_bash "acme-wt-new acme-shop" > "$LOG" 2>&1 || die "wt-new failed for a branch acme-..."
+if in_bash "acme-wt-done shop" > "$LOG" 2>&1; then die "wt-done shop removed something"; fi
+[ -d "$new_dir/acme-shop" ] || die "wt-done took the worktree of another branch"
+in_bash acme-wt-ls > "$TMP/a" 2> "$LOG"
+for name in topic-login acme-shop issue-63 shared; do
+  [ "$(grep -cxF "$name" "$TMP/a")" = 1 ] || die "wt-ls does not list $name once: $(cat "$TMP/a")"
+done
+if grep -q elsewhere "$TMP/a"; then die "wt-ls lists a worktree wt-done does not know"; fi
+rm -f "$HOME/agent"
+task_bash "acme-task 63" > "$LOG" 2>&1 || die "acme-task failed for an old worktree"
+eventually agent_ran || die "the agent did not start in the old worktree"
+[ "$(sed -n 1p "$HOME/agent")" = "$HOME/acme/acme-issue-63" ] || die "the agent of the old task runs in: $(cat "$HOME/agent")"
+rm -f "$HOME/agent"
+task_bash "acme-task 64" > "$LOG" 2>&1 || die "acme-task failed with {repo}"
+eventually agent_ran || die "the agent did not start in <repo>.worktrees"
+[ "$(sed -n 1p "$HOME/agent")" = "$new_dir/issue-64" ] || die "the agent of the new task runs in: $(cat "$HOME/agent")"
+for n in 63 64; do merged "issue-$n" "$(tip "issue-$n")"; done
+task_bash "acme-task-clean --yes" > "$LOG" 2>&1 || die "acme-task-clean failed with {repo}"
+[ ! -e "$HOME/acme/acme-issue-63" ] && [ ! -e "$new_dir/issue-64" ] || die "acme-task-clean left a merged task"
+for b in topic/login shared acme-shop; do in_bash "acme-wt-done $b" > "$LOG" 2>&1 || die "wt-done failed for $b"; done
+[ ! -e "$new_dir/topic-login" ] && [ ! -e "$wt_dir/acme-shared" ] && [ ! -e "$new_dir/acme-shop" ] || die "wt-done left a worktree"
+[ -d "$HOME/acme/elsewhere" ] && [ -d "$HOME/acme/core/.git" ] || die "wt-done removed too much"
+tmux kill-server 2> /dev/null || true # its last session may have gone with the last worktree
+pass "made as <repo>.worktrees/<branch>; those next to the repo and in the former WT_DIR are listed, opened, cleaned up and removed"
+
 step "Freeing a port spares systemd"
 # systemd --user adopts orphaned servers; killing it would end the desktop session.
 # The "listener" is a sleep. Its parent takes it along on TERM, outlives it
