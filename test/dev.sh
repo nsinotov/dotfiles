@@ -1416,6 +1416,16 @@ part_bare() {
     env -i HOME="$HOME" PATH="$bare_path" TMUX_TMPDIR="$TMUX_TMPDIR" "$shell" "$HOME/bin/dev" "$@" > "$TMP/out" 2> "$TMP/err" || CODE=$?
     OUT="$(cat "$TMP/out")" ERR="$(cat "$TMP/err")"
   }
+  # Programs the caller's PATH names stay the ones that are used; only missing folders are added, behind
+  mkdir "$TMP/decoy"
+  for n in gh git only-there; do printf '#!/bin/sh\nexit 9\n' > "$TMP/decoy/$n"; done
+  chmod +x "$TMP/decoy"/*
+  sed -i.bak "s|^DOTFILES_PATH=\"|&$TMP/decoy |" "$CONFIG"
+  n="$PATH"
+  in_lib 'command -v gh git only-there; echo "$PATH"'
+  is "$(head -n 3 <<< "$OUT")" "$(command -v gh git)"$'\n'"$TMP/decoy/only-there" "the programs dev finds"
+  case "$(tail -n 1 <<< "$OUT")" in "$n:"*"$TMP/decoy:$TMP/tools"*) ;; *) die "dev changed the order of PATH" ;; esac
+  sed -i.bak "s|^DOTFILES_PATH=\"$TMP/decoy |DOTFILES_PATH=\"|" "$CONFIG"
   bare worktree new cron -C "$ACME" --json
   is "$CODE" 0 "dev worktree new from a bare environment"
   is "$(json .session)" acme-cron "its session"

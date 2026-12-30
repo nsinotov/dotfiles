@@ -719,6 +719,17 @@ step "Task: what stops it leaves nothing behind"
 mkdir "$TMP/tmpdir"
 # task_bash <code> — in_core with the gh stand-in, and temporary files in $TMP/tmpdir
 task_bash() { PATH="$TMP/gh:$PATH" TMPDIR="$TMP/tmpdir" in_core "$1"; }
+# without_gh <code> — in_core where dev finds no gh. It looks in more folders than the test's
+# PATH, and a Mac may have one there: the bash that runs dev then reads a file that hides it
+cat > "$TMP/no-gh.sh" << 'NOGH'
+command() { [ "$*" != "-v gh" ] || return 1; builtin command "$@"; }
+gh() { return 127; }
+NOGH
+without_gh() {
+  local hide="" dir
+  for dir in ${PATH//:/ } /opt/homebrew/bin /usr/local/bin; do [ ! -x "$dir/gh" ] || hide="$TMP/no-gh.sh"; done
+  BASH_ENV="$hide" TMPDIR="$TMP/tmpdir" in_core "$1"
+}
 # issue <n> <state> <author association> [url] [login] — an issue (or a PR, by
 # its URL) as the GitHub API returns it, by the user author-<n> unless a login is
 # given; its title and body are shell code that must never run
@@ -796,13 +807,9 @@ cmp "$TMP/a" "$GH_DATA/calls" || die "gh was asked although the account was refu
 echo 'To get started with GitHub CLI, please run:  gh auth login' > "$GH_DATA/fail"
 refused 1 1 "gh signed out"
 rm "$GH_DATA/fail"
-if in_bash 'command -v gh' > /dev/null 2>&1; then
-  echo "skipped: a gh outside the test's PATH, so a missing gh cannot be tested"
-else
-  if TMPDIR="$TMP/tmpdir" in_core "dev task 1" > "$LOG" 2>&1; then die "dev task went on without gh"; fi
-  grep -q 'needs gh' "$LOG" || die "dev task does not say that it needs gh"
-  no_task 1 "without gh"
-fi
+if without_gh "dev task 1" > "$LOG" 2>&1; then die "dev task went on without gh"; fi
+grep -q 'needs gh' "$LOG" || die "dev task does not say that it needs gh"
+no_task 1 "without gh"
 # A session of that name, left from elsewhere, may run a program that must not get keys
 tmux new-session -d -s acme-issue-1
 if task_bash "dev task 1" > "$LOG" 2>&1; then die "dev task went on next to a session of its name"; fi
@@ -1540,13 +1547,9 @@ all_there() {
   done
 }
 
-if in_bash 'command -v gh' > /dev/null 2>&1; then
-  echo "skipped: a gh outside the test's PATH, so a missing gh cannot be tested"
-else
-  if in_core "dev worktree rm --finished --yes" > "$LOG" 2>&1; then die "dev worktree rm --finished went on without gh"; fi
-  grep -q 'needs gh' "$LOG" || die "dev worktree rm --finished does not say that it needs gh"
-  all_there "dev worktree rm --finished without gh"
-fi
+if without_gh "dev worktree rm --finished --yes" > "$LOG" 2>&1; then die "dev worktree rm --finished went on without gh"; fi
+grep -q 'needs gh' "$LOG" || die "dev worktree rm --finished does not say that it needs gh"
+all_there "dev worktree rm --finished without gh"
 echo 'error connecting to api.github.com' > "$GH_DATA/fail"
 if task_bash "dev worktree rm --finished --yes" > "$LOG" 2>&1; then die "dev worktree rm --finished went on without GitHub"; fi
 rm "$GH_DATA/fail"

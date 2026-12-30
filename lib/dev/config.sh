@@ -33,11 +33,11 @@ dev_load() {
   set -uo pipefail
 }
 
-# dev_path_add <dir> — in front of PATH, only when it is not there: an agent's
-# shell has its order already, and a bare environment has none of them
+# dev_path_add <dir> — behind what PATH has, only when it is not there: a program that
+# the caller's PATH names stays the one that is used
 dev_path_add() {
   [ -d "$1" ] || return 0
-  case ":$PATH:" in *":$1:"*) ;; *) PATH="$1:$PATH" ;; esac
+  case ":$PATH:" in *":$1:"*) ;; *) PATH="$PATH:$1" ;; esac
 }
 
 # ----
@@ -49,12 +49,13 @@ dev_environment() {
   # A git hook that calls dev passes on the repository it runs in
   # shellcheck disable=SC2046  # a word list
   unset $(git rev-parse --local-env-vars 2> /dev/null)
-  dev_path_add /usr/local/bin
-  dev_path_add /opt/homebrew/bin
-  for word in ${DOTFILES_PATH:-}; do dev_path_add "$word"; done
-  for word in $DOTFILES_LOCAL_DIRS; do dev_path_add "$word/bin"; done
-  dev_path_add "$HOME/bin"
+  # In the order an interactive shell has them
   dev_path_add "$HOME/.local/bin"
+  dev_path_add "$HOME/bin"
+  for word in $DOTFILES_LOCAL_DIRS; do dev_path_add "$word/bin"; done
+  for word in ${DOTFILES_PATH:-}; do dev_path_add "$word"; done
+  dev_path_add /opt/homebrew/bin
+  dev_path_add /usr/local/bin
   export PATH
   # shellcheck disable=SC2163  # the variable it names
   for word in ${DOTFILES_EXPORT:-}; do export "$word"; done
