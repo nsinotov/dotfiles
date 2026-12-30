@@ -1,0 +1,87 @@
+#!/usr/bin/env bash
+# ===========================================
+# dev — worktrees of any repository, one command for all of them
+# ===========================================
+# Made for agents first: stdout holds only the result, messages go to stderr,
+# nothing is asked without a terminal, and the exit code tells the kind of
+# failure. Needs no settings; PROJECT_<N>_* blocks of config.sh add some. They
+# are read at every call, so a change needs no install.sh. The parts are in
+# lib/dev/. Runs on bash 3.2.
+#
+# Doc markers for the `dotfiles` command:
+# section: Scripts
+# desc: Worktrees of any repository: make, list and remove them
+# usage: <command> [-R <repo>] [--json] [args]
+# arg: new <branch>  Make a worktree with its branch and tmux session
+# arg: ls            List the worktrees; --all for every known repository
+# arg: rm <branch>   Remove a worktree, its branch and its tmux session
+# arg: help          The commands, the options and the exit codes
+# detail: The repository is the one of the current folder; -R names another one.
+# example: dev new feature/login
+# example: dev ls --all
+# example: dev rm feature/login -R acme
+# help
+# command: dev
+
+# Follow the link in ~/bin to the repo (macOS had no readlink -f for long)
+DEV_SELF="${BASH_SOURCE[0]}"
+while [ -L "$DEV_SELF" ]; do
+  DEV_LINK="$(readlink "$DEV_SELF")"
+  case "$DEV_LINK" in
+    /*) DEV_SELF="$DEV_LINK" ;;
+    *) DEV_SELF="$(dirname "$DEV_SELF")/$DEV_LINK" ;;
+  esac
+done
+DEV_ROOT="$(cd "$(dirname "$DEV_SELF")/.." && pwd -P)" || exit 1
+
+# shellcheck source=lib/dev/base.sh
+source "$DEV_ROOT/lib/dev/base.sh"
+# shellcheck source=lib/dev/config.sh
+source "$DEV_ROOT/lib/dev/config.sh"
+# shellcheck source=lib/dev/repo.sh
+source "$DEV_ROOT/lib/dev/repo.sh"
+# shellcheck source=lib/dev/session.sh
+source "$DEV_ROOT/lib/dev/session.sh"
+# shellcheck source=lib/dev/github.sh
+source "$DEV_ROOT/lib/dev/github.sh"
+# shellcheck source=lib/dev/worktree.sh
+source "$DEV_ROOT/lib/dev/worktree.sh"
+# shellcheck source=lib/dev/remove.sh
+source "$DEV_ROOT/lib/dev/remove.sh"
+# shellcheck source=lib/dev/help.sh
+source "$DEV_ROOT/lib/dev/help.sh"
+
+DEV_COMMAND="${1:-help}"
+[ $# -eq 0 ] || shift
+case "$DEV_COMMAND" in
+  -h | --help) DEV_COMMAND=help ;;
+esac
+for dev_arg in "$@"; do
+  case "$dev_arg" in
+    --) break ;;
+    -h | --help)
+      set -- "$DEV_COMMAND"
+      DEV_COMMAND=help
+      break
+      ;;
+  esac
+done
+
+case "$DEV_COMMAND" in
+  help) dev_help "$@" ;;
+  new | rm)
+    dev_load secrets
+    dev_environment
+    "dev_cmd_$DEV_COMMAND" "$@"
+    ;;
+  ls)
+    dev_load
+    dev_environment
+    dev_cmd_ls "$@"
+    ;;
+  *)
+    dev_arg="$DEV_COMMAND"
+    DEV_COMMAND=""
+    dev_usage "Unknown command: $dev_arg"
+    ;;
+esac
