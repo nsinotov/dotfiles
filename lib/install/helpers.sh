@@ -59,17 +59,6 @@ write_file() {
   success "$dst" ""
 }
 
-# shq <string> — single-quote for safe embedding in generated shell code
-shq() {
-  local q="'\\''"
-  printf "'%s'" "${1//\'/$q}"
-}
-
-# emit_alias <name> <command> — append a quoted alias line to $outfile
-emit_alias() {
-  printf 'alias %s=%s\n' "$1" "$(shq "$2")" >> "$outfile"
-}
-
 # emit_doc <desc> <usage> [kind:text ...] — doc markers for the `dotfiles`
 # command, written to $outfile above the next generated alias or function.
 # kind is arg, detail or example.
@@ -85,45 +74,6 @@ emit_doc() {
     done
   } >> "$outfile"
   return 0
-}
-
-# emit_simple <suffix> <desc> <raw cmd> <final cmd> <pretest-gated 0/1> <gets env 0/1>
-# — documented pass-through alias <project>-<suffix> (uses $name, $doc_pretest, $doc_env)
-emit_simple() {
-  [ -n "$4" ] || return 0
-  emit_doc "$2" "[args]" "detail:Runs: $3" \
-    "$([ "$5" = 1 ] && printf '%s' "$doc_pretest")" "$([ "$6" = 1 ] && printf '%s' "$doc_env")" \
-    "detail:Extra arguments are appended to the command." "example:${name}-$1"
-  emit_alias "${name}-$1" "$4"
-}
-
-# emit_old <suffix> <usage> <desc> <what replaces it> <detail>... -- <example arguments>...
-# — documented function <project>-<suffix>, a deprecated name for a command of
-# `dev` (uses $name, $wt_repo); _dev_old is in shell/aliases/tasks.sh
-emit_old() {
-  local cmd="${name}-$1" usage="$2" desc="$3" instead="$4" docs=() help="" word
-  shift 4
-  while [ "$1" != -- ]; do
-    docs+=("detail:$1") help="$help$1"$'\n'
-    shift
-  done
-  shift
-  for word in "$@"; do docs+=("example:$cmd${word:+ $word}"); done
-  emit_doc "$desc (deprecated: $instead)" "$usage" "${docs[@]}"
-  {
-    echo "# help"
-    echo "$cmd() {"
-    echo '  if [ "${1:-}" = "-h" ] || [ "${1:-}" = "--help" ]; then'
-    echo "    cat <<'HELP'"
-    printf 'Usage: %s\n\n%s.\nDeprecated: use %s, which works for any repository. See: dev help\n\n%s\nExamples:\n' \
-      "$cmd${usage:+ $usage}" "$desc" "$instead" "$help"
-    for word in "$@"; do echo "  $cmd${word:+ $word}"; done
-    echo "HELP"
-    echo "    return 0"
-    echo "  fi"
-    echo "  _dev_old $(shq "$name") $(shq "$wt_repo") ${cmd#"$name"-} \"\$@\""
-    echo "}"
-  } >> "$outfile"
 }
 
 # confirm "<question>" — yes/no prompt; always yes with --yes

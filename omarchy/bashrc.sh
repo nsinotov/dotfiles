@@ -66,7 +66,7 @@ _path_prepend "$HOME/.local/bin"
 unset -f _path_prepend _path_prepend_all
 
 # ------------------------------------
-# Commands — static, generated (projects, Claude accounts), local extensions
+# Commands — static, generated (Claude accounts), local extensions
 # ------------------------------------
 
 _aliases=off

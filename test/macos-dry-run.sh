@@ -36,7 +36,7 @@ PROJECT_1_TMUX_WINDOWS="api:3:main-vertical code:2"
 CLAUDE_ACCOUNT_1_NAME=work
 NVIM_EXTRAS="lang.prisma"
 EOF
-# The worktree repo lives in the temp dir, so the wt-ls step can create it.
+# The repo lives in the temp dir, so a later step can create it.
 # It is named acme-core on purpose: it shares the acme- prefix of its worktrees.
 echo "PROJECT_1_WT_REPO=\"$CONF/projects/acme-core\"" >> "$CONF/dotfiles/config.sh"
 printf '[[on-window-detected]]\nif.app-id = "com.example.app"\nrun = "layout floating"\n' \
@@ -61,7 +61,7 @@ for f in \
   .zshrc .tmux.conf .config/nvim/init.lua .config/starship.toml .config/ghostty/config \
   .config/tmux/keyboard-ua-ru.conf .config/tmux/nested-toggle.conf .config/ghostty/keyboard-ua-ru \
   .config/git/ignore .gitconfig .aerospace.toml bin/dev bin/vpn bin/wm \
-  .aliases.d/project-acme.sh .aliases.d/claude-accounts.sh .claude-work/settings.json \
+  .aliases.d/claude-accounts.sh .claude-work/settings.json \
   .local/state/dotfiles/settings.lua .local/state/dotfiles/hyprmac.json \
   "Library/Application Support/HyprMac/config.json" \
   "Library/Keyboard Layouts/UA-RU-layout.bundle/Contents/Info.plist"; do
@@ -165,10 +165,11 @@ pass "one is stopped before the other starts, both ways"
 step "dotfiles command"
 listing="$(env -i HOME="$BUILD" PATH="$PATH" zsh -fc "
   DOTFILES_DIR='$REPO'; DOTFILES_MODULES='media tmux'
-  source '$REPO/shell/aliases/dotfiles.sh'; dotfiles; dotfiles acme-wt-new")"
-[[ "$listing" == *"acme-wt-new <branch> [base-branch]"* ]] || die "listing misses project commands"
+  source '$REPO/shell/aliases/dotfiles.sh'; dotfiles; dotfiles claude-work")"
+[[ "$listing" == *"claude-work [claude-args]"* ]] || die "listing misses generated commands"
+if [[ "$listing" == *acme-* ]]; then die "listing has commands of a project, which dev replaced"; fi
 [[ "$listing" == *compress-pdf* ]] || die "listing misses media commands"
-[[ "$listing" == *Examples*"acme-wt-new feature/login"* ]] || die "per-command docs missing"
+[[ "$listing" == *Examples*"claude-work -c"* ]] || die "per-command docs missing"
 pass "listing and per-command docs"
 
 step "compress-pdf takes each file name as it is"
@@ -215,55 +216,26 @@ done
 rm -rf "$pdf"
 pass "no command from a name, quotes kept, subfolders done, original kept when Ghostscript fails"
 
-step "wt-ls prints the names wt-done accepts"
+step "dev on macOS: its worktrees, and its completion in zsh and /bin/bash"
+# What dev does is checked by test/dev.sh
 wt_root="$CONF/projects"
 git init -q "$wt_root/acme-core"
 git -C "$wt_root/acme-core" -c user.name=ci -c user.email=ci@example.com -c commit.gpgsign=false \
   commit -q --allow-empty -m init
 git -C "$wt_root/acme-core" worktree add "$wt_root/acme-feature-login" -b feature/login > /dev/null 2>&1
-# Not named acme-<name>, as one made by hand: wt-done finds it by its branch
+# Not named acme-<name>, as one made by hand: it is found by its branch
 git -C "$wt_root/acme-core" worktree add "$wt_root/elsewhere" -b other > /dev/null 2>&1
-project_acme="$BUILD/.aliases.d/project-acme.sh"
-# old <shell> <command> — a generated command, with the config of this test
-old() {
-  env -i HOME="$BUILD" PATH="$PATH" XDG_CONFIG_HOME="$CONF" DOTFILES_DIR="${DEV_REPO:-$REPO}" "$1" -c "
-    source '$REPO/shell/aliases/tasks.sh'; source '$project_acme'; $2"
+# in_core <shell> <code> — in the main repo, with the config of this test
+in_core() {
+  (cd "$wt_root/acme-core" && env -i HOME="$BUILD" PATH="$PATH" XDG_CONFIG_HOME="$CONF" DOTFILES_DIR="$REPO" "$1" -c "$2")
 }
-for shell in zsh /bin/bash; do
-  wt_names="$(old "$shell" acme-wt-ls)"
-  [ "$wt_names" = "$(printf 'feature-login\nother')" ] || die "$shell: wt-ls printed: $wt_names"
-done
-pass "the worktrees of the project, without the main repo, in zsh and bash"
-
-step "The old project commands only call dev"
-# What they do is checked by test/dev.sh and test/omarchy.sh
-task_docs="$(env -i HOME="$BUILD" PATH="$PATH" zsh -fc "
-  DOTFILES_DIR='$REPO'; source '$REPO/shell/aliases/dotfiles.sh'; dotfiles acme-task; dotfiles acme-task-clean")"
-[[ "$task_docs" == *"acme-task — Start or open again"*"deprecated: dev task, dev review"*"acme-task <issue> [<language>] [claude-<account>] [--review|--own] [--any-author] | <task in words>"*"acme-task-clean — Remove the tasks"*"deprecated: dev rm --finished"*".task/ goes with the worktree"* ]] ||
-  die "dotfiles acme-task and acme-task-clean miss the usage, what replaces them, or .task/: $task_docs"
-# In place of dev: writes each argument it gets on a line of its own
-mkdir -p "$CONF/stand-in/tools"
-printf '#!/bin/sh\npwd\nprintf "%%s\\n" "$@"\n' > "$CONF/stand-in/tools/dev"
-chmod +x "$CONF/stand-in/tools/dev"
-for shell in zsh /bin/bash; do
-  for name in task task-clean wt-new wt-done wt-ls; do
-    help="$(DEV_REPO="$CONF/stand-in" old "$shell" "acme-$name --help")"
-    [[ "$help" == "Usage: acme-$name"*"Deprecated: use dev "*Examples:*"acme-$name"* ]] ||
-      die "$shell: acme-$name --help is not Usage / description / Examples, or misses dev: $help"
-  done
-  got="$(DEV_REPO="$CONF/stand-in" old "$shell" "acme-task 'a  \$(x)' \"it's\" '' '*'")"
-  [ "$got" = "$(printf '%s\n' "$PWD" old acme task 'a  $(x)' "it's" '' '*')" ] || die "$shell: acme-task gives dev: $got"
-  # A removal may take the current folder away, so the shell itself leaves it
-  got="$(DEV_REPO="$CONF/stand-in" old "$shell" "cd '$wt_root/acme-feature-login'; acme-wt-done feature/login --force; pwd")"
-  [ "$got" = "$(printf '%s\n' "$wt_root/acme-core" old acme wt-done feature/login --force "$wt_root/acme-core")" ] ||
-    die "$shell: acme-wt-done gives dev: $got"
-  # What the files of an older install.sh call
-  got="$(DEV_REPO="$CONF/stand-in" old "$shell" "_task_start acme '$wt_root/acme-core' claude Plan tmux Review Words 42 ru; _task_clean acme '$wt_root/acme-core' --yes")"
-  [ "$got" = "$(printf '%s\n' "$PWD" old acme task 42 ru "$PWD" old acme task-clean --yes)" ] || die "$shell: an older acme-task gives dev: $got"
-done
-# The agent plugin finds the task command of a repository by this path
-grep -qF "  _dev_old 'acme' '$CONF/projects/acme-core' task " "$project_acme" || die "acme-task does not hold the path of its repo"
-pass "documented, with what replaces them; their words reach dev unchanged, in zsh and bash"
+[ "$(in_core /bin/bash "'$REPO/tools/dev' worktree ls" | cut -f 1 | xargs)" = "feature/login other" ] ||
+  die "dev worktree ls does not list the worktrees"
+got="$(in_core /bin/bash "source '$REPO/shell/aliases/dev.sh'; COMP_WORDS=(dev worktree rm ''); COMP_CWORD=3; _dev_complete_bash; echo \"\${COMPREPLY[@]}\"")"
+[ "$got" = "feature/login other" ] || die "Tab in /bin/bash offers: $got"
+got="$(in_core zsh "source '$REPO/shell/aliases/dev.sh'; compadd() { shift; print -r -- \"\$@\"; }; words=(dev worktree rm ''); CURRENT=4; _dev_complete_zsh" | xargs)"
+[ "$got" = "feature/login other" ] || die "Tab in zsh offers: $got"
+pass "the worktrees without the main repo; Tab in both shells"
 
 step "wm exists only in comparison mode (both window managers enabled)"
 # After the steps that read build/: a second dry run rebuilds it with HyprMac

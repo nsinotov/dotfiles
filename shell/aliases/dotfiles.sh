@@ -144,7 +144,7 @@ _dotfiles_list() {
 # arg: <filter>       List only commands whose name or description contains the text
 # example: dotfiles
 # example: dotfiles tmux-session
-# example: dotfiles wt
+# example: dotfiles worktree
 # example: dotfiles -v
 # help
 dotfiles() {
@@ -164,7 +164,7 @@ Arguments:
 Examples:
   dotfiles                  list all commands
   dotfiles tmux-session     full docs for tmux-session
-  dotfiles wt               commands about worktrees
+  dotfiles worktree         commands about worktrees
   dotfiles -v               everything, with examples
 HELP
       return 0

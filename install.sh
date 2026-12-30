@@ -83,8 +83,8 @@ source "$DOTFILES_DIR/lib/install/links.sh"
 source "$DOTFILES_DIR/lib/install/omarchy.sh"
 # shellcheck source=lib/install/gitconfig.sh
 source "$DOTFILES_DIR/lib/install/gitconfig.sh"
-# shellcheck source=lib/install/projects.sh
-source "$DOTFILES_DIR/lib/install/projects.sh"
+# shellcheck source=lib/install/generated.sh
+source "$DOTFILES_DIR/lib/install/generated.sh"
 # shellcheck source=lib/install/claude.sh
 source "$DOTFILES_DIR/lib/install/claude.sh"
 # shellcheck source=lib/install/keyboard.sh
