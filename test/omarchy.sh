@@ -1666,34 +1666,38 @@ for b in topic/login shared acme-shop; do in_bash "acme-wt-done $b" > "$LOG" 2>&
 tmux kill-server 2> /dev/null || true # its last session may have gone with the last worktree
 pass "made as <repo>.worktrees/<branch>; those next to the repo and in the former WT_DIR are listed, opened, cleaned up and removed"
 
-step "Freeing a port spares systemd"
+step "Freeing a port spares systemd and shells"
 # systemd --user adopts orphaned servers; killing it would end the desktop session.
+# macOS names a shell with its folder, and above it is the terminal.
 # The "listener" is a sleep. Its parent takes it along on TERM, outlives it
 # otherwise, and ends by itself after a minute at the latest
-sh -c 'sleep 60 & trap "kill $! 2> /dev/null; exit" TERM; echo $! > "$1.new"; mv "$1.new" "$1"; wait; exec sleep 60' \
-  _ "$TMP/listener" > /dev/null 2>&1 < /dev/null &
-port_parent=$!
-for _ in 1 2 3 4 5 6 7 8 9 10; do [ -e "$TMP/listener" ] || sleep 0.2; done
-port_listener="$(cat "$TMP/listener")" || die "the listener did not start"
-killable="$port_listener $port_parent"
-export port_parent port_listener killable
-# The stubs know these two processes only, and the walk ends above the parent
-failing lsof 'kill -0 "$port_listener" 2> /dev/null || exit 1; echo "$port_listener"; exit 0'
-failing ps 'case "$2 $4" in
+for port_shell in systemd zsh -zsh /bin/zsh -/bin/zsh /usr/bin/login; do
+  rm -f "$TMP/listener"
+  sh -c 'sleep 60 & trap "kill $! 2> /dev/null; exit" TERM; echo $! > "$1.new"; mv "$1.new" "$1"; wait; exec sleep 60' \
+    _ "$TMP/listener" > /dev/null 2>&1 < /dev/null &
+  port_parent=$!
+  for _ in 1 2 3 4 5 6 7 8 9 10; do [ -e "$TMP/listener" ] || sleep 0.2; done
+  port_listener="$(cat "$TMP/listener")" || die "the listener did not start"
+  killable="$port_listener $port_parent"
+  export port_parent port_listener killable port_shell
+  # The stubs know these two processes only, and the walk ends above the parent
+  failing lsof 'kill -0 "$port_listener" 2> /dev/null || exit 1; echo "$port_listener"; exit 0'
+  failing ps 'case "$2 $4" in
   "ppid= $port_listener") echo "$port_parent" ;;
   "ppid= $port_parent") echo 1 ;;
-  "comm= $port_parent") echo systemd ;;
+  "comm= $port_parent") echo "$port_shell" ;;
 esac
 exit 0'
-"$BASH" --noprofile --norc -c "$bounded_kill"'
+  "$BASH" --noprofile --norc -c "$bounded_kill"'
   . "$HOME/.aliases.d/_port-helpers.sh"
   _free_port 3000' > "$LOG" 2>&1 || true # its status is that of the last check of the port
-if grep '^refused' "$CALLS"; then die "_free_port signals a process it was not told about"; fi
-if kill -0 "$port_listener" 2> /dev/null; then die "_free_port left the listener"; fi
-[ "$(jobs -rp)" = "$port_parent" ] || die "_free_port killed systemd, the parent of the listener"
-kill "$port_parent"
-wait "$port_parent" 2> /dev/null || true
-pass "the listener is stopped, its parent systemd is not"
+  if grep '^refused' "$CALLS"; then die "_free_port signals a process it was not told about"; fi
+  if kill -0 "$port_listener" 2> /dev/null; then die "_free_port left the listener"; fi
+  [ "$(jobs -rp)" = "$port_parent" ] || die "_free_port killed $port_shell, the parent of the listener"
+  kill "$port_parent"
+  wait "$port_parent" 2> /dev/null || true
+done
+pass "the listener is stopped, its parent is not: systemd, a shell with or without its folder"
 
 step "Port, test and stop commands in bash"
 # The stubs know one listener on one port and one orphan of any command

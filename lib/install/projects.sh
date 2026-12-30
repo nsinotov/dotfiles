@@ -51,7 +51,9 @@ _free_port() {
       local pcmd
       pcmd=$(ps -o comm= -p "$ppid" 2>/dev/null)
       [[ -z "$pcmd" ]] && break
-      case "$pcmd" in
+      # macOS prints it with its folder (/bin/zsh, -/bin/zsh): without this the walk
+      # went past the shell, up to the terminal or the agent that started the server
+      case "${pcmd##*/}" in
         zsh|-zsh|bash|-bash|fish|sh|dash|ksh|login|sshd|systemd|tmux*|screen*) break ;;
       esac
       kill_pids="$kill_pids $ppid"
