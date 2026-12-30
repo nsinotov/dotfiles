@@ -530,6 +530,17 @@ would-remove	two	$ACME.worktrees/two" "--dry-run"
   is "$CODE:$(json 'map(.status) | join(" ")')" "4:not-found refused removed" "several"
   ok "$ACME" rm one --force
   gone "$ACME.worktrees/one" "$ACME" one "--force"
+  # The tmux server restarts during a hook, and gives the id of the worktree's
+  # session to somebody else's
+  tmux kill-server
+  ok "$ACME" new again
+  where="$(tmux display-message -p -t =acme-again: '#{session_id}')"
+  cat >> "$CONFIG" << 'CONFIG'
+PROJECT_1_WT_STOP='tmux kill-server; for n in 1 2 3 4 5 6 7 8 9; do tmux new-session -d -s precious -c ~ && break; sleep 0.2; done'
+CONFIG
+  ok "$ACME" rm again
+  session precious || die "rm closed the session of somebody else"
+  is "$(tmux display-message -p -t =precious: '#{session_id}')" "$where" "the id given again, without which this proves nothing"
   fails 2 "Give the branch" "$ACME" rm
   fails 2 "--yes goes with --finished" "$ACME" rm x --yes
   pass "--dry-run, several at once, --force"
@@ -964,8 +975,9 @@ part_servers() {
   local port api a="$ACME.worktrees/a" b="$ACME.worktrees/b" pid other parent helper dev how n code
   local sibling stranger strangers_child
   command -v lsof > /dev/null || [ -x /usr/sbin/lsof ] || die "this part needs lsof"
-  # serve <port> [stubborn|again] — listen there for a minute at the most. A stubborn
-  # one ignores TERM; "again" hands the port to a new process when it gets one
+  # serve <port> [stubborn|again|asks] — listen there for a minute at the most. A
+  # stubborn one ignores TERM; "again" hands the port to a new process when it gets
+  # one; "asks" calls dev stop --force, as an agent under a web terminal may
   cat > "$HOME/bin/serve" << 'SERVE'
 #!/usr/bin/env perl
 use IO::Socket::INET;
@@ -975,6 +987,7 @@ $SIG{TERM} = sub { exit if fork; alarm 60 } if $how eq 'again';
 my $s = IO::Socket::INET->new(Listen => 5, LocalAddr => '127.0.0.1', LocalPort => $ARGV[0], ReuseAddr => 1) or die "port $ARGV[0]: $!\n";
 if ($ARGV[0] == 0) { print $s->sockport, "\n"; exit }
 alarm 60;
+system('dev stop --force > ~/asks.out 2>&1; echo $? > ~/asks.code') if $how eq 'asks';
 while (1) { my $c = $s->accept; close $c if $c }
 SERVE
   # family <port> — a server under a parent, with a helper that has no port
@@ -983,6 +996,13 @@ SERVE
   printf '%s\n' '#!/usr/bin/env perl' 'setpgrp(0, 0); exec @ARGV' > "$HOME/bin/apart"
   # leaver <port> — a server that leaves the group of its parent
   printf '%s\n' '#!/bin/sh' 'apart serve "$1" &' 'wait' > "$HOME/bin/leaver"
+  # follower <port> — its server has a group of its own too, and ends a moment after it
+  cat > "$HOME/bin/follower" << 'FOLLOWER'
+#!/bin/sh
+apart serve "$1" &
+apart sh -c 'while kill -0 "$0" 2> /dev/null; do sleep 0.1; done; sleep 0.5; kill "$1"' $$ $! &
+wait
+FOLLOWER
   # stopper <port> — dev stop from inside the server
   printf '%s\n' '#!/bin/sh' 'dev stop > ~/stopper.out 2>&1' 'echo $? > ~/stopper.code' 'exec serve "$1"' > "$HOME/bin/stopper"
   chmod +x "$HOME/bin/"*
@@ -1048,13 +1068,21 @@ SERVE
   done
   may no "'$parent $sibling' $parent" # older than the server
   may no "$parent" 'id() { echo 99999; }' # another user's
-  may no "$parent" 'ps() { return 1; }' # nothing is known
+  may no "$parent" 'ps() { :; }' # nothing is known
+  may no 1 'dev_ps() { echo "$$ 0 $$ $(id -u) 5"; echo "1 0 1 $(id -u) 9"; }' # as in docker exec, where 1 is no ancestor
   for how in "" 0 1 -1 01 x; do
     # kill is a stand-in here, so that even a wrong answer signals nobody
     in_lib "kill() { echo \"kill \$*\"; }
       RUN_OWN= RUN_NOTE='$how.x'; dev_end_group || echo refused"
     is "$OUT" refused "the end of group '$how'"
   done
+  # All that was seen has ended, and somebody is in the group: it may be another one
+  in_lib 'kill() { echo "kill $*"; }; dev_gone() { return 1; }
+    RUN_OWN= RUN_NOTE=99999999.x; dev_end_group || echo failed'
+  is "$OUT" "kill -s TERM -- -99999999
+failed" "a group that is no longer proven"
+  in_lib "dev_left '$parent.another-time- $sibling.'; dev_left \"\$(dev_process $parent)\""
+  is "${OUT%%.*}:$(wc -l <<< "$OUT" | xargs)" "$parent:1" "what is left, by number and start time"
   lives "$parent" "the server"
   bystanders
   kill "$parent" "$pid" "$helper"
@@ -1076,7 +1104,7 @@ SERVE
   is "$(listener "$port")" "$other" "the server of another checkout"
   ok "$b" stop --json
   is "$(json '.[0] | [.status, (.pids | length), (.others | length)] | map(tostring) | join(" ")')" "not-running 0 1" "dev stop --json"
-  ok / stop -R "$a" --json
+  TZ=XXX-9 ok / stop -R "$a" --json # the time zone of the caller is no matter
   is "$(json '.[0].status')" stopped "dev stop by the path"
   is "$(json '.[0].pids | length')" 3 "the processes of the server"
   down "$other" "the server"
@@ -1111,6 +1139,15 @@ SERVE
   other="$pid"
   ok "$a" stop --force
   down "$other" "a stubborn listener"
+  # The listener is what this dev runs under
+  serve_in "$a" "$api" asks
+  other=$!
+  for n in $(seq 100); do [ ! -s "$HOME/asks.code" ] || break; sleep 0.1; done
+  is "$(cat "$HOME/asks.code")" 1 "dev stop --force under the listener"
+  grep -q "Process $other is not ended" "$HOME/asks.out" || die "it says: $(cat "$HOME/asks.out")"
+  lives "$other" "the listener that dev runs under"
+  kill "$other"
+  down "$other" "the listener of this test"
   # In another checkout inside this one, another repository, and no repository
   git -C "$ACME" worktree add -q "$ACME/.inner" -b inner
   for how in "$ACME/.inner" "$SOLO" "$TMP"; do
@@ -1206,6 +1243,16 @@ SERVE
   lives "$other" "a process that left the group"
   ok "$b" stop --force
   down "$other" "it, after --force"
+  api_is serve
+  # One that follows a moment later does not stand in the way of the next
+  api_is follower
+  dev_in "$b" run api
+  up "$api"
+  other="$pid"
+  dev_in "$b" run api
+  up "$api" "$other"
+  ok "$b" stop
+  is "$(cut -f 2 <<< "$OUT" | xargs):$ERR" "not-running stopped:" "a server that follows its group"
   api_is serve
   # One that comes back as another process
   serve_in "$a" "$api" again

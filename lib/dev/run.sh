@@ -74,9 +74,7 @@ dev_ps() {
 # none when its first process has ended, as nothing else proves whose a group is
 dev_group() {
   [ -n "$1" ] && [ "$1" = "$(dev_process "${1%%.*}")" ] || return 0
-  dev_ps | awk -v group="${1%%.*}" '
-    $3 == group { pids[++n] = $1; if ($1 == group) leads = 1 }
-    END { if (leads) for (i = 1; i <= n; i++) print pids[i] }'
+  dev_ps | awk -v group="${1%%.*}" '$3 == group { print $1 }'
 }
 
 # dev_may_end <pids> [<first>] — status 1 when one of them is process 0 or 1, this
