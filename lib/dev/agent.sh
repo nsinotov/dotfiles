@@ -86,12 +86,13 @@ dev_prompt() {
 }
 
 # ----
-# dev_pane_state <pane> — idle: one shell at its prompt and nothing else on the
-# terminal; prompt: the same, with something behind it (a job, a suspended program);
-# busy: anything else. The name of the command alone does not tell: a script, or
+# dev_pane_look <pane> — idle: one shell that sleeps, as at its prompt, and nothing else
+# on the terminal; prompt: the same, with something behind it (a job, a suspended
+# program); awake: a shell that works itself, as in a loop of its own commands; busy:
+# anything else. The name of the command alone does not tell: a script, or
 # sh -c <command>, is named sh too
-dev_pane_state() {
-  local tty stat cmd args front=0 behind=0
+dev_pane_look() {
+  local tty stat cmd args front=0 behind=0 awake=false
   tty="$(tmux display-message -p -t "$1" '#{pane_tty}' 2> /dev/null)"
   [ -n "$tty" ] || { echo busy; return; }
   while read -r stat cmd args; do
@@ -110,8 +111,23 @@ dev_pane_state() {
     esac
     # Anything but options is a script or a command
     case " $args" in *" "[!-]*) echo busy; return ;; esac
+    case "$stat" in [SI]*) ;; *) awake=true ;; esac # macOS has I for a long sleep
   done <<< "$(ps -t "${tty#/dev/}" -o stat= -o args= 2> /dev/null)"
+  [ "$awake" = false ] || { echo awake; return; }
   case "$front:$behind" in 1:0) echo idle ;; 1:*) echo prompt ;; *) echo busy ;; esac
+}
+
+# dev_pane_state <pane> — idle or prompt when two looks in a row say so, else busy
+dev_pane_state() {
+  local one tries
+  for tries in 1 2 3; do
+    one="$(dev_pane_look "$1")"
+    [ "$one" != busy ] || break
+    sleep 0.2
+    [ "$one" = awake ] || [ "$(dev_pane_look "$1")" != "$one" ] || break
+    one=busy
+  done
+  printf '%s\n' "$one"
 }
 
 # dev_pane_runs <pane> — the name of the program that runs there; nothing at a prompt
@@ -195,9 +211,11 @@ dev_agent_start() {
 
 # dev_go — show the window agent of DEV_SESSION: switch to it inside tmux, else
 # attach to it. Only for somebody at a terminal: the shell of an agent has the TMUX
-# of its user, whose screen must not move
+# of its user, whose screen must not move. The locks go first: attached, tmux stays
+# as long as the user does
 dev_go() {
   [ "$DEV_TTY" = true ] && [ -t 1 ] || return 0
+  dev_unlock
   tmux select-window -t "$DEV_WINDOW" || return 0
   if [ -n "${TMUX:-}" ]; then tmux switch-client -t "=$DEV_SESSION"; else tmux attach -t "=$DEV_SESSION"; fi
 }

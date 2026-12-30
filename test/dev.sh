@@ -1097,7 +1097,7 @@ part_agent() {
   ok "$TOOL" task 8
   cat > "$TMP/gh/tmux" << TMUX
 #!/bin/sh
-case "\$1" in switch-client | attach*) echo "\$*" >> "$TMP/moved"; exit 0 ;; esac
+case "\$1" in switch-client | attach*) echo "\$*" >> "$TMP/moved"; ls "$TOOL/.git/dev" | grep '^lock' >> "$TMP/locks"; exit 0 ;; esac
 exec "$(command -v tmux)" "\$@"
 TMUX
   chmod +x "$TMP/gh/tmux"
@@ -1113,7 +1113,12 @@ TMUX
   }
   in_window 'dev task 8'
   is "$CODE:$(cat "$TMP/moved")" "0:switch-client -t =tool-issue-8" "dev task in a terminal"
-  pass "it goes to the window of an open task in a terminal only"
+  pull jane/tool 4
+  ok "$TOOL" review 4
+  in_window 'dev review 4'
+  is "$CODE:$(tail -n 1 "$TMP/moved")" "0:switch-client -t =tool-review-4" "dev review in a terminal"
+  is "$(cat "$TMP/locks")" "" "the locks held while the user is in tmux"
+  pass "it goes to the window of an open task in a terminal only, and holds no lock there"
 
   # A task in words needs somebody to talk to; the words reach the agent as they are
   fails 4 "needs a terminal" "$TOOL" task --new "an export"
@@ -2012,6 +2017,9 @@ part_panes() {
   # A general session that was opened there and has a window for other work
   tmux new-session -d -s general -c "$wt/one"
   tmux new-window -d -t =general: -c "$TOOL"
+  # Panes after its own in the list of tmux
+  tmux new-session -d -s zzz -c "$TOOL"
+  for n in 1 2 3; do tmux new-window -d -t =zzz: -c "$TOOL"; done
   tmux respawn-pane -k -t =acme-one:=agent 'exec sleep 60'
   sleep 0.3
   ok "$ACME" worktree rm one --dry-run --json
@@ -2096,20 +2104,26 @@ part_stops() {
 
 # A removal that is cut off
 part_cutoff() {
-  local wt="$TOOL.worktrees" real n where
+  local wt="$TOOL.worktrees" real n where tip name
   # cut <tool> <pattern of its arguments> — kill dev when it calls the tool with them
   cut_at() {
     real="$(command -v "$1")"
     printf '#!/bin/sh\ncase "$*" in %s) kill -9 $PPID; exit 1 ;; esac\nexec "%s" "$@"\n' "$2" "$real" > "$TMP/gh/$1"
     chmod +x "$TMP/gh/$1"
   }
-  for where in "rm *.removing.*" "git *worktree\ remove*" "git *branch\ -q\ -D*"; do
-    ok "$TOOL" worktree new cut
+  # cut_off <where> <args of dev worktree rm> — a removal that is cut off there
+  cut_off() {
+    local where="$1"
+    shift
     cut_at "${where%% *}" "${where#* }"
-    run "$TOOL" worktree rm cut
+    run "$TOOL" worktree rm "$@"
     /bin/rm "$TMP/gh/${where%% *}" # not the one it may be itself
     hash -r
     [ "$CODE" != 0 ] || die "the removal was not cut off at $where, so this proves nothing"
+  }
+  for where in "mkdir *.removing.*" "mv *.removing.*" "rm *.removing.*" "git *worktree\ remove*" "git *branch\ -q\ -D*"; do
+    ok "$TOOL" worktree new cut
+    cut_off "$where" cut
     # Never a half worktree in its place
     [ ! -e "$wt/cut" ] || [ -e "$wt/cut/.git" ] || die "a folder without its .git is left at $where"
     n="$(ls "$wt")"
@@ -2124,15 +2138,67 @@ part_cutoff() {
   done
   # The name is free for a new one meanwhile
   ok "$TOOL" worktree new cut
-  cut_at rm "*.removing.*"
-  run "$TOOL" worktree rm cut
-  /bin/rm "$TMP/gh/rm"
-  hash -r
+  cut_off "rm *.removing.*" cut
   ok "$TOOL" worktree new cut
   ok "$TOOL" worktree rm cut
   gone "$wt/cut" "$TOOL" cut "a new worktree after a cut removal"
   is "$(ls "$wt")" "" "what is left of both"
-  pass "the next call finishes it, wherever it was cut"
+  # The same call finishes it also by the path, by the name with dashes, and twice cut off
+  for where in "mv *.removing.*" "git *worktree\ remove*" "git *branch\ -q\ -D*" "rm *.removing.*"; do
+    for name in "$wt/a/b" a-b; do
+      git -C "$TOOL" worktree add -q "$wt/a/b" -b a/b
+      commit "$wt/a/b"
+      cut_off "$where" "$name" --force
+      case "$where" in git*) cut_off "git *branch\ -q\ -D*" "$name" --force ;; esac
+      ok "$TOOL" worktree rm "$name" --force
+      is "$(cut -f 1 <<< "$OUT")" removed "$name after $where"
+      gone "$wt/a/b" "$TOOL" a/b "$name after $where"
+      is "$(find "$wt" "$TOOL/.git/dev" -name '*removing*')" "" "what is left of $name after $where"
+    done
+  done
+  issue jane/tool 6
+  ok "$TOOL" worktree new issue-6
+  commit "$wt/issue-6"
+  merged issue-6 60 "$(git -C "$wt/issue-6" rev-parse HEAD)"
+  cut_off "git *branch\ -q\ -D*" --finished --yes
+  branch "$TOOL" issue-6 || die "the branch went before the cut, so this proves nothing"
+  ok "$TOOL" worktree rm --finished --yes
+  gone "$wt/issue-6" "$TOOL" issue-6 "--finished after a cut"
+  is "$(find "$wt" "$TOOL/.git/dev" -name '*removing*')" "" "what is left of --finished"
+  pass "the same call finishes it, wherever it was cut"
+
+  # Its --force covers nothing that came later
+  for where in "git *branch\ -q\ -D*" "rm *.removing.*"; do
+    ok "$TOOL" worktree new cut
+    commit "$wt/cut"
+    tip="$(git -C "$wt/cut" rev-parse HEAD)"
+    cut_off "$where" cut --force
+    branch "$TOOL" cut || git -C "$TOOL" branch cut "$tip"
+    fails 4 "commits that are neither" "$TOOL" worktree rm cut
+    ok "$TOOL" worktree new cut
+    fails 4 "commits that are neither" "$TOOL" worktree rm cut
+    stays "$wt/cut" "$TOOL" cut "a worktree made after a cut removal, $where"
+    ok "$TOOL" worktree rm cut --force
+  done
+  # By the path, a branch that has gone on stays
+  ok "$TOOL" worktree new cut
+  cut_off "git *branch\ -q\ -D*" "$wt/cut" --force
+  git -C "$TOOL" branch -f cut "$(git -C "$TOOL" commit-tree 'main^{tree}' -p main -m later)"
+  ok "$TOOL" worktree rm "$wt/cut" --force
+  case "$ERR" in *"The branch cut stays"*) ;; *) die "the branch that stays is not named" ;; esac
+  branch "$TOOL" cut || die "a branch that has gone on went with the path of its old worktree"
+  git -C "$TOOL" branch -q -D cut
+  pass "nothing that came after the cut goes by its --force"
+
+  # A note that is not whole, and one of another branch
+  : > "$TOOL/.git/dev/removing-empty"
+  fails 3 "Nothing to clean up" "$TOOL" worktree rm nothing
+  ok "$TOOL" worktree new a/b
+  cut_off "rm *.removing.*" a/b
+  fails 3 "Nothing to clean up" "$TOOL" worktree rm a-b
+  ok "$TOOL" worktree rm a/b
+  rm "$TOOL/.git/dev/removing-empty"
+  pass "a note counts only for what it names"
 
   # As git's own removal leaves it: a folder without .git
   issue jane/tool 5
@@ -2187,7 +2253,23 @@ part_typed() {
   ok "$TOOL" task 9 --agent true --json
   is "$(json .agent)" ended "an agent that ends at once"
   is "$(find "$TMPDIR" -maxdepth 2 -name prompt | wc -l | xargs)" 0 "prompt files left"
-  pass "text at a prompt is not run, a job is kept, an agent is left alone"
+  # A loop of the shell's own commands is no prompt
+  pane="$(tmux display-message -p -t =tool-issue-9:=agent '#{pane_id}:#{pane_pid}')"
+  tmux send-keys -t "${pane%%:*}" 'while :; do :; done' Enter
+  sleep 0.5
+  ok "$TOOL" task 9 --agent true --json
+  is "$(json .agent)" running "a loop in the window agent"
+  is "$(tmux display-message -p -t =tool-issue-9:=agent '#{pane_id}:#{pane_pid}')" "$pane" "the shell with the loop"
+  tmux kill-session -t =tool-issue-9
+  # looks <answers> — what is made of them, one answer to each look
+  looks() {
+    printf '%s\n' $1 > "$TMP/looks"
+    in_lib 'dev_pane_look() { sed -n 1p "'"$TMP/looks"'"; sed -i.bak 1d "'"$TMP/looks"'"; }; dev_pane_state x'
+    printf '%s\n' "$OUT"
+  }
+  is "$(looks "idle awake idle busy awake idle")" busy "a shell that never sleeps twice in a row"
+  is "$(looks "awake idle idle")" idle "a shell that has just woken up"
+  pass "text at a prompt is not run, a job is kept, an agent and a loop are left alone"
 }
 
 # Without a terminal nothing waits for somebody

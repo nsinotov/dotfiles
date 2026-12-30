@@ -40,7 +40,9 @@ dev_panes() {
 # ----
 # dev_sessions_in <worktree> <name> — the sessions that are the worktree's own, as
 # <id>:<name>: opened in it, and either of that name or with every pane in it. A
-# general session that was only opened there, with windows for other work, is not
+# general session that was only opened there, with windows for other work, is not.
+# grep reads to the end: with -q it stops at the first hit, and pipefail then makes
+# a hit look like none
 dev_sessions_in() {
   local line id name dir
   dev_sessions | while IFS= read -r line; do
@@ -49,7 +51,7 @@ dev_sessions_in() {
     name="${line%%:*}"
     dir="$(dev_real "${line#*:}")"
     case "$dir/" in "$1/"*) ;; *) continue ;; esac
-    if [ "$name" != "$2" ] && dev_panes "$1" | grep -qF "out:$id:"; then continue; fi
+    if [ "$name" != "$2" ] && dev_panes "$1" | grep -F "out:$id:" > /dev/null; then continue; fi
     printf '%s:%s\n' "$id" "$name"
   done
 }

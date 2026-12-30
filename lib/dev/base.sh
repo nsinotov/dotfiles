@@ -36,12 +36,18 @@ dev_die() {
 }
 dev_usage() { dev_die 2 "$@" "See: dev help${DEV_COMMAND:+ $DEV_COMMAND}"; }
 
+# dev_unlock — give the locks back
+dev_unlock() {
+  [ ${#DEV_LOCKS[@]} -eq 0 ] || rm -f "${DEV_LOCKS[@]}"
+  DEV_LOCKS=()
+}
+
 # ----
 # dev_end — at the exit of dev, and of a part of it that has a lock of its own: give the
 # locks back, drop the prompt that no agent got, and print the error of --json. That
 # comes through the file DEV_ERROR, as it may be found where stdout is not that of dev
 dev_end() {
-  rm -f ${DEV_LOCKS[@]+"${DEV_LOCKS[@]}"}
+  dev_unlock
   [ "$BASH_SUBSHELL" = 0 ] || return 0
   [ -z "${T_PROMPT:-}" ] || rm -rf "$T_PROMPT"
   [ -z "$DEV_ERROR" ] || cat "$DEV_ERROR"

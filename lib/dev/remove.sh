@@ -127,14 +127,13 @@ dev_rm_result() {
 # ----
 # dev_rm_find <branch|path> — set RM_BRANCH (empty when detached), RM_PATH (empty
 # when only the branch is left) and RM_LOCK. Only a worktree git knows, on the
-# branch it was asked for, is one to remove: never another one or a plain folder
+# branch it was asked for, is one to remove: never another one or a plain folder. A
+# path comes as dev_real gives it
 dev_rm_find() {
   local want="$1" list branch lock path name hits=0 wrong="" at=""
   RM_BRANCH="" RM_PATH="" RM_LOCK=-
   case "$want" in
-    /* | . | ./* | .. | ../* | '~/'*)
-      case "$want" in '~/'*) want="$HOME${want#\~}" ;; esac
-      want="$(dev_real "$want")"
+    /*)
       ! [ "$want" -ef "$DEV_MAIN" ] || dev_die 4 "This is the main checkout, not a worktree" "$DEV_MAIN"
       if ! dev_record path "$want"; then
         [ ! -e "$want" ] || dev_die 4 "This folder is not a worktree of the repository" "$want" "repository: $DEV_MAIN"
@@ -252,33 +251,66 @@ dev_rm_say_panes() {
 }
 
 # ----
-# dev_rm_rest <branch|path> — finish a removal that was cut off after the folder had
-# been moved away (dev_rm_away): its note names the folder now, the commit that was
-# allowed to go, the branch and the path. Sets RM_RESUMED, and RM_KEPT to that commit
+# The note of a removal, .git/dev/removing-<branch>, is there from before the folder goes
+# until all is gone, so that the same call finishes what was cut off. It permits
+# nothing: only the folder that was moved away goes by it, as that one was checked, or
+# forced, before. The branch and git's entry are checked by each call anew, so --force
+# never covers what came after it.
+
+# dev_rm_note <note> — read it: the folder now, the last commit, the branch, what
+# was asked for (RM_ASKED, or --finished), the path. Status 1 when it is not whole
+dev_rm_note() {
+  NOTE_AWAY="" NOTE_TIP="" NOTE_BRANCH="" NOTE_ASKED="" NOTE_PATH=""
+  [ -f "$1" ] || return 1
+  { IFS= read -r NOTE_AWAY; IFS= read -r NOTE_TIP; IFS= read -r NOTE_BRANCH; IFS= read -r NOTE_ASKED; IFS= read -r NOTE_PATH; } < "$1"
+  [ -n "$NOTE_PATH" ] || return 1
+  case "$NOTE_AWAY" in "$NOTE_PATH".removing.?*) ;; *) return 1 ;; esac
+}
+
+# dev_rm_noted <note> — whether it is of the removal of RM_ASKED
+dev_rm_noted() { dev_rm_note "$1" && case "$RM_ASKED" in "$NOTE_PATH" | "$NOTE_BRANCH" | "$NOTE_ASKED") ;; *) return 1 ;; esac; }
+
+# dev_rm_same — whether the branch in the note is as the removal left it: with the same
+# last commit, and in no other worktree
+dev_rm_same() {
+  [ -n "$NOTE_TIP" ] && [ "$(git -C "$DEV_MAIN" rev-parse -q --verify "refs/heads/$NOTE_BRANCH")" = "$NOTE_TIP" ] || return 1
+  ! dev_record branch "$NOTE_BRANCH" || [ "$REC_PATH" = "$NOTE_PATH" ]
+}
+
+# dev_rm_there — whether RM_ASKED itself is still there: a worktree at that path, or
+# a worktree or branch of exactly that name
+dev_rm_there() {
+  case "$RM_ASKED" in
+    /*) dev_record path "$RM_ASKED" ;;
+    *) dev_record branch "$RM_ASKED" || git -C "$DEV_MAIN" show-ref --verify --quiet "refs/heads/$RM_ASKED" ;;
+  esac
+}
+
+# dev_rm_forget <branch> <path> — drop what .git/dev/ has of a removed worktree, the note last
+dev_rm_forget() {
+  [ -z "$1" ] || rm -f "$(dev_state setup "$1")" "$(dev_state install "$1")"
+  rm -f "$(dev_state removing "${1:-detached-${2##*/}}")"
+}
+
+# ----
+# dev_rm_rest — delete the folder that a removal of RM_ASKED has moved away and left.
+# Status 1 when there was no such removal; else what it noted is in NOTE_*
 dev_rm_rest() {
-  local note away kept branch path want=""
-  RM_RESUMED=false
-  case "$1" in /* | . | ./* | .. | ../*) want="$(dev_real "$1")" ;; esac
+  local note
   for note in "$DEV_COMMON"/dev/removing-*; do
-    [ -f "$note" ] || continue
-    { read -r away; read -r kept; read -r branch; read -r path; } < "$note"
-    [ "$path" = "$want" ] || { [ -n "$branch" ] && { [ "$branch" = "$1" ] || [ "${branch//\//-}" = "$1" ]; }; } || continue
-    RM_RESUMED=true RM_KEPT="$kept" RM_BRANCH="$branch" RM_PATH="$path"
+    dev_rm_noted "$note" || continue
     if [ "$OPT_dry_run" = true ]; then
-      dev_say "A removal of this worktree was cut off; without --dry-run it is finished first" "$path" "What is left: $away"
+      dev_say "A removal of this worktree was cut off; without --dry-run it is finished first" "$NOTE_PATH" "What is left: $NOTE_AWAY"
       return 0
     fi
-    dev_lock "${branch:-detached-${path##*/}}"
-    if [ ! -f "$note" ]; then # the one that was at work has finished
-      RM_RESUMED=false RM_KEPT=""
-      continue
-    fi
-    dev_say "A removal of this worktree was cut off; it is finished now" "$path"
-    case "$away" in "$path".removing.?*) rm -rf "$away" ;; esac
-    [ ! -e "$away" ] || dev_die 1 "What is left of the worktree could not be deleted" "$away"
-    rm -f "$note"
+    dev_lock "${NOTE_BRANCH:-detached-${NOTE_PATH##*/}}"
+    dev_rm_noted "$note" || continue # the one that was at work has finished
+    dev_say "A removal of this worktree was cut off; it is finished now" "$NOTE_PATH"
+    rm -rf "$NOTE_AWAY"
+    [ ! -e "$NOTE_AWAY" ] || dev_die 1 "What is left of the worktree could not be deleted" "$NOTE_AWAY"
     return 0
   done
+  return 1
 }
 
 # ----
@@ -287,18 +319,22 @@ dev_rm_rest() {
 # there is no half worktree in its place, and the note tells the next call what is left.
 # Status 1 when some of it is left
 dev_rm_away() {
-  local note away=""
+  local note away="" asked="$RM_ASKED"
   note="$(dev_state removing "${RM_BRANCH:-detached-${RM_PATH##*/}}")"
+  [ "$OPT_finished" != true ] || asked=--finished
+  # What is left of the same branch at another path
+  ! dev_rm_note "$note" || rm -rf "$NOTE_AWAY" || return 1
   if [ -e "$RM_PATH" ]; then
-    away="$(mktemp -d "$RM_PATH.removing.XXXXXX")" || return 1
-    printf '%s\n' "$away" "$RM_TIP" "$RM_BRANCH" "$RM_PATH" > "$note"
-    if ! mv "$RM_PATH" "$away/"; then
-      rmdir "$away" && rm -f "$note"
+    away="$(mktemp -u "$RM_PATH.removing.XXXXXX")" &&
+      printf '%s\n' "$away" "$RM_TIP" "$RM_BRANCH" "$asked" "$RM_PATH" > "$note" || return 1
+    if ! mkdir "$away" || ! mv "$RM_PATH" "$away/"; then
+      rmdir "$away" 2> /dev/null
+      [ -e "$away" ] || rm -f "$note"
       return 1
     fi
   fi
   git -C "$DEV_MAIN" worktree remove --force "$RM_PATH" >&2 || return 1
-  RM_AWAY="$away" RM_NOTE="$note"
+  RM_AWAY="$away"
 }
 
 # ----
@@ -308,18 +344,32 @@ dev_rm_away() {
 # to be kept elsewhere. Runs in a subshell, as it exits
 dev_rm_one() {
   local list branch lock path name task failed="" closed=""
-  DEV_RM_ARG="$1" RM_KEPT="${2:-}"
-  RM_SESSIONS="" RM_OTHERS="" RM_BRANCH="" RM_PATH="" RM_TIP="" RM_BROKEN=false RM_AWAY="" RM_NOTE=""
+  DEV_RM_ARG="$1" RM_ASKED="$1" RM_KEPT="${2:-}"
+  RM_SESSIONS="" RM_OTHERS="" RM_BRANCH="" RM_PATH="" RM_TIP="" RM_BROKEN=false RM_AWAY=""
   dev_repo
-  dev_rm_rest "$1" # sets RM_KEPT
-  if [ "$RM_RESUMED" = true ] && ! dev_record path "$RM_PATH" &&
-    { [ -z "$RM_BRANCH" ] || ! git -C "$DEV_MAIN" show-ref --verify --quiet "refs/heads/$RM_BRANCH"; }; then
-    if [ "$OPT_dry_run" = true ]; then dev_rm_result would-remove; else dev_rm_result removed; fi
-    return 0
+  case "$1" in
+    '~/'*) RM_ASKED="$(dev_real "$HOME${1#\~}")" ;;
+    /* | . | ./* | .. | ../*) RM_ASKED="$(dev_real "$1")" ;;
+  esac
+  if dev_rm_rest && ! dev_rm_there; then
+    # Asked for by its path, or by its name with dashes: what is left has the name in the note
+    if dev_rm_same; then
+      RM_ASKED="$NOTE_BRANCH"
+    else
+      RM_BRANCH="$NOTE_BRANCH" RM_PATH="$NOTE_PATH"
+      if git -C "$DEV_MAIN" show-ref --verify --quiet "refs/heads/$RM_BRANCH"; then
+        dev_say "The branch $RM_BRANCH stays: it has changed since, or has another worktree"
+        [ "$OPT_dry_run" = true ] || rm -f "$(dev_state removing "$RM_BRANCH")"
+      elif [ "$OPT_dry_run" != true ]; then
+        dev_rm_forget "$RM_BRANCH" "$RM_PATH"
+      fi
+      if [ "$OPT_dry_run" = true ]; then dev_rm_result would-remove; else dev_rm_result removed; fi
+      return 0
+    fi
   fi
-  dev_rm_find "$1"
+  dev_rm_find "$RM_ASKED"
   dev_lock "${RM_BRANCH:-detached-${RM_PATH##*/}}"
-  dev_rm_find "$1" # another one may have removed it meanwhile
+  dev_rm_find "$RM_ASKED" # another one may have removed it meanwhile
 
   [ "$RM_LOCK" != locked ] || dev_die 4 "This worktree is locked" "$RM_PATH" \
     "Unlock it first: git -C $(dev_quote "$DEV_MAIN") worktree unlock $(dev_quote "$RM_PATH")"
@@ -402,10 +452,10 @@ dev_rm_one() {
   if [ -n "$RM_AWAY" ]; then
     rm -rf "$RM_AWAY"
     # The folder may survive that, when something still writes in it
-    if [ -e "$RM_AWAY" ]; then failed="$failed folder $RM_AWAY;"; else rm -f "$RM_NOTE"; fi
+    [ ! -e "$RM_AWAY" ] || failed="$failed folder $RM_AWAY;"
   fi
   [ -z "$failed" ] || dev_die 1 "Not everything could be removed. Left:$failed" "The same command again goes on with it"
-  [ -z "$RM_BRANCH" ] || rm -f "$(dev_state setup "$RM_BRANCH")" "$(dev_state install "$RM_BRANCH")"
+  dev_rm_forget "$RM_BRANCH" "$RM_PATH"
   [ "$OPT_force" != true ] || [ -z "$RM_TIP" ] ||
     dev_say "Its last commit was $RM_TIP" "To have it back: git -C $(dev_quote "$DEV_MAIN") branch $(dev_quote "${RM_BRANCH:-back}") $RM_TIP"
   dev_rm_result removed
@@ -440,7 +490,7 @@ dev_rm_all() {
 # the kept ones. Everything is asked before anything is removed, and a GitHub
 # that does not answer stops it all
 dev_finished() {
-  local list branch lock path tip number
+  local list branch lock path tip number note
   FINISHED=() KEPT_BY=()
   list="$(dev_records)" || dev_die 1 "Cannot list the worktrees of the main repo" "$DEV_MAIN"
   while IFS=$'\t' read -r branch lock path; do
@@ -495,6 +545,13 @@ dev_finished() {
     FINISHED+=("$branch")
     KEPT_BY+=("$tip")
   done <<< "$list"
+  # What an earlier --finished has left, when git no longer lists its worktree
+  for note in "$DEV_COMMON"/dev/removing-*; do
+    dev_rm_note "$note" && [ "$NOTE_ASKED" = --finished ] && ! dev_record path "$NOTE_PATH" || continue
+    dev_rm_same || ! git -C "$DEV_MAIN" show-ref --verify --quiet "refs/heads/$NOTE_BRANCH" || continue
+    FINISHED+=("$NOTE_BRANCH")
+    KEPT_BY+=("")
+  done
   DEV_RM_ARG=""
 }
 
