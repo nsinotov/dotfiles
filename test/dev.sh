@@ -3,7 +3,8 @@
 # dev.sh — checks of tools/dev (macOS and Linux)
 # ===========================================
 # Real git and tmux in a temporary home with a tmux server of its own, and a
-# stand-in for gh; no installer, no network. Needs git, tmux and jq.
+# stand-in for gh; no installer, no network. Needs git, tmux, jq,
+# lsof and perl. Only in a container (test/dev.Dockerfile) or in CI, as it ends processes.
 #
 #   test/dev.sh            every part, side by side
 #   test/dev.sh <part>...  only these; see PARTS
@@ -12,11 +13,22 @@
 
 set -euo pipefail
 
-PARTS="resolve settings new repeat ls rm keeps commits finished review bare"
+# These tests end processes. A fault in the code under test once ended nearly every
+# program of a developer's machine, so they run only in a container, or on a machine
+# that GitHub makes for one CI job. No variable of this script gets past this, and
+# each part it starts asks again
+if [ ! -e /.dockerenv ] && [ "${GITHUB_ACTIONS:-}:${RUNNER_ENVIRONMENT:-}" != true:github-hosted ]; then
+  echo "test/dev.sh ends processes, so it runs only in a container:" >&2
+  echo "  docker build -f test/dev.Dockerfile -t dotfiles-dev-test . && docker run --rm --init dotfiles-dev-test" >&2
+  exit 1
+fi
+
+PARTS="resolve settings new repeat ls rm keeps commits finished review bare run servers"
 
 # Start from an empty environment: a setting of the real shell must not reach dev
 if [ -z "${DEV_TEST_CLEAN:-}" ]; then
-  exec env -i DEV_TEST_CLEAN=1 PATH="$PATH" TMPDIR="${TMPDIR:-/tmp}" "$BASH" "$0" "$@"
+  exec env -i DEV_TEST_CLEAN=1 PATH="$PATH" TMPDIR="${TMPDIR:-/tmp}" \
+    GITHUB_ACTIONS="${GITHUB_ACTIONS:-}" RUNNER_ENVIRONMENT="${RUNNER_ENVIRONMENT:-}" "$BASH" "$0" "$@"
 fi
 
 REPO="$(cd "$(dirname "$0")/.." && pwd -P)"
@@ -40,6 +52,7 @@ if [ $# -ne 1 ]; then
 fi
 
 PART="$1"
+unset GITHUB_ACTIONS RUNNER_ENVIRONMENT
 case " $PARTS " in *" $PART "*) ;; *) echo "No part $PART (parts: $PARTS)" >&2; exit 2 ;; esac
 
 TMP="$(cd "$(mktemp -d)" && pwd -P)" # git compares real paths; macOS's temp dir is behind a link
@@ -164,6 +177,14 @@ fails() {
 }
 is() { [ "$1" = "$2" ] || die "$3: got '$1' instead of '$2'"; }
 json() { printf '%s' "$OUT" | jq -r "$1" 2> /dev/null || die "stdout is not the JSON expected ($1)"; }
+# in_lib <code> — the functions of dev, called by themselves
+in_lib() {
+  CODE=0
+  (cd "$ACME" && "$BASH" -c 'source "$0" help > /dev/null; dev_load; dev_environment; dev_repo; '"$1" "$REPO/tools/dev") \
+    > "$TMP/out" 2> "$TMP/err" < /dev/null || CODE=$?
+  OUT="$(cat "$TMP/out")" ERR="$(cat "$TMP/err")"
+  [ "$CODE" = 0 ] || die "$1 failed"
+}
 session() { tmux has-session -t "=$1" 2> /dev/null; }
 branch() { git -C "$1" show-ref --verify --quiet "refs/heads/$2"; }
 commit() { git -C "$1" commit -q --allow-empty -m "${2:-work}"; }
@@ -236,7 +257,7 @@ part_resolve() {
   fails 2 "Give one branch" "$TOOL" new
   fails 2 "Not a branch name" "$TOOL" new "a..b"
   fails 2 "Not a branch name" "$TOOL" new -- "-x"
-  for how in "" new ls rm; do
+  for how in "" new ls rm run stop; do
     ok / help $how
     is "${OUT%% dev*}" "Usage:" "help $how"
     [ -z "$ERR" ] || die "help $how writes to stderr"
@@ -768,14 +789,6 @@ part_review() {
   git -C "$TMP/fork" push -q origin HEAD:refs/pull/7/head
   printf '#!/bin/sh\ntouch ~/hook-ran\n' > "$ACME/.git/hooks/post-checkout"
   chmod +x "$ACME/.git/hooks/post-checkout"
-  # in_lib <code> — the functions of dev, as dev review will call them
-  in_lib() {
-    CODE=0
-    (cd "$ACME" && "$BASH" -c 'source "$0" help > /dev/null; dev_load; dev_environment; dev_repo; '"$1" "$REPO/tools/dev") \
-      > "$TMP/out" 2> "$TMP/err" < /dev/null || CODE=$?
-    OUT="$(cat "$TMP/out")" ERR="$(cat "$TMP/err")"
-    [ "$CODE" = 0 ] || die "$1 failed"
-  }
   texts() {
     for n in $links; do
       [ -f "$wt/review-7/$n" ] && [ ! -L "$wt/review-7/$n" ] || die "$1: $n is a link"
@@ -855,6 +868,366 @@ TMUX
   ok "$ACME" new quiet
   [ ! -e "$TMP/switched" ] || die "dev new moved the tmux client"
   pass "from launchd or cron, in a git hook, inside tmux"
+}
+
+part_run() {
+  local how wt="$ACME.worktrees/w"
+  cat >> "$CONFIG" << 'CONFIG'
+PROJECT_1_APP="show app"
+PROJECT_1_API="show api"
+PROJECT_1_TEST='show test "$CI_TOKEN" $MODE'
+PROJECT_1_E2E="show e2e"
+PROJECT_1_STORYBOOK="show storybook"
+PROJECT_1_INSTALL="show install"
+PROJECT_1_REINSTALL="show clean && show reinstall"
+PROJECT_1_PRETEST="echo pretest >&2; test ! -e ~/pretest-fails"
+PROJECT_1_ENV="MODE=ci LEVEL=2"
+PROJECT_1_API_PORT=1
+CONFIG
+  echo 'CI_TOKEN="from secrets"' > "$HOME/.config/dotfiles/.secrets"
+  printf '%s\n' '#!/bin/sh' 'printf "<%s>" "$@"' 'echo " $PWD ${LEVEL:-none} ${CI_TOKEN:-unexported}"' \
+    'test ! -e "$HOME/code" || exit "$(cat "$HOME/code")"' > "$HOME/bin/show"
+  chmod +x "$HOME/bin/show"
+  ok "$ACME" new w
+  mkdir "$wt/sub" "$ACME/sub"
+
+  ok "$wt" run
+  is "$OUT" "$(printf '%s\t%s\t%s\n' app - 'show app' api 1 'show api' test - 'show test "$CI_TOKEN" $MODE' e2e - 'show e2e' \
+    storybook - 'show storybook' install - 'show install' reinstall - 'show clean && show reinstall')" "the list"
+  ok / run -R acme --json
+  is "$(json '.[1] | [.name, .command, .port, .env, .path] | map(tostring) | join("|")')" "api|show api|1|MODE=ci LEVEL=2|$ACME" "one of the list"
+  is "$(json 'map(select(.pretest == null).name) | join(" ")')" e2e "what has no PRETEST"
+  is "$(json 'map(select(.env == null).name) | join(" ")')" "install reinstall" "what has no ENV"
+  pass "the list of commands"
+
+  # The folder: the top of the worktree one is in, or of the one -R names
+  ok "$wt/sub" run app
+  is "$OUT" "<app> $wt 2 unexported" "from a worktree"
+  ok "$wt" run app -R acme
+  is "$OUT" "<app> $wt 2 unexported" "from a worktree, by the project's name"
+  ok "$ACME" run app --repo "$wt/sub"
+  is "$OUT" "<app> $wt 2 unexported" "by the path of a worktree"
+  ok "$ACME/sub" run app
+  is "$OUT" "<app> $ACME 2 unexported" "from the main checkout"
+  ok "$TOOL" run app -R acme
+  is "$OUT" "<app> $ACME 2 unexported" "from another repository"
+  ok "$ACME" run test -- --json 'a  b' -R x '$HOME;'
+  is "$OUT" "<test><from secrets><--json><a  b><-R><x><\$HOME;> $ACME 2 unexported" "arguments, and a secret that is not exported"
+  ok "$ACME" run reinstall -- last
+  is "$OUT" "<clean> $ACME none unexported
+<reinstall><last> $ACME none unexported" "a command of two"
+  pass "the current worktree, else the main checkout; arguments and variables"
+
+  echo 143 > "$HOME/code"
+  for how in app test reinstall; do
+    run "$ACME" run $how
+    is "$CODE" 143 "the exit code of $how"
+  done
+  rm "$HOME/code"
+  touch "$HOME/pretest-fails"
+  for how in app api test storybook install reinstall; do
+    fails 1 "PRETEST failed, so nothing was started" "$ACME" run $how
+    is "$OUT" "" "$how after a failed PRETEST"
+  done
+  ok "$ACME" run e2e
+  is "$OUT" "<e2e> $ACME 2 unexported" "e2e, which has no PRETEST"
+  pass "exit codes, and PRETEST before all but e2e"
+
+  fails 2 "Unknown name: build" "$ACME" run build
+  fails 2 "Unknown name: app api" "$ACME" run "app api"
+  fails 2 "arguments of the command go after --" "$ACME" run app api
+  fails 2 "Unknown option: --watch" "$ACME" run test --watch
+  fails 2 "Give a name before --" "$ACME" run -- x
+  fails 2 "--json is for the list" "$ACME" run app --json
+  fails 2 "stop takes no arguments" "$ACME" stop app
+  # Without settings nothing is guessed, and a repository in a folder gets no commands of the folder's project
+  echo 'PROJECT_2_TEST="show wrong"' >> "$CONFIG"
+  echo '{"scripts": {"test": "show wrong"}}' > "$TOOL/package.json"
+  for how in "$TOOL" "$SOLO"; do
+    ok "$how" run
+    is "$OUT" "" "the list of a repository without commands"
+    case "$ERR" in *"PROJECT_<N>_WT_REPO"*) ;; *) die "it does not say how to set a command" ;; esac
+    ok "$how" run --json
+    is "$OUT" "[]" "its list as JSON"
+    fails 3 "no commands in config.sh" "$how" run test
+    ok "$how" stop --json
+    is "$OUT" "[]" "dev stop there"
+  done
+  printf '%s\n' 'PROJECT_3_NAME=solo' 'PROJECT_3_DIR="$HOME/free/solo"' 'PROJECT_3_TEST="show solo"' >> "$CONFIG"
+  ok "$SOLO" run test
+  is "$OUT" "<solo> $SOLO none unexported" "a project whose folder is the repository"
+  fails 3 "Set PROJECT_3_APP in" "$SOLO" run app
+  pass "no settings, or not this one: said, with the way to set it"
+}
+
+part_servers() {
+  local port api a="$ACME.worktrees/a" b="$ACME.worktrees/b" pid other parent helper dev how n code
+  local sibling stranger strangers_child
+  command -v lsof > /dev/null || [ -x /usr/sbin/lsof ] || die "this part needs lsof"
+  # serve <port> [stubborn|again] — listen there for a minute at the most. A stubborn
+  # one ignores TERM; "again" hands the port to a new process when it gets one
+  cat > "$HOME/bin/serve" << 'SERVE'
+#!/usr/bin/env perl
+use IO::Socket::INET;
+my $how = $ARGV[1] // '';
+$SIG{TERM} = 'IGNORE' if $how eq 'stubborn';
+$SIG{TERM} = sub { exit if fork; alarm 60 } if $how eq 'again';
+my $s = IO::Socket::INET->new(Listen => 5, LocalAddr => '127.0.0.1', LocalPort => $ARGV[0], ReuseAddr => 1) or die "port $ARGV[0]: $!\n";
+if ($ARGV[0] == 0) { print $s->sockport, "\n"; exit }
+alarm 60;
+while (1) { my $c = $s->accept; close $c if $c }
+SERVE
+  # family <port> — a server under a parent, with a helper that has no port
+  printf '%s\n' '#!/bin/sh' 'serve "$1" &' 'sleep 60 &' 'echo $! > ~/helper' 'wait' > "$HOME/bin/family"
+  # apart <command> — in a process group of its own
+  printf '%s\n' '#!/usr/bin/env perl' 'setpgrp(0, 0); exec @ARGV' > "$HOME/bin/apart"
+  # leaver <port> — a server that leaves the group of its parent
+  printf '%s\n' '#!/bin/sh' 'apart serve "$1" &' 'wait' > "$HOME/bin/leaver"
+  # stopper <port> — dev stop from inside the server
+  printf '%s\n' '#!/bin/sh' 'dev stop > ~/stopper.out 2>&1' 'echo $? > ~/stopper.code' 'exec serve "$1"' > "$HOME/bin/stopper"
+  chmod +x "$HOME/bin/"*
+  port="$(serve 0)" api="$(serve 0)"
+  [ "$port" != "$api" ] || api="$(serve 0)"
+  api_is() { sed -i.bak "s/^PROJECT_1_API=.*/PROJECT_1_API='$1 $api'/" "$CONFIG"; }
+  printf '%s\n' "PROJECT_1_APP='family $port'" "PROJECT_1_APP_PORT=$port" "PROJECT_1_API='serve $api'" "PROJECT_1_API_PORT=$api" >> "$CONFIG"
+  ok "$ACME" new a
+  ok "$ACME" new b
+  listener() { lsof -nP -t -i "TCP:$1" -sTCP:LISTEN 2> /dev/null || true; }
+  up() { # <port> [<not this pid>] — wait for a listener
+    for n in $(seq 50); do
+      pid="$(listener "$1")"
+      [ -z "$pid" ] || [ "$pid" = "${2:-}" ] || return 0
+      sleep 0.1
+    done
+    die "nothing listens on port $1: $(cat "$TMP/server" 2> /dev/null)"
+  }
+  down() { # <pid> <what>
+    for n in $(seq 20); do
+      kill -0 "$1" 2> /dev/null || return 0
+      sleep 0.1
+    done
+    die "$2 is still there"
+  }
+  lives() { kill -0 "$1" 2> /dev/null || die "$2 was ended"; }
+  bystanders() {
+    lives "$sibling" "a sibling"
+    lives "$stranger" "an unrelated process"
+    lives "$strangers_child" "the child of an unrelated process"
+  }
+  serve_in() { (cd "$1" && exec serve "${@:2}") > "$TMP/server" 2>&1 & }
+  dev_in() { (cd "$1" && exec dev "${@:2}") > "$TMP/server" 2>&1 & }
+
+  # First what would be ended, while nothing is: this part stops here when the list
+  # is wrong. Next to the server are a sibling and somebody else with a child
+  sleep 300 &
+  sibling=$!
+  sh -c 'sleep 300 & echo $! > ~/child.new; mv ~/child.new ~/child; wait' &
+  stranger=$!
+  sleep 3 # so that they are older than the server
+  strangers_child="$(cat "$HOME/child")"
+  apart family "$port" > "$TMP/server" 2>&1 &
+  parent=$!
+  up "$port"
+  helper="$(cat "$HOME/helper")"
+  in_lib "dev_group \"\$(dev_process $parent)\""
+  is "$(sort -n <<< "$OUT" | xargs)" "$(printf '%s\n' "$parent" "$pid" "$helper" | sort -n | xargs)" "the processes of a server"
+  for how in '""' "$parent.another-time-" "$parent." "\"\$(dev_process $pid)\"" "\"\$(dev_process $sibling)\"" 0. -1.; do
+    in_lib "dev_group $how"
+    is "$OUT" "" "the group of a note that is no server's ($how)"
+  done
+  # may <answer> <arguments> [<code before it>]
+  may() {
+    in_lib "${3:-}
+      if dev_may_end $2; then echo yes; else echo no; fi"
+    is "$OUT" "$1" "whether dev may end $2 ${3:-}"
+  }
+  may yes "'$parent $pid $helper' $parent"
+  may yes "$sibling"
+  for how in 0 1 -1 -$parent '$$' '$PPID' $$; do
+    may no "'$parent '\"$how\""
+  done
+  may no "'$parent $sibling' $parent" # older than the server
+  may no "$parent" 'id() { echo 99999; }' # another user's
+  for how in "" 0 1 -1 01 x; do
+    # kill is a stand-in here, so that even a wrong answer signals nobody
+    in_lib "kill() { echo \"kill \$*\"; }
+      RUN_OWN= RUN_NOTE='$how.x'; dev_end_group || echo refused"
+    is "$OUT" refused "the end of group '$how'"
+  done
+  lives "$parent" "the server"
+  bystanders
+  kill "$parent" "$pid" "$helper"
+  down "$pid" "the server of this test"
+  pass "what would be ended: the group of the server and nobody else"
+
+  # What dev run started goes with its parent and its helper; other checkouts leave it alone
+  dev_in "$a" run app
+  dev=$!
+  up "$port"
+  other="$pid"
+  [ "$(ps -o pgid= -p "$other" | xargs)" != "$(ps -o pgid= -p "$dev" | xargs)" ] || die "the server is in the group of its caller"
+  for how in "$b" "$ACME"; do
+    ok "$how" stop
+    is "$OUT" "$(printf '%s\t%s\t%s\n' app not-running - api not-running -)" "dev stop in another checkout"
+    case "$ERR" in *"(process $other) in $a"*) ;; *) die "the holder of the port is not named" ;; esac
+    fails 4 "(process $other) in $a" "$how" run app
+  done
+  is "$(listener "$port")" "$other" "the server of another checkout"
+  ok "$b" stop --json
+  is "$(json '.[0] | [.status, (.pids | length), (.others | length)] | map(tostring) | join(" ")')" "not-running 0 1" "dev stop --json"
+  ok / stop -R "$a" --json
+  is "$(json '.[0].status')" stopped "dev stop by the path"
+  is "$(json '.[0].pids | length')" 3 "the processes of the server"
+  down "$other" "the server"
+  down "$(cat "$HOME/helper")" "its helper"
+  code=0
+  wait "$dev" || code=$?
+  is "$code" 143 "the exit code of dev run after dev stop"
+  bystanders
+  ok "$a" stop
+  is "$(cut -f 2 <<< "$OUT" | xargs)" "not-running not-running" "dev stop again"
+  pass "dev stop ends the server of its own checkout with all its processes, and names those of others"
+
+  # Started by hand in this checkout: named, and by force only the listener goes
+  mkdir "$a/$(printf 'd\303\251 x')"
+  (cd "$a/$(printf 'd\303\251 x')" && exec family "$port") > "$TMP/server" 2>&1 &
+  parent=$!
+  up "$port"
+  other="$pid" helper="$(cat "$HOME/helper")"
+  ok "$a" stop
+  is "$(cut -f 2,3 <<< "$OUT" | xargs)" "not-running - not-running -" "dev stop with a server started by hand"
+  case "$ERR" in *"(process $other) in $a/$(printf 'd\303\251 x')"*) ;; *) die "the server started by hand is not named" ;; esac
+  fails 4 "Nothing was started" "$a" run app
+  lives "$other" "a server started by hand"
+  ok "$a" stop --force
+  is "$(cut -f 2,3 <<< "$OUT" | xargs)" "stopped $other not-running -" "dev stop --force"
+  down "$other" "the listener after --force"
+  lives "$parent" "the parent of the listener"
+  lives "$helper" "the sibling of the listener"
+  kill "$parent" "$helper"
+  serve_in "$a" "$api" stubborn
+  up "$api"
+  other="$pid"
+  ok "$a" stop --force
+  down "$other" "a stubborn listener"
+  # In another checkout inside this one, another repository, and no repository
+  git -C "$ACME" worktree add -q "$ACME/.inner" -b inner
+  for how in "$ACME/.inner" "$SOLO" "$TMP"; do
+    serve_in "$how" "$api"
+    up "$api"
+    other="$pid"
+    ok "$ACME" stop
+    fails 4 "Nothing was started" "$ACME" run api
+    is "$(listener "$api")" "$other" "the server in $how"
+    ok "$ACME" stop --force
+    down "$other" "a server after --force"
+  done
+  serve_in "$SOLO" "$api"
+  up "$api"
+  other="$pid"
+  dev_in "$ACME" run api --force
+  up "$api" "$other"
+  down "$other" "the server that dev run --force replaces"
+  ok "$ACME" stop
+  bystanders
+  pass "whoever else has the port is named; --force ends that process alone"
+
+  # A signal to dev goes on to the server, and dev ends with it
+  for how in TERM HUP; do
+    dev_in "$a" run app
+    dev=$!
+    up "$port"
+    other="$pid"
+    kill -s "$how" "$dev"
+    down "$other" "the server after $how to dev"
+    down "$(cat "$HOME/helper")" "its helper after $how to dev"
+    code=0
+    wait "$dev" || code=$?
+    is "$code" "$((128 + $(kill -l "$how")))" "the exit code of dev run after $how"
+  done
+  # A server that ignores TERM
+  api_is "stubborn"
+  printf '%s\n' '#!/bin/sh' 'exec serve "$1" stubborn' > "$HOME/bin/stubborn"
+  chmod +x "$HOME/bin/stubborn"
+  dev_in "$a" run api
+  up "$api"
+  other="$pid"
+  ok "$a" stop
+  down "$other" "a stubborn server"
+  api_is serve
+  # The same again replaces the first, also at the same moment
+  dev_in "$a" run api
+  up "$api"
+  other="$pid"
+  dev_in "$a" run api
+  up "$api" "$other"
+  down "$other" "the first of two"
+  ok "$a" stop
+  dev_in "$a" run app
+  dev_in "$a" run app
+  sleep 3
+  up "$port"
+  is "$(pgrep -f "bin/family $port" | wc -l | xargs)" 1 "two at the same moment"
+  ok "$a" stop
+  is "$(pgrep -f "bin/family $port" | wc -l | xargs)" 0 "dev stop after two at the same moment"
+  bystanders
+  pass "signals, a server that ignores them, and a second dev run"
+
+  # A note whose number went to somebody else, who leads a group too
+  apart sleep 60 &
+  other=$!
+  dev_in "$a" run api
+  up "$api"
+  ok "$a" stop
+  n="$ACME/.git/worktrees/a/dev/run-acme-api"
+  [ -s "$n" ] || die "dev run left no note"
+  sed "s/^[0-9]*/$other/;s/20[0-9][0-9]/2001/" "$n" > "$n.new"
+  mv "$n.new" "$n"
+  ok "$a" stop
+  lives "$other" "a process that got the number of an old server"
+  kill "$other"
+  # dev stop from inside the server would end itself
+  api_is stopper
+  dev_in "$b" run api
+  up "$api"
+  is "$(cat "$HOME/stopper.code")" 1 "dev stop inside the server"
+  grep -q 'is not ended: process' "$HOME/stopper.out" || die "dev stop inside the server says: $(cat "$HOME/stopper.out")"
+  ok "$b" stop
+  down "$pid" "the server after dev stop from outside"
+  # A process that left the server's group is named, not hunted
+  api_is leaver
+  dev_in "$b" run api
+  up "$api"
+  other="$pid"
+  ok "$b" stop
+  is "$(tail -1 <<< "$OUT" | cut -f 2)" stopped "a server of which one process left the group"
+  case "$ERR" in *"still there: port $api"*"(process $other)"*) ;; *) die "the process that left the group is not named" ;; esac
+  lives "$other" "a process that left the group"
+  ok "$b" stop --force
+  down "$other" "it, after --force"
+  api_is serve
+  # One that comes back as another process
+  serve_in "$a" "$api" again
+  up "$api"
+  run "$a" stop --force
+  is "$CODE:$(tail -1 <<< "$OUT" | cut -f 1,2 | xargs)" "1:api failed" "a server that comes back"
+  fails 1 "Nothing was started" "$a" run api --force
+  kill -9 "$(listener "$api")"
+  # A port that answers though lsof sees nobody, as with a container or another user's process
+  for n in $(seq 20); do [ -n "$(listener "$api")" ] || break; sleep 0.1; done
+  serve_in "$a" "$api"
+  up "$api"
+  other="$pid"
+  printf '#!/bin/sh\nexit 1\n' > "$TMP/gh/lsof"
+  chmod +x "$TMP/gh/lsof"
+  fails 4 "taken by a process dev cannot see" "$a" run api --force
+  ok "$a" stop
+  case "$ERR" in *"still taken by a process dev cannot see"*) ;; *) die "a hidden holder of the port is not named" ;; esac
+  rm "$TMP/gh/lsof"
+  is "$(listener "$api")" "$other" "the hidden server"
+  kill "$other"
+  bystanders
+  pass "an old note, dev stop inside the server, one that leaves, one that comes back, one that cannot be seen"
 }
 
 "part_$PART"

@@ -443,7 +443,7 @@ Configs are symlinked, so pulled changes apply at once. Re-running `install.sh` 
 2. Edit the tracked configs directly. They are symlinked, so changes are live and show up in `git diff`.
 3. Keep anything personal out of the repo: settings in `config.sh`, tokens in `.secrets`, code in a local extension dir.
 4. Add a tool as a module: link it with `link_if` in `lib/install/links.sh`, add its packages to `DEPS` in `lib/install/deps.sh`, check it in `check.sh`, and document it in `config.example.sh` and this README.
-5. Before pushing, run the tests: `docker build -f test/Dockerfile -t dotfiles-test . && docker run --rm dotfiles-test` (Linux fresh install), `test/macos-dry-run.sh` (macOS, needs tmux) and `test/omarchy.sh` (the `omarchy` module, on Linux or macOS; the macOS dry run includes it).
+5. Before pushing, run the tests: `docker build -f test/Dockerfile -t dotfiles-test . && docker run --rm dotfiles-test` (Linux fresh install), `test/macos-dry-run.sh` (macOS, needs tmux) and `test/omarchy.sh` (the `omarchy` module, on Linux or macOS; the macOS dry run includes it). The checks of `tools/dev` end processes and run only in a container: `docker build -f test/dev.Dockerfile -t dotfiles-dev-test . && docker run --rm --init dotfiles-dev-test`.
 
 ## Troubleshooting
 
