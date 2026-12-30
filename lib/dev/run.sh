@@ -272,7 +272,7 @@ dev_run_server() {
   set +m
   [ -z "$RUN_SIGNAL" ] || dev_run_pass "$RUN_SIGNAL"
   dev_process "$RUN_GROUP" > "$file"
-  rm -f "$DEV_LOCK"
+  rm -f "${DEV_LOCKS[@]}"
   trap - EXIT
   # A signal ends the wait, not yet the server
   while :; do

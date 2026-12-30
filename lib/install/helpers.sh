@@ -97,6 +97,35 @@ emit_simple() {
   emit_alias "${name}-$1" "$4"
 }
 
+# emit_old <suffix> <usage> <desc> <what replaces it> <detail>... -- <example arguments>...
+# — documented function <project>-<suffix>, a deprecated name for a command of
+# `dev` (uses $name, $wt_repo); _dev_old is in shell/aliases/tasks.sh
+emit_old() {
+  local cmd="${name}-$1" usage="$2" desc="$3" instead="$4" docs=() help="" word
+  shift 4
+  while [ "$1" != -- ]; do
+    docs+=("detail:$1") help="$help$1"$'\n'
+    shift
+  done
+  shift
+  for word in "$@"; do docs+=("example:$cmd${word:+ $word}"); done
+  emit_doc "$desc (deprecated: $instead)" "$usage" "${docs[@]}"
+  {
+    echo "# help"
+    echo "$cmd() {"
+    echo '  if [ "${1:-}" = "-h" ] || [ "${1:-}" = "--help" ]; then'
+    echo "    cat <<'HELP'"
+    printf 'Usage: %s\n\n%s.\nDeprecated: use %s, which works for any repository. See: dev help\n\n%s\nExamples:\n' \
+      "$cmd${usage:+ $usage}" "$desc" "$instead" "$help"
+    for word in "$@"; do echo "  $cmd${word:+ $word}"; done
+    echo "HELP"
+    echo "    return 0"
+    echo "  fi"
+    echo "  _dev_old $(shq "$name") $(shq "$wt_repo") ${cmd#"$name"-} \"\$@\""
+    echo "}"
+  } >> "$outfile"
+}
+
 # confirm "<question>" — yes/no prompt; always yes with --yes
 confirm() {
   [ "$ASSUME_YES" = true ] && return 0

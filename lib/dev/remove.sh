@@ -76,7 +76,9 @@ dev_kept() {
 # dev_rm_result <status> [<reason>] — the line of one worktree on stdout. The
 # statuses: removed, would-remove, kept, refused, not-found, failed
 dev_rm_result() {
-  if [ "$OPT_json" = true ]; then
+  if [ "${DEV_OLD_CLEAN:-}" = true ]; then
+    dev_old_result "$@"
+  elif [ "$OPT_json" = true ]; then
     jq -cn --arg name "$DEV_RM_ARG" --arg repo "${DEV_MAIN:-}" --arg branch "${RM_BRANCH:-}" --arg path "${RM_PATH:-}" \
       --arg sessions "${RM_SESSIONS:-}" --arg status "$1" --arg reason "${2:-}" '
       def value: if . == "" then null else . end;
@@ -134,7 +136,7 @@ dev_rm_find() {
           RM_BRANCH="$want"
           if ! git -C "$DEV_MAIN" show-ref --verify --quiet "refs/heads/$want"; then
             [ -n "$(dev_sessions_in "$RM_PATH")" ] ||
-              dev_die 3 "There is no worktree, branch or session $want" "repository: $DEV_MAIN" "See: dev ls -R $(dev_quote "$DEV_MAIN")"
+              dev_die 3 "Nothing to clean up: there is no worktree, branch or session $want" "repository: $DEV_MAIN" "See: dev ls -R $(dev_quote "$DEV_MAIN")"
           elif dev_base && [ "$want" = "$S_BASE" ]; then
             dev_die 4 "$want is the base branch of the repository" "$DEV_MAIN"
           fi
@@ -183,7 +185,7 @@ dev_rm_guard() {
 # what may be lost once more after WT_BEFORE_DONE. <commit> is known to be kept
 # elsewhere. Runs in a subshell, as it exits
 dev_rm_one() {
-  local cur list branch lock path name failed=""
+  local list branch lock path name failed=""
   DEV_RM_ARG="$1" RM_KEPT="${2:-}"
   RM_SESSIONS="" RM_BRANCH="" RM_PATH=""
   case "$OPT_repo:$1" in
@@ -214,13 +216,8 @@ dev_rm_one() {
     "$RM_PATH"/*) dev_die 4 "The current folder is inside this worktree" "$RM_PATH" "From another folder: dev rm $(dev_quote "$1") -R $(dev_quote "$DEV_MAIN")" ;;
   esac
   RM_SESSIONS="$(dev_sessions_in "$RM_PATH")"
-  if [ -n "${TMUX:-}" ] && [ -n "$RM_SESSIONS" ]; then
-    # tmux finds it by $TMUX_PANE, so it is the one this runs in, not the one somebody looks at
-    cur="$(tmux display-message -p '#{session_id}' 2> /dev/null)"
-    case $'\n'"$RM_SESSIONS" in
-      *$'\n'"$cur:"*) dev_die 4 "This command runs in the tmux session of the worktree" "$RM_PATH" "Run it from another session or terminal" ;;
-    esac
-  fi
+  ! dev_session_own "$RM_SESSIONS" ||
+    dev_die 4 "This command runs in the tmux session of the worktree" "$RM_PATH" "Run it from another session or terminal"
   dev_rm_guard
   if [ "$OPT_dry_run" = true ]; then
     dev_rm_result would-remove
@@ -306,6 +303,10 @@ dev_finished() {
     esac
     [ "$path" = "$(dev_target "$branch")" ] || [ "${path##*/}" = "$S_PREFIX-$branch" ] || continue
     DEV_RM_ARG="$branch" RM_BRANCH="$branch" RM_PATH="$path" RM_SESSIONS=""
+    if dev_session_own "$(dev_sessions_in "$path")"; then
+      dev_rm_result kept "this command runs in its tmux session"
+      continue
+    fi
     if [ -d "$path" ] && dev_unsaved "$path"; then
       dev_rm_result kept "uncommitted or untracked files"
       continue
@@ -331,16 +332,12 @@ dev_finished() {
         case $? in
           0) ;;
           1)
-            if [ "$(dev_review_prs "$path" "$branch" | wc -l)" -gt 1 ]; then
-              dev_rm_result kept "one of its PRs is open"
-            else
-              dev_rm_result kept "its PR is open"
-            fi
+            dev_rm_result kept "$DEV_WHY"
             continue
             ;;
           *)
             DEV_RM_ARG=""
-            dev_die 1 "GitHub did not answer about the PRs of $branch" "Nothing was removed"
+            dev_die 1 "GitHub did not answer about $DEV_WHY" "review: $branch" "Nothing was removed"
             ;;
         esac
         ;;
@@ -362,9 +359,9 @@ dev_rm_finished() {
     return 0
   fi
   if [ "$dry" != true ] && [ "$OPT_yes" != true ]; then
-    if [ "$DEV_TTY" = true ]; then
+    if [ "$DEV_TTY" = true ] || [ "${DEV_OLD_CLEAN:-}" = true ]; then
       printf 'Remove these with their .task/, tmux session and local branch: %s? [y/N] ' "${FINISHED[*]}" >&2
-      read -r answer
+      if [ "${DEV_OLD_CLEAN:-}" = true ]; then read -r answer <&3; else read -r answer; fi
       case "$answer" in
         y | Y) ;;
         *) dev_die 4 "Nothing was removed" ;;

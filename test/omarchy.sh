@@ -592,8 +592,7 @@ done
 pass "compress-pdf takes each file name as it is"
 
 # With zoxide, Omarchy's cd may jump to another directory than the one named
-for c in acme-wt-new acme-wt-done acme-task acme-task-clean _acme_wt_session _task_start _task_clean _task_me \
-  _task_worktree _task_agent _task_go tmux-session; do
+for c in acme-wt-new acme-wt-done acme-task acme-task-clean _dev_old _task_start _task_clean tmux-session; do
   in_bash "declare -f $c" > "$LOG" 2>&1 || die "$c is not a function"
   if grep -qw zd "$LOG"; then die "Omarchy's alias for cd got into $c"; fi
 done
@@ -635,6 +634,8 @@ git init -q "$HOME/acme/core"
 git -C "$HOME/acme/core" commit -q --allow-empty -m init
 git -C "$HOME/acme/core" remote add origin "$HOME/origin.git"
 git -C "$HOME/acme/core" push -q origin HEAD:main
+# What the install made and .task/ are ignored, as in a real repo
+printf '%s\n' installed .task/ >> "$HOME/acme/core/.git/info/exclude"
 : > "$CALLS"
 in_bash "acme-wt-new demo" > "$LOG" 2>&1 || die "wt-new failed"
 [ "$(git -C "$HOME/acme/acme-demo" branch --show-current)" = demo ] || die "wt-new made no worktree"
@@ -836,7 +837,7 @@ fi
 # A session of that name, left from elsewhere, may run a program that must not get keys
 tmux new-session -d -s acme-issue-1
 if task_bash "acme-task 1" > "$LOG" 2>&1; then die "acme-task went on next to a session of its name"; fi
-grep -q 'has a tmux session already' "$LOG" || die "acme-task does not name the session that exists"
+grep -q 'The tmux session acme-issue-1 was opened elsewhere' "$LOG" || die "acme-task does not name the session that exists"
 [ ! -e "$HOME/acme/acme-issue-1" ] || die "a session of its name: a worktree was made"
 tmux kill-server
 # What a task does not come back from, each named, and nothing changed:
@@ -972,8 +973,15 @@ TMUX
 chmod +x "$HOME/.local/bin/tmux"
 : > "$CALLS"
 TMUX="$TMP/t/tmux-$(id -u)/default,1,0" task_bash "acme-task 1" > "$LOG" 2>&1 || die "acme-task 1 failed next to a running agent"
-rm "$HOME/.local/bin/tmux"
 grep -q 'Something runs there already' "$LOG" || die "acme-task 1 does not say that something runs in the window agent"
+[ ! -s "$CALLS" ] || die "acme-task 1 moved the screen of the user from a shell without a terminal, as an agent has: $(cat "$CALLS")"
+# The same from a tmux window of the user, which is a terminal
+rm -f "$TMP/switched"
+tmux new-session -d -s user -c "$HOME" "PATH='$TMP/gh:$PATH' OMARCHY_PATH='$TMP/omarchy' GH_DATA='$GH_DATA' CALLS='$CALLS' \
+  '$BASH' -i -c 'acme-task 1'; touch '$TMP/switched'"
+switched() { [ -e "$TMP/switched" ]; }
+eventually switched || die "acme-task 1 does not end in a tmux window: $(tmux capture-pane -p -t =user:)"
+rm "$HOME/.local/bin/tmux"
 sleep 1
 [ ! -e "$HOME/agent" ] || die "acme-task 1 started a second agent"
 if tmux capture-pane -p -t "=acme-issue-1:=agent" | grep -q ci-agent; then die "a running agent got keys"; fi
@@ -1077,7 +1085,11 @@ eventually agent_ran || die "the agent did not start for issue 24"
 1
 $(expected_prompt https://github.com/acme/core/issues/24 ua)" ] || die "the agent of issue 24 got: $(cat "$HOME/agent")"
 rm "$HOME/account"
-for n in 12 18 24; do in_bash "acme-wt-done issue-$n" > "$LOG" 2>&1 || die "wt-done failed for issue $n"; done
+# The commits of issue 12 were never pushed, so only --force removes them
+if task_bash "acme-wt-done issue-12" > "$LOG" 2>&1; then die "wt-done lost commits that are nowhere else"; fi
+grep -q 'neither on origin nor in a merged PR' "$LOG" && [ "$(git -C "$HOME/acme/acme-issue-12" rev-parse HEAD)" = "$tip_12" ] ||
+  die "wt-done does not keep unpushed commits, or does not say why: $(cat "$LOG")"
+for n in "12 --force" 18 24; do in_bash "acme-wt-done issue-$n" > "$LOG" 2>&1 || die "wt-done failed for issue $n: $(cat "$LOG")"; done
 pass "a local branch, a pushed branch, and the user's open PR with a local branch behind it"
 
 step "Task: the number of the user's own PR leads into its task"
@@ -1500,8 +1512,6 @@ merged() {
   [ "$number" = "$1" ] && number=100
   jq -n --argjson number "$number" --arg oid "$2" '[{number: $number, headRefOid: $oid}]' > "$GH_DATA/pr-$1.json"
 }
-# What the install made and .task/ are ignored, as in a real repo
-printf '%s\n' installed .task/ >> "$HOME/acme/core/.git/info/exclude"
 # A merge: the PR has every local commit
 mkdir "$HOME/acme/acme-issue-1/.task"
 echo plan > "$HOME/acme/acme-issue-1/.task/TASK.md"
@@ -1775,7 +1785,7 @@ in_bash "acme-wt-done a/b" > "$LOG" 2>&1 || die "wt-done failed for a/b"
 in_bash "acme-wt-new release/1.2" > "$LOG" 2>&1 || die "wt-new failed for a branch with a dot"
 in_bash "acme-wt-done release/1.2" > "$LOG" 2>&1 || die "wt-done failed for a branch with a dot"
 if tmux list-sessions -F '#{session_name}' | grep -q '^acme-release'; then die "the session of a branch with a dot stays"; fi
-# On the branch, but in a folder the project does not know: named, not half removed
+# On the branch, but in a folder dev did not choose: kept like any other one with a file that is nowhere else
 keeps "a worktree elsewhere" elsewhere "$HOME/acme/elsewhere"
 grep -qF "$HOME/acme/elsewhere" "$LOG" || die "wt-done does not say where the worktree is"
 # A branch that begins with the project's name is not mistaken for an old worktree
@@ -1786,7 +1796,7 @@ in_bash acme-wt-ls > "$TMP/a" 2> "$LOG"
 for name in topic-login acme-shop issue-63 shared; do
   [ "$(grep -cxF "$name" "$TMP/a")" = 1 ] || die "wt-ls does not list $name once: $(cat "$TMP/a")"
 done
-if grep -q elsewhere "$TMP/a"; then die "wt-ls lists a worktree wt-done does not know"; fi
+grep -qxF elsewhere "$TMP/a" || die "wt-ls does not list a worktree in another folder, which wt-done removes"
 rm -f "$HOME/agent"
 task_bash "acme-task 63" > "$LOG" 2>&1 || die "acme-task failed for an old worktree"
 eventually agent_ran || die "the agent did not start in the old worktree"

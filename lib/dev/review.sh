@@ -1,27 +1,75 @@
 # shellcheck shell=bash
-# Sourced by tools/dev — the worktree of a review: somebody else's files, only to
-# be read. dev ls and dev rm use dev_review_prs; the rest is for dev review
+# Sourced by tools/dev — the worktree of a review: somebody else's files, only to be read
+
+# ----
+# dev_mark <worktree> Issue|Prs|Told [<value>] — print, or set, what the review of
+# a set of PRs keeps in the git config of its own worktree: the issue it started
+# from, all PRs that were ever in the set, and those its agent was given. Numbers,
+# separated by spaces; nothing is printed for a worktree without it. A value that
+# cannot be written (a lock left behind) is said, and stops nothing
+dev_mark() {
+  if [ $# -gt 2 ]; then
+    git -C "$1" config --worktree "dev.review$2" "$3" ||
+      dev_say "Cannot record dev.review$2 = $3 in the git config of $1" \
+        "Run this command again once git can write there, before you remove finished reviews"
+  else
+    git -C "$1" config --worktree --get "dev.review$2" 2> /dev/null
+  fi
+}
 
 # ----
 # dev_review_prs <worktree> <branch review-<n>> — the numbers of the PRs under
-# review, a line each. A review of several has them in the worktree's own git
-# config (dev.reviewPrs, spaces between); without that mark it is the PR n
+# review, a line each: those of its mark, or the PR n when it has none. Nothing,
+# with status 1, for a mark that does not tell them
 dev_review_prs() {
   local prs
-  prs="$(git -C "$1" config --worktree --get dev.reviewPrs 2> /dev/null)"
-  case "$prs" in '' | *[!0-9\ ]*) prs="${2#review-}" ;; esac
+  prs="$(dev_mark "$1" Prs)"
+  [ -n "$prs$(dev_mark "$1" Issue)" ] || prs="${2#review-}"
+  case "$prs" in '' | *[!0-9\ ]*) return 1 ;; esac
   printf '%s\n' "$prs" | tr -s ' ' '\n' | sed '/^$/d'
 }
 
 # ----
 # dev_review_ended <worktree> <branch> — whether none of its PRs is open any more;
-# status 1 when one is, 2 when GitHub did not answer
+# status 1 when one is, or may be, with the reason in DEV_WHY; status 2, and the
+# PR in DEV_WHY, when GitHub did not answer
 dev_review_ended() {
-  local n state
-  for n in $(dev_review_prs "$1" "$2"); do
+  local n state prs open=""
+  if ! prs="$(dev_review_prs "$1" "$2")"; then
+    DEV_WHY="the PRs of its set are not recorded (dev.reviewPrs)"
+    return 1
+  fi
+  for n in $prs; do
+    DEV_WHY="pull request $n"
     state="$(dev_gh pr view "$n" --json state --jq .state)" || return 2
-    case "$state" in MERGED | CLOSED) ;; *) return 1 ;; esac
+    case "$state" in MERGED | CLOSED) ;; *) open="${open:+$open, }$n" ;; esac
   done
+  [ -n "$open" ] || return 0
+  DEV_WHY="its PR is open"
+  [ -z "$(dev_mark "$1" Prs)" ] || DEV_WHY="open PRs of its set: $open"
+  return 1
+}
+
+# ----
+# dev_marked <issues> <PRs> — find the open review that is marked with one of the
+# issues; without issues, the one whose set has one of the PRs. Sets MARK_BRANCH
+# and MARK_PATH, empty when there is none. Two are never a guess
+dev_marked() {
+  local list branch lock path key=Issue value n
+  MARK_BRANCH="" MARK_PATH=""
+  [ -n "$1" ] || key=Prs
+  list="$(dev_records)" || dev_die 1 "Cannot list the worktrees of the main repo" "$DEV_MAIN"
+  while IFS=$'\t' read -r branch lock path; do
+    case "$branch" in review-*) ;; *) continue ;; esac
+    value=" $(dev_mark "$path" $key) "
+    for n in ${1:-$2}; do
+      case "$value" in *" $n "*) ;; *) continue ;; esac
+      [ -z "$MARK_BRANCH" ] || dev_die 4 "Two open reviews have these PRs" "$MARK_PATH" "$path" \
+        "Go on in one of them by its PR: $(dev_command review "${MARK_BRANCH#review-}")" "Nothing was created"
+      MARK_BRANCH="$branch" MARK_PATH="$path"
+      break
+    done
+  done <<< "$list"
 }
 
 # ----
@@ -62,7 +110,8 @@ dev_review_config() {
   fi
   [ -n "${1:-}" ] || return 0
   for key in core.hooksPath=/dev/null core.symlinks=false; do
-    git -C "$1" config --worktree "${key%%=*}" "${key#*=}" ||
+    [ "$(git -C "$1" config --worktree "${key%%=*}")" = "${key#*=}" ] ||
+      git -C "$1" config --worktree "${key%%=*}" "${key#*=}" ||
       dev_die 1 "Cannot set $key in the review worktree" "$1" "Remove it before you use it"
   done
   dev_review_links "$1"
@@ -91,14 +140,13 @@ dev_review_links() {
 # ----
 # dev_review_make <PR> <branch> — the worktree DEV_WT of the review, from the PR's
 # head, also of a fork: no env files, no install, no WT_AFTER_NEW, no git hook, no
-# symbolic link, no upstream. Needs dev_locate. The head is asked by its name:
+# symbolic link, no upstream. Needs dev_locate. The head is fetched by its hash:
 # FETCH_HEAD would be that of any git that fetches there at the same moment
 dev_review_make() {
   local head
   head="$(git -C "$DEV_MAIN" ls-remote origin "refs/pull/$1/head" 2> /dev/null)"
   head="${head%%[[:space:]]*}"
-  [ -n "$head" ] && git -C "$DEV_MAIN" fetch -q origin "refs/pull/$1/head" >&2 &&
-    git -C "$DEV_MAIN" cat-file -e "$head^{commit}" ||
+  [ -n "$head" ] && git -C "$DEV_MAIN" fetch -q --no-write-fetch-head origin "$head" >&2 ||
     dev_die 1 "Cannot fetch pull request $1 from origin" "Nothing was created"
   dev_forward "$2" "$head" "$head"
   dev_review_config

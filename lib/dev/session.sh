@@ -32,6 +32,16 @@ dev_sessions_in() {
   done
 }
 
+# dev_session_own <sessions as dev_sessions_in prints them> — whether this command
+# runs in one of them. tmux finds it by $TMUX_PANE, so it is the one this runs in,
+# not the one somebody looks at
+dev_session_own() {
+  local cur
+  [ -n "${TMUX:-}" ] && [ -n "$1" ] || return 1
+  cur="$(tmux display-message -p '#{session_id}' 2> /dev/null)"
+  case $'\n'"$1" in *$'\n'"$cur:"*) ;; *) return 1 ;; esac
+}
+
 # dev_session_of <worktree> <name> — its session: the one of that name, else the
 # first one opened there; nothing when there is none
 dev_session_of() {
@@ -57,21 +67,26 @@ dev_session_saved() {
   [ ! -x "$save" ] || "$save" quiet > /dev/null 2>&1 || true
 }
 
+# dev_tmux_clean <args> — tmux for calls that may start its server, whose
+# environment every later session inherits: what dev_environment and
+# dev_quiet_ssh set for this process stays out
+dev_tmux_clean() {
+  (
+    unset GIT_TERMINAL_PROMPT GH_PROMPT_DISABLED GIT_SSH_COMMAND
+    [ -z "${DEV_SSH_BEFORE:-}" ] || export GIT_SSH_COMMAND="$DEV_SSH_BEFORE"
+    tmux "$@"
+  )
+}
+
 # ----
 # dev_session_make <name> <worktree> — a session laid out by S_TMUX, a list of
-# name:panes[:layout]. Windows go by their id: their numbers depend on base-index.
-# It may start the tmux server, whose environment every later session inherits,
-# so what dev_environment and dev_quiet_ssh set for this process stays out
+# name:panes[:layout]. Windows go by their id: their numbers depend on base-index
 dev_session_make() {
   local spec win name panes layout first="" pane
   for spec in $S_TMUX; do
     IFS=: read -r name panes layout <<< "$spec"
     if [ -z "$first" ]; then
-      win="$(
-        unset GIT_TERMINAL_PROMPT GH_PROMPT_DISABLED GIT_SSH_COMMAND
-        [ -z "${DEV_SSH_BEFORE:-}" ] || export GIT_SSH_COMMAND="$DEV_SSH_BEFORE"
-        tmux new-session -d -P -F '#{window_id}' -s "$1" -n "$name" -c "$2"
-      )" || return 1
+      win="$(dev_tmux_clean new-session -d -P -F '#{window_id}' -s "$1" -n "$name" -c "$2")" || return 1
       first="$win"
       pane="$(tmux display-message -p -t "$win" '#{pane_id}')"
     else

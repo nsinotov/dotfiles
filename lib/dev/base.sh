@@ -27,7 +27,10 @@ dev_die() {
   fi
   exit "$code"
 }
-dev_usage() { dev_die 2 "$@" "See: dev help${DEV_COMMAND:+ $DEV_COMMAND}"; }
+dev_usage() {
+  if [ -n "${DEV_OLD:-}" ]; then dev_die 2 "$@"; fi
+  dev_die 2 "$@" "See: dev help${DEV_COMMAND:+ $DEV_COMMAND}"
+}
 
 # ----
 # dev_options <flags> <options with a value> [args...] — sort the arguments:
@@ -119,10 +122,13 @@ dev_process() { printf '%s.%s' "$1" "$(LC_ALL=C TZ=UTC0 ps -o lstart= -p "$1" 2>
 # dev_lock <branch> — one dev at a time works on a branch of a repository: two
 # calls at the same moment would make two worktrees, or give one agent two
 # prompts. The other one waits, ten minutes at most. The lock is a link whose
-# target names its process, made in one step; that of a dead process is taken over
+# target names its process, made in one step; that of a dead process is taken over.
+# A call may hold several, and asking for one it has does nothing
+DEV_LOCKS=()
 dev_lock() {
   local me holder tries=0 lock
   lock="$(dev_state lock "$1")"
+  for holder in ${DEV_LOCKS[@]+"${DEV_LOCKS[@]}"}; do [ "$holder" != "$lock" ] || return 0; done
   mkdir -p "${lock%/*}" 2> /dev/null
   [ -w "${lock%/*}" ] || dev_die 1 "Cannot write to ${lock%/*}"
   me="$(dev_process $$)"
@@ -142,6 +148,15 @@ dev_lock() {
     [ "$tries" -lt 3000 ] || dev_die 1 "Another dev still works on $1 (process ${holder%%.*})" "Its lock: $lock"
     sleep 0.2
   done
-  DEV_LOCK="$lock"
-  trap 'rm -f "$DEV_LOCK"' EXIT
+  DEV_LOCKS+=("$lock")
+  trap 'rm -f ${DEV_LOCKS[@]+"${DEV_LOCKS[@]}"}' EXIT
+}
+
+# dev_unlock <branch> — give one lock back before the end
+dev_unlock() {
+  local lock held=()
+  for lock in "${DEV_LOCKS[@]}"; do
+    if [ "$lock" = "$(dev_state lock "$1")" ]; then rm -f "$lock"; else held+=("$lock"); fi
+  done
+  DEV_LOCKS=(${held[@]+"${held[@]}"})
 }

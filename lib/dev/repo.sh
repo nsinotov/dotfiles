@@ -146,6 +146,11 @@ dev_repo() {
   dev_quiet_ssh
 }
 
+# dev_repo_word — the repository as -R takes it from any folder
+dev_repo_word() {
+  case "$S_SOURCE" in "project "*) printf '%s\n' "$S_NAME" ;; *) printf '%s\n' "$DEV_MAIN" ;; esac
+}
+
 # dev_has_origin — whether the repository has a remote called origin
 dev_has_origin() { [ -n "$(git -C "$DEV_MAIN" config remote.origin.url)" ]; }
 

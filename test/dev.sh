@@ -23,7 +23,7 @@ if [ ! -e /.dockerenv ] && [ "${GITHUB_ACTIONS:-}:${RUNNER_ENVIRONMENT:-}" != tr
   exit 1
 fi
 
-PARTS="resolve settings new repeat ls rm keeps commits finished review bare run servers"
+PARTS="resolve settings new repeat ls rm keeps commits finished review task agent sets old bare run servers"
 
 # Start from an empty environment: a setting of the real shell must not reach dev
 if [ -z "${DEV_TEST_CLEAN:-}" ]; then
@@ -130,27 +130,87 @@ repository "$HOME/free/solo" jane/solo
 ACME="$HOME/work/acme/core" TOOL="$HOME/lab/tool" SOLO="$HOME/free/solo"
 
 # The stand-in for gh answers from $GH_DATA through the real --jq filters:
-# merged-<branch>.json for `pr list --state merged`, pr-<n>.json for `pr view`.
-# A file $GH_DATA/fail makes it fail
+# issue-<n>.json, comments-<n>.json, reviews-<n>.json and pull-comments-<n>.json for
+# `api`, linked-<n>.json for `api graphql`, pr-<n>.json for `pr view`, and
+# <state>-<branch>.json for `pr list`. The user is "jane". A file $GH_DATA/fail makes
+# every call fail, $GH_DATA/fail-<word> those with that word as an argument
 cat > "$TMP/gh/gh" << 'GH'
 #!/bin/sh
-echo "$PWD: gh $*" >> "$GH_DATA/calls"
+echo "$PWD${GH_REPO:+ GH_REPO=$GH_REPO}: gh $*" >> "$GH_DATA/calls"
 [ ! -e "$GH_DATA/fail" ] || { echo 'error connecting to api.github.com' >&2; exit 1; }
-file="$GH_DATA/none.json" filter=. what="$1 $2" n="$3"
-[ "$what" != "pr view" ] || file="$GH_DATA/pr-$n.json"
+for arg; do [ ! -e "$GH_DATA/fail-${arg##*/}" ] || { echo 'error connecting to api.github.com' >&2; exit 1; }; done
+file="$GH_DATA/none.json" filter=. head="" state="" strict=false n="${2%/*}"
+case "$1 $2" in
+  "api user") file="$GH_DATA/user.json" ;;
+  "api graphql")
+    file="$GH_DATA/linked-none.json"
+    for arg; do case "$arg" in n=*) [ ! -e "$GH_DATA/linked-${arg#n=}.json" ] || file="$GH_DATA/linked-${arg#n=}.json" ;; esac; done
+    ;;
+  "api "*/pulls/*/comments) [ ! -e "$GH_DATA/pull-comments-${n##*/}.json" ] || file="$GH_DATA/pull-comments-${n##*/}.json" ;;
+  "api "*/reviews) [ ! -e "$GH_DATA/reviews-${n##*/}.json" ] || file="$GH_DATA/reviews-${n##*/}.json" ;;
+  "api "*/comments) [ ! -e "$GH_DATA/comments-${n##*/}.json" ] || file="$GH_DATA/comments-${n##*/}.json" ;;
+  "api "*) file="$GH_DATA/issue-${2##*/}.json" ;;
+  "pr view") file="$GH_DATA/pr-$3.json" ;;
+esac
 while [ $# -gt 0 ]; do
   case "$1" in
     --jq) filter="$2" ;;
-    --head) [ ! -e "$GH_DATA/merged-$2.json" ] || file="$GH_DATA/merged-$2.json" ;;
+    --head) head="$2" ;;
+    --state) state="$2" ;;
   esac
   shift
 done
+[ -z "$head" ] || [ ! -e "$GH_DATA/$state-$head.json" ] || file="$GH_DATA/$state-$head.json"
 [ -e "$file" ] || { echo 'gh: Not Found (HTTP 404)' >&2; exit 1; }
 exec jq -r "$filter" "$file"
 GH
 chmod +x "$TMP/gh/gh"
 echo '[]' > "$GH_DATA/none.json"
+echo '{"login": "jane"}' > "$GH_DATA/user.json"
 PATH="$TMP/gh:$HOME/bin:$PATH"
+
+# issue <repo> <n> [<login> [<association> [<state>]]] — an open issue by jane, unless
+# given; its title is shell code that must never run. pull: the same for a PR, with
+# its head on origin and <branch> instead of the state
+issue() {
+  jq -n --arg url "https://github.com/$1/issues/$2" --arg login "${3:-jane}" --arg assoc "${4:-OWNER}" --arg state "${5:-open}" \
+    '{html_url: $url, state: $state, author_association: $assoc, user: {login: $login}, title: "$(touch ~/title-ran)"}' > "$GH_DATA/issue-$2.json"
+}
+pull() {
+  issue "$1" "$2" "${3:-bob}" "${4:-MEMBER}"
+  sed -i.bak 's|/issues/|/pull/|' "$GH_DATA/issue-$2.json"
+  echo "{\"state\": \"OPEN\", \"headRefName\": \"${5:-feature-$2}\"}" > "$GH_DATA/pr-$2.json"
+  local origin
+  origin="$(ls -d "$TMP/origins/"*"/${1#*/}.git")"
+  git -C "$origin" update-ref "refs/pull/$2/head" "$(git -C "$origin" commit-tree 'main^{tree}' -p main -m "PR $2")"
+}
+# linked <repo> <issue> <older> <"n closes|mentions login association [state]">... — the PRs GitHub links to it
+linked() {
+  local repo="$1" n="$2" older="$3" line
+  shift 3
+  for line; do printf '%s\n' "$line"; done | jq -R -s --arg repo "$repo" --argjson older "$older" '
+    [split("\n")[] | select(. != "") | split(" ") | {how: .[1], pr: {number: (.[0] | tonumber), author: {login: .[2]},
+      authorAssociation: .[3], state: (.[4] // "OPEN"), url: "https://github.com/\($repo)/pull/\(.[0])"}}]
+    | [.[] | select(.how == "closes") | .pr] as $closes | [.[] | {source: .pr}] as $all
+    | {data: {repository: {issue: {closedByPullRequestsReferences: {nodes: $closes},
+        timelineItems: {filteredCount: (($all | length) + $older), nodes: $all}}}}}' > "$GH_DATA/linked-$n.json"
+}
+linked none/none none 0
+
+# The agent notes its folder and arguments in ~/agents/<number>, then runs until it is
+# ended; with ~/agent-ends it ends at once. claude and claude-work are the same one
+mkdir "$HOME/agents"
+cat > "$HOME/bin/claude" << 'AGENT'
+#!/usr/bin/env perl
+use Cwd;
+my $file = "$ENV{HOME}/agents/$$";
+open(my $out, '>', "$file.new"); print $out join("\n", $0 =~ /([^\/]*)$/, getcwd(), @ARGV), "\n"; close $out;
+rename "$file.new", $file;
+exit if -e "$ENV{HOME}/agent-ends";
+$SIG{INT} = sub { exit }; sleep 60;
+AGENT
+chmod +x "$HOME/bin/claude"
+ln -s claude "$HOME/bin/claude-work"
 
 # merged <branch> <n> <commit> — GitHub has the merged PR n of the branch, which ends with the commit
 merged() { printf '[{"number": %s, "headRefOid": "%s"}]\n' "$2" "$3" > "$GH_DATA/merged-$1.json"; }
@@ -257,7 +317,7 @@ part_resolve() {
   fails 2 "Give one branch" "$TOOL" new
   fails 2 "Not a branch name" "$TOOL" new "a..b"
   fails 2 "Not a branch name" "$TOOL" new -- "-x"
-  for how in "" new ls rm run stop; do
+  for how in "" task review new ls rm run stop; do
     ok / help $how
     is "${OUT%% dev*}" "Usage:" "help $how"
     [ -z "$ERR" ] || die "help $how writes to stderr"
@@ -512,8 +572,8 @@ stop feature/a" "the hooks of rm"
   git -C "$TOOL" worktree remove --force "$TOOL.worktrees/half"
   ok "$TOOL" rm half
   ! branch "$TOOL" half && ! session tool-half || die "a branch or session without its worktree is left"
-  fails 3 "There is no worktree, branch or session half" "$TOOL" rm half
-  is "$OUT" "not-found	half	There is no worktree, branch or session half" "the line of what is not there"
+  fails 3 "there is no worktree, branch or session half" "$TOOL" rm half
+  is "$OUT" "not-found	half	Nothing to clean up: there is no worktree, branch or session half" "the line of what is not there"
   pass "names with dashes, and what is left of a worktree"
 
   # --dry-run changes nothing; one refusal does not stop the others
@@ -612,7 +672,7 @@ part_keeps() {
   mv "$HOME/moved" "$wt"
   # A branch that begins with the folder's name is not another's
   ok "$ACME" new acme-shop
-  fails 3 "There is no worktree, branch or session shop" "$ACME" rm shop
+  fails 3 "there is no worktree, branch or session shop" "$ACME" rm shop
   stays "$wt" "$ACME" keep "the mismatches"
   tmux kill-session -t =acme-keep
   tmux new-session -d -s acme-keep -c "$TOOL"
@@ -781,7 +841,7 @@ part_review() {
   ok "$ACME" ls --json
   is "$(json '.[0].prs | tojson')" "[61,62]" "the PRs in ls --json"
   ok "$ACME" rm --finished --yes
-  is "$OUT" "kept	review-61	one of its PRs is open" "a review of which one PR is open"
+  is "$OUT" "kept	review-61	open PRs of its set: 62" "a review of which one PR is open"
   echo '{"state": "CLOSED"}' > "$GH_DATA/pr-62.json"
   ok "$ACME" rm --finished --yes
   gone "$wt/review-61" "$ACME" review-61 "a review of which no PR is open"
@@ -832,6 +892,342 @@ part_review() {
   [ -L "$wt/review-7/up" ] && [ ! -L "$wt/review-7/CLAUDE.md" ] || die "a changed link was replaced, or another one left"
   is "$(cat "$HOME/mine/note")" "not for the agent" "the target of the links"
   pass "links of a PR are text files, now and later; git hooks are off"
+}
+
+# agents — how many ran so far; agent_got — what the last one got, a line each: its name, folder, arguments
+agents() { find "$HOME/agents" -type f ! -name '*.new' | wc -l | xargs; }
+agent_got() { cat "$HOME/agents/$(ls -t "$HOME/agents" | head -n 1)"; }
+# end_agent <session> — end the agent in its window
+end_agent() {
+  local n
+  tmux send-keys -t "=$1:=agent" C-c
+  for n in $(seq 50); do [ "$(tmux display-message -p -t "=$1:=agent" '#{pane_current_command}')" != sh ] || return 0; sleep 0.1; done
+  die "the agent of $1 does not end"
+}
+
+part_task() {
+  local wt="$TOOL.worktrees" n url=https://github.com/jane/tool/issues
+  # From anywhere, by its address, in a repository without a block
+  issue jane/tool 42
+  linked jane/tool 42 0 "50 closes bob MEMBER" "51 mentions bob MEMBER" "52 closes jane OWNER" "53 closes bob MEMBER MERGED"
+  GH_REPO=other/repo ok / task "$url/42#issuecomment-1" --lang ru --json
+  is "$(json '[.kind, .branch, .path, .session, .created, .from, .install, .agent, .start] | map(tostring) | join(" ")')" \
+    "task issue-42 $wt/issue-42 tool-issue-42 true origin/main none started null" "the result of a new task"
+  is "$(json '[.urls, .others] | tojson')" "[[\"$url/42\"],[\"https://github.com/jane/tool/pull/50\",\"https://github.com/jane/tool/pull/51\"]]" "its addresses"
+  case "$ERR" in *"dev review 42 "*) ;; *) die "the PRs of others are not named with dev review" ;; esac
+  is "$(agent_got | head -n 2 | xargs)" "claude $wt/issue-42" "the agent and its folder"
+  case "$(agent_got)" in *"issue $url/42 and"*'code is "ru"'*) ;; *) die "the agent got: $(agent_got)" ;; esac
+  [ ! -e "$HOME/title-ran" ] || die "the title of the issue ran as shell code"
+  if grep GH_REPO "$GH_DATA/calls"; then die "GH_REPO of the caller reached gh"; fi
+  ok "$wt/issue-42" task 42 --json
+  is "$(json '[.created, .agent] | map(tostring) | join(" ")')" "false running" "the same task again"
+  is "$(agents)" 1 "agents after the second call"
+  end_agent tool-issue-42
+  ok "$TOOL" task '#42'
+  is "$OUT" "$wt/issue-42" "stdout is only the path"
+  is "$(agents)" 2 "agents after one has ended"
+  tmux kill-session -t =tool-issue-42
+  touch "$HOME/agent-ends"
+  ok "$TOOL" task 42 --json
+  is "$(json .agent)" ended "an agent that ends at once"
+  rm "$HOME/agent-ends"
+  pass "from an address to its agent; again: the same worktree, no keys to one that runs, a new one for one that ended"
+
+  # The same call three times at once: one worktree and one agent
+  rm "$HOME"/agents/*
+  issue jane/tool 43
+  for n in 1 2 3; do (cd "$TOOL" && dev task 43 --json > "$TMP/same.$n" 2> "$TMP/same.$n.err" < /dev/null) & done
+  for n in $(jobs -p); do wait "$n" || die "one of three same calls failed: $(cat "$TMP"/same.*.err)"; done
+  is "$(cat "$TMP"/same.? | jq -s -c '[map(.created), map(.agent)] | map(sort)')" '[[false,false,true],["running","running","started"]]' "who made it"
+  is "$(agents)" 1 "agents of three same calls"
+  is "$(ls "$TOOL/.git/dev")" "" "locks and markers left"
+  # A setup that failed is finished before the agent starts
+  touch "$HOME/after-fails"
+  issue jane/tool 44
+  fails 1 "WT_AFTER_NEW failed" "$TOOL" task 44
+  is "$(agents)" 1 "agents after a failed setup"
+  rm "$HOME/after-fails"
+  ok "$TOOL" task 44 --json
+  is "$(json .agent)" started "the agent after the setup was finished"
+  case "$ERR" in *"was not finished"*) ;; *) die "the unfinished setup is not named" ;; esac
+  pass "three same calls at once start one agent; an unfinished setup is finished first"
+
+  # Nothing is made by a refusal, and its exit code tells the kind
+  pull jane/tool 60
+  pull jane/tool 61 jane OWNER by-hand
+  git -C "$TMP/origins/jane/tool.git" branch by-hand main
+  echo '{"state": "MERGED", "headRefName": "x"}' > "$GH_DATA/pr-62.json"
+  issue jane/tool 62; sed -i.bak 's|/issues/|/pull/|' "$GH_DATA/issue-62.json"
+  issue jane/tool 45 jane OWNER closed
+  issue jane/tool 46 eve NONE
+  issue jane/tool 47
+  echo '[{"author_association": "NONE", "user": {"login": "eve", "type": "User"}, "html_url": "https://comment-of-eve"}]' > "$GH_DATA/comments-47.json"
+  issue other/tool 48
+  issue jane/tool 49
+  echo '[{"state": "MERGED", "author": {"login": "jane"}, "url": "https://merged"}]' > "$GH_DATA/all-issue-49.json"
+  fails 2 "one issue" "$TOOL" task
+  fails 2 "one issue" "$TOOL" task 42 43
+  fails 2 "Not the number or address of an issue or PR: words" "$TOOL" task words
+  fails 2 "Not the number or address" "$TOOL" task https://github.com/jane/tool/pulls
+  fails 2 "Not a language code: RU" "$TOOL" task 42 --lang RU
+  fails 2 "Not the name of an agent" "$TOOL" task 42 --agent 'claude;x'
+  fails 3 "No command claude-nosuch" "$TOOL" task 49 --agent claude-nosuch
+  fails 3 "no issue or PR 99" "$TOOL" task 99
+  fails 3 "No known repository" / task https://github.com/no/where/issues/42
+  fails 4 "Issue 45 is closed" "$TOOL" task 45
+  fails 4 "Only the user, who has read it, decides to take it: --any-author" "$TOOL" task 46
+  fails 4 "https://comment-of-eve" "$TOOL" task 47
+  fails 4 "Not an issue or PR of this project's repo" "$TOOL" task https://github.com/jane/tool/issues/48
+  fails 4 "The PR of issue-49 is merged" "$TOOL" task 49
+  fails 4 "To review it: dev review 60" "$TOOL" task 60
+  fails 4 "Pull request 62 is merged" "$TOOL" task 62
+  for n in 45 46 47 48 49 60 62; do gone "$wt/issue-$n" "$TOOL" "issue-$n" "a refused task"; done
+  gone "$wt/review-60" "$TOOL" review-60 "a review that dev task was asked for"
+  ok "$TOOL" task 46 --any-author
+  touch "$GH_DATA/fail"
+  fails 1 "Is gh signed in?" "$TOOL" task 42
+  rm "$GH_DATA/fail"
+  # Whether others work on it is good to know, not needed
+  issue jane/tool 63
+  touch "$GH_DATA/fail-graphql"
+  ok "$TOOL" task 63
+  case "$ERR" in *"could not tell whether open PRs of others"*) ;; *) die "a silent GitHub is not named" ;; esac
+  # The user's own PR leads to the worktree of its branch
+  ok "$TOOL" task https://github.com/jane/tool/pull/61/files --json
+  is "$(json '[.branch, (.prs | tojson)] | join(" ")')" "by-hand [61]" "the task of an own PR"
+  is "$(git -C "$SOLO" remote remove origin; run "$SOLO" task 1; echo "$CODE")" 4 "a repository without origin"
+  pass "each refusal has its exit code and makes nothing"
+}
+
+part_agent() {
+  local pane n
+  # PROJECT_1 without windows: the command that starts the agent, as a shell takes it
+  sed -i.bak '/^PROJECT_1_TMUX_WINDOWS=/d' "$CONFIG"
+  echo "CLAUDE_TASK_PROMPT='/plan {url}'" >> "$CONFIG"
+  issue Acme/core 7
+  ok "$ACME" task 7 --lang ru --agent claude-work --json
+  is "$(json '[.session, .agent, .install] | map(tostring) | join(" ")')" "null none ok" "a task without windows"
+  is "$(json .start)" "cd '$ACME.worktrees/issue-7' && claude-work '/plan https://github.com/Acme/core/issues/7 ru'" "the command that starts its agent"
+  touch "$HOME/agent-ends"
+  json .start > "$TMP/start"
+  sh "$TMP/start"
+  is "$(agent_got | xargs)" "claude-work $ACME.worktrees/issue-7 /plan https://github.com/Acme/core/issues/7 ru" "the agent of that command"
+  rm "$HOME/agent-ends"
+  pass "without tmux the command that starts the agent is given"
+
+  # In a terminal it goes to an open task, from a shell without one never
+  issue jane/tool 8
+  ok "$TOOL" task 8
+  cat > "$TMP/gh/tmux" << TMUX
+#!/bin/sh
+case "\$1" in switch-client | attach*) echo "\$*" >> "$TMP/moved"; exit 0 ;; esac
+PATH="\${PATH#*:}" exec tmux "\$@"
+TMUX
+  chmod +x "$TMP/gh/tmux"
+  tmux new-session -d -s user -c "$TOOL"
+  TMUX="$(tmux display-message -p -t =user: '#{socket_path},#{pid},0')" ok "$TOOL" task 8
+  [ ! -e "$TMP/moved" ] || die "dev task moved the screen of the user from a shell without a terminal"
+  # in_window <command> — in a tmux window, which is a terminal; its exit code goes to CODE
+  in_window() {
+    rm -f "$HOME/code"
+    pane="$(tmux new-window -d -P -F '#{pane_id}' -t =user: -c "$TOOL" "PATH='$PATH' GH_DATA='$GH_DATA' SHELL='$BASH'; export PATH GH_DATA SHELL; $1; echo \$? > ~/code; sleep 30")"
+    for n in $(seq 100); do [ ! -s "$HOME/code" ] || break; sleep 0.1; done
+    CODE="$(cat "$HOME/code")" OUT="$(tmux capture-pane -p -t "$pane")" ERR=""
+  }
+  in_window 'dev task 8'
+  is "$CODE:$(cat "$TMP/moved")" "0:switch-client -t =tool-issue-8" "dev task in a terminal"
+  pass "it goes to the window of an open task in a terminal only"
+
+  # A task in words needs somebody to talk to; the words reach the agent as they are
+  fails 4 "needs a terminal" "$TOOL" task --new "an export"
+  fails 2 "Give the task in words" "$TOOL" task --new
+  sed -i.bak '/^CLAUDE_TASK_PROMPT=/d' "$CONFIG"
+  rm "$HOME"/agents/*
+  touch "$HOME/agent-ends"
+  in_window "dev task --new 'R&D \\& {url} \$(touch ~/words-ran)' --agent claude-work"
+  is "$(agents)" 1 "agents of a task in words"
+  is "$(agent_got | head -n 2 | xargs)" "claude-work $TOOL" "the agent of a task in words"
+  case "$(agent_got)" in
+    *'my words: R&D \& {url} $(touch ~/words-ran). Write'*"dev task <number> -R '$TOOL'"*"Claude account: claude-work") ;;
+    *) die "the agent got: $(agent_got)" ;;
+  esac
+  [ ! -e "$HOME/words-ran" ] || die "the words ran as shell code"
+  is "$(git -C "$TOOL" status --porcelain)" "" "the main repo after a task in words"
+  # An account may be a function that only the interactive shell of the user has
+  echo 'claude-fn() { claude fn "$@"; }' > "$HOME/.bash_profile"
+  tmux set-option -g default-shell "$BASH"
+  issue jane/tool 9
+  fails 3 "No command claude-gone" "$TOOL" task 9 --agent claude-gone
+  ok "$TOOL" task 9 --agent claude-fn
+  is "$(agent_got | sed -n 3p)" fn "an agent that is a function"
+  pass "a task in words, and an agent that is a function of the user's shell"
+}
+
+part_sets() {
+  local wt="$ACME.worktrees" n url=https://github.com/Acme/core
+  marks() { git -C "$wt/$1" config --worktree --get-regexp '^dev[.]review' | sort | xargs; }
+  for n in 60 61 62 63 64 65 70; do pull Acme/core "$n"; done
+  ok "$ACME" review 60 --json
+  is "$(json '[.kind, .branch, .created, .from, .install, .agent, (.prs | tojson)] | map(tostring) | join(" ")')" \
+    "review review-60 true pull request 60 none started [60]" "the review of one PR"
+  is "$(git -C "$wt/review-60" rev-parse HEAD)" "$(git -C "$TMP/origins/Acme/core.git" rev-parse refs/pull/60/head)" "its commit"
+  is "$(hooks)" "" "what ran in a review"
+  is "$(agent_got | sed -n 1,4p | xargs)" "claude $wt/review-60 --setting-sources user" "the settings of its agent"
+  is "$(git -C "$wt/review-60" config core.symlinks) $(git -C "$wt/review-60" config core.hooksPath) $(marks review-60)" "false /dev/null " "its git config"
+  if git -C "$ACME" rev-parse -q --verify 'review-60@{upstream}' 2> /dev/null; then die "a review has an upstream"; fi
+  pull Acme/core 66 jane OWNER
+  fails 4 "To go on with yours: dev task 66" "$ACME" review 66
+  fails 4 "Leave it out" "$ACME" review 61 66
+  fails 2 "Give the number" "$ACME" review
+  fails 2 "of two repositories" / review "$url/pull/61" https://github.com/jane/tool/pull/7
+  gone "$wt/review-61" "$ACME" review-61 "a refused review"
+  pass "one PR: only its files, its agent without its settings; an own one is refused"
+
+  # Several PRs are one review, whatever the order; it is found again by any of them
+  ok / review "$url/pull/62/files" "$url/pull/61" --json
+  is "$(json '[.branch, .prs, .urls] | tojson')" "[\"review-61\",[61,62],[\"$url/pull/61\",\"$url/pull/62\"]]" "the review of two PRs"
+  is "$(marks review-61)" "dev.reviewprs 61 62 dev.reviewtold 61 62" "its marks"
+  ok "$ACME" review 62 63 --json
+  is "$(json '[.branch, .created, .agent, .untold] | tojson')" "[\"review-61\",false,\"running\",[\"$url/pull/63\"]]" "a PR that joins"
+  is "$(marks review-61)" "dev.reviewprs 61 62 63 dev.reviewtold 61 62" "the marks after it joined"
+  end_agent acme-review-61
+  ok "$ACME" review 61 62 63
+  case "$ERR" in *"New in this review: $url/pull/63"*) ;; *) die "a new agent does not say what is new" ;; esac
+  is "$(marks review-61)" "dev.reviewprs 61 62 63 dev.reviewtold 61 62 63" "what the new agent was given"
+  fails 4 "review-60: go on there with dev review 60, or remove it (with its .task/) by dev rm review-60" "$ACME" review 60 70
+  git -C "$ACME" worktree add -q "$wt/review-70" -b review-70
+  git -C "$wt/review-70" config --worktree dev.reviewPrs "70 64"
+  fails 4 "Two open reviews have these PRs" "$ACME" review 61 64
+  git -C "$ACME" worktree remove --force "$wt/review-70"
+  git -C "$ACME" branch -q -D review-70
+  pass "several PRs are one review, which is found again, grows, and is never mixed with another"
+
+  # An issue stands for the PRs of others that close or mention it
+  issue Acme/core 80
+  linked Acme/core 80 0 "65 mentions bob MEMBER" "64 closes bob MEMBER" "66 closes jane OWNER" "63 mentions bob MEMBER CLOSED"
+  rm "$HOME"/agents/*
+  for n in 1 2 3; do (cd "$ACME" && dev review 80 --json > "$TMP/same.$n" 2> "$TMP/same.$n.err" < /dev/null) & done
+  for n in $(jobs -p); do wait "$n" || die "one of three same calls failed: $(cat "$TMP"/same.*.err)"; done
+  is "$(cat "$TMP"/same.? | jq -s -c '[map(.branch), map(.created), map(.agent)] | map(sort | unique)')" \
+    '[["review-64"],[false,true],["running","started"]]' "three same reviews at once"
+  is "$(agents)" 1 "agents of three same reviews"
+  is "$(marks review-64)" "dev.reviewissue 80 dev.reviewprs 64 65 dev.reviewtold 64 65" "the marks of an issue's review"
+  case "$(agent_got)" in *"$url/pull/64 $url/pull/65 $url/issues/80 "*) ;; *) die "the agent got: $(agent_got)" ;; esac
+  issue Acme/core 81
+  fails 4 "No open PR of somebody else" "$ACME" review 81
+  # What would lead an agent astray stops the whole set
+  linked Acme/core 81 0 "70 closes bob MEMBER" "60 mentions eve NONE"
+  fails 4 "eve (NONE)" "$ACME" review 81
+  linked Acme/core 81 0 "70 closes bob MEMBER"
+  echo '[{"author_association": "NONE", "user": {"login": "eve", "type": "User"}, "html_url": "https://review-of-eve"}]' > "$GH_DATA/reviews-70.json"
+  fails 4 "https://review-of-eve" "$ACME" review 81
+  fails 4 "https://review-of-eve" "$ACME" review 70
+  gone "$wt/review-70" "$ACME" review-70 "a refused review"
+  sed -i.bak 's/"User"/"Bot"/' "$GH_DATA/reviews-70.json"
+  ok "$ACME" review 81 --json
+  is "$(json .branch)" review-70 "a review of a bot does not count"
+  # A mark without its PRs may hide an open one
+  echo '{"state": "MERGED"}' > "$GH_DATA/pr-64.json"
+  git -C "$wt/review-64" config --worktree --unset dev.reviewPrs
+  ok "$ACME" rm --finished --yes
+  case "$OUT" in *"kept	review-64	the PRs of its set are not recorded (dev.reviewPrs)"*) ;; *) die "a review with a damaged mark goes" ;; esac
+  ok "$ACME" ls
+  case "$OUT" in *"review-64	"*prs-unknown*) ;; *) die "ls does not name a damaged mark" ;; esac
+  pass "an issue: its PRs are one review, also for three calls at once; outsiders stop it, bots don't"
+}
+
+# The words of the deprecated <project>-task; that its answers and those of the other
+# old names are right is shown by test/omarchy.sh
+part_old() {
+  local value url=https://github.com/Acme/core
+  sed -i.bak '/^PROJECT_1_TMUX_WINDOWS=/d; /^PROJECT_1_WT_INSTALL=/d' "$CONFIG"
+  echo "CLAUDE_TASK_PROMPT='Plan {url} {lang}'" >> "$CONFIG"
+  ln -s claude "$HOME/bin/claude-dated"
+  touch "$HOME/agent-ends"
+  issue Acme/core 42
+  # starts <agent> <language> <words>... — the command it prints starts that agent in that language
+  starts() {
+    local agent="$1" lang="$2"
+    shift 2
+    ok "$ACME" old acme task "$@"
+    case "$ERR" in *"cd '$ACME.worktrees/issue-42' && $agent 'Plan $url/issues/42 $lang'") ;; *) die "$* does not start $agent in '$lang'" ;; esac
+  }
+  # refuses <text> <words>... — before gh is asked, or an agent starts
+  refuses() {
+    local text="$1"
+    shift
+    : > "$GH_DATA/calls"
+    run "$ACME" old acme task "$@"
+    [ "$CODE" != 0 ] || die "$* went on"
+    case "$ERR" in *"$text"*) ;; *) die "$* does not say: $text" ;; esac
+    [ ! -s "$GH_DATA/calls" ] || die "$* went as far as gh"
+  }
+  starts claude "" 42
+  # The form of each word decides, in any order after the number
+  starts claude-work ru 42 ru claude-work
+  starts claude-work ua claude-work 42 ua
+  starts claude pt-BR "$url/issues/42" pt-BR
+  starts claude-dated zh --any-author 42 zh claude-dated
+  for value in '#42' "$url/issues/42/" "https://www.github.com/acme/Core/issues/42?w=1#issuecomment-1" github.com/acme/core/issues/42; do
+    starts claude ru "$value" ru
+  done
+  : > "$GH_DATA/calls"
+  starts claude-work "" 42 --any-author claude-work
+  if grep /comments "$GH_DATA/calls"; then die "--any-author has no effect"; fi
+  starts claude-work "" 42 claude-work
+  grep -q /comments "$GH_DATA/calls" || die "an account turned the check of the comments off"
+  # A wrong language word: English, with a warning
+  for value in RU r russ ru-br ru-B ru-BRA "ru x" "ru;x" 'ru$(x)' $'ru\nx' work claude "" 42x; do
+    starts claude "" 42 "$value"
+    case "$ERR" in *"Not a language code"*English*) ;; *) die "42 '$value' gives no warning" ;; esac
+  done
+  for value in claude- "claude-work x" "claude-work;x" 'claude-$(x)' 'claude-`x`' "claude-'x'" claude-work/x $'claude-work\nx'; do
+    refuses "letters, digits, _ and -" 42 "$value"
+  done
+  refuses "No command claude-nosuch" 42 claude-nosuch
+  # A second word of one kind creates nothing
+  refuses "Only one claude-<account>: claude-work, claude-dated" 42 claude-work claude-dated
+  refuses "Only one <language>: ru, ua" 42 ru ua
+  refuses "Only one <issue>: 42, 43" 42 43
+  refuses "Only one <issue>: 42, 43" 42 "$url/pull/43/files"
+  refuses "Only one --any-author" --any-author 42 --any-author
+  refuses "Only one of --review and --own" --own 42 ru --own
+  for value in --reviews -42 --help; do refuses "Unknown option: $value" 42 "$value"; done
+  for value in "$url/pull/new/x" github.com/acme/core/pulls https://GitHub.com/acme/core/pull/42x; do
+    refuses "Not the address of an issue or PR: $value" "$value" ru
+  done
+  refuses "--review goes with the number or URL of an issue" --review add an export
+  refuses "Usage: acme-task <issue>"
+  refuses "Usage: acme-task <issue>" claude-work --any-author
+  for value in https://github.com/other/core/pull/42/files https://ghe.example/acme/core/issues/42/; do
+    fails 4 "Not an issue or PR of this project's repo" "$ACME" old acme task "$value"
+  done
+  pass "the number, the language and the account in any order; a second word of a kind, or a wrong one, stops before gh"
+
+  # Words that are no number start the agent here, to write the issue first
+  # words <what the agent gets for them> <words>...
+  words() {
+    local want="$1"
+    shift
+    rm "$HOME"/agents/* 2> /dev/null || true
+    : > "$GH_DATA/calls"
+    ok "$ACME" old acme task "$@"
+    case "$(agent_got | tail -n +2)" in "$ACME"$'\n'"This is a task in my words: $want. Write a short"*) ;; *) die "$* gave the agent: $(agent_got)" ;; esac
+    [ ! -s "$GH_DATA/calls" ] || die "a task in words went as far as gh"
+  }
+  words 'implement CSV $(touch pwned) it'\''s `x` export' implement 'CSV $(touch pwned)' "it's \`x\`" export claude-work
+  is "$(agent_got | sed -n '1p;$p' | xargs)" "claude-work Claude account: claude-work" "the account of a task in words"
+  words 'export R&D \& {url} {lang}' export 'R&D' '\&' '{url}' '{lang}'
+  words "add an option --own to 42" add an option --own to 42
+  words "- a dash first" "- a dash first"
+  words "$url/pull/42 breaks it" "$url/pull/42 breaks it"
+  [ -z "$(find "$HOME" -name pwned)" ] || die "the words ran as shell code"
+  is "$(git -C "$ACME" status --porcelain --ignored)" "" "the main repo after a task in words"
+  # A slash command serves them too: the account is one more argument
+  echo "CLAUDE_TASK_PROMPT='/flow {url} {lang}'" >> "$CONFIG"
+  ok "$ACME" old acme task claude-work add an export
+  is "$(agent_got | sed -n 3p)" "/flow add an export  claude-work" "the words of a slash command"
+  pass "a task in words: unchanged, one argument, nothing made"
 }
 
 part_bare() {

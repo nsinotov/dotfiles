@@ -100,6 +100,12 @@ dev_setup() {
   rm -f "$(dev_state setup "$1")"
 }
 
+# dev_not_main <branch> — refuse the branch the main checkout is on
+dev_not_main() {
+  [ "$(git -C "$DEV_MAIN" symbolic-ref -q --short HEAD)" != "$1" ] ||
+    dev_die 4 "$1 is checked out in the main repo" "$DEV_MAIN" "Nothing was created"
+}
+
 # ----
 # dev_locate <branch> — set DEV_WT to the worktree of the branch, or to the place
 # of a new one, DEV_KNOWN to whether it is there, and DEV_SESSION to its tmux
@@ -108,8 +114,7 @@ dev_setup() {
 dev_locate() {
   local name other
   DEV_KNOWN=false DEV_SESSION=""
-  [ "$(git -C "$DEV_MAIN" symbolic-ref -q --short HEAD)" != "$1" ] ||
-    dev_die 4 "$1 is checked out in the main repo" "$DEV_MAIN" "Nothing was created"
+  dev_not_main "$1"
   if dev_record branch "$1"; then
     DEV_KNOWN=true
     DEV_WT="$REC_PATH"
@@ -179,10 +184,17 @@ dev_make() {
     DEV_CREATED=true
     dev_setup "$branch" "$DEV_WT"
   fi
-  if [ -z "$DEV_SESSION" ] && dev_tmux_on; then
-    DEV_SESSION="$(dev_session_name "$branch")"
-    dev_session_make "$DEV_SESSION" "$DEV_WT" || dev_die 1 "tmux could not open the session $DEV_SESSION" "worktree: $DEV_WT"
-  fi
+  dev_session_open "$branch"
+}
+
+# dev_session_open <branch> — after dev_locate: its tmux session, unless there is
+# one or none is wanted. DEV_SESSION_NEW tells whether it was made now
+dev_session_open() {
+  DEV_SESSION_NEW=false
+  [ -z "$DEV_SESSION" ] && dev_tmux_on || return 0
+  DEV_SESSION="$(dev_session_name "$1")"
+  dev_session_make "$DEV_SESSION" "$DEV_WT" || dev_die 1 "tmux could not open the session $DEV_SESSION" "worktree: $DEV_WT"
+  DEV_SESSION_NEW=true
 }
 
 # ----
@@ -232,7 +244,10 @@ dev_ls_line() {
     review-*[!0-9]* | review-) ;;
     review-*)
       prs="$(dev_review_prs "$path" "$branch" | xargs)"
-      case "$prs" in *" "*) state="$state,prs:${prs// /+}" ;; esac
+      case "$prs" in
+        *" "*) state="$state,prs:${prs// /+}" ;;
+        '') state="$state,prs-unknown" ;;
+      esac
       ;;
   esac
   if [ -n "$branch" ] && [ -e "$(dev_state setup "$branch")" ]; then setup=false state="$state,setup-unfinished"; fi

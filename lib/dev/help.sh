@@ -8,10 +8,13 @@ dev_help() {
       cat << 'HELP'
 Usage: dev <command> [-R <repo>] [--json] [args]
 
-Git worktrees of any repository on this machine, each with its branch and its
-tmux session. No setup is needed; projects in config.sh add settings.
+Tasks, reviews and git worktrees of any repository on this machine, each with its
+branch, its tmux session and its agent. No setup is needed; projects in config.sh
+add settings.
 
 Commands:
+  task <issue|own PR>                    Start its agent in a worktree of its own, or open it again
+  review <PR|issue>...                   The same to review PRs of others; nothing of them is run
   new <branch> [--from <base>]           Make a worktree, or finish one that was interrupted
   ls [--all]                             List the worktrees of the repository, or of all known ones
   rm <branch|path>... [--force] [--dry-run]
@@ -29,6 +32,84 @@ Options of every command:
 
 stdout holds only the result, stderr the messages. Without a terminal nothing is asked.
 Exit codes: 0 done, 1 failed, 2 wrong usage, 3 not found or ambiguous, 4 refused (nothing changed).
+An agent never passes --force or --any-author by itself: a refusal that names them is for the user.
+HELP
+      ;;
+    task)
+      cat << 'HELP'
+Usage: dev task <issue|own PR> [--lang <code>] [--agent <name>] [--any-author] [-R <repo>] [--json]
+       dev task --new "<words>" [--lang <code>] [--agent <name>] [-R <repo>]
+
+Start an agent on an issue of GitHub in a worktree of its own (branch issue-<n>), or on
+your own open PR in the one of its branch, and print the path. <issue> is a number or an
+address, which also names the repository. The worktree is made as by dev new; the agent
+starts in the window agent of its tmux session. Without tmux the command that starts it is
+printed on stderr and given as "start".
+
+The same call again is safe: it opens the task again, starts a missing session or an agent
+that has ended, and gives one that runs no keys. In a terminal it then goes to that window.
+A removed task comes back from its branch: the local one, moved fast-forward to origin's,
+the one on origin, or a new one. A stale origin/issue-<n> that origin no longer has is dropped.
+
+Refused, with nothing made: a closed issue; a PR of somebody else (dev review); a branch whose
+PR is merged or closed, or belongs to someone else; a local branch that has diverged from
+origin's; an author of the issue or of a comment who is not owner, member or collaborator of
+the repository. Open PRs of others that close or mention the issue are named ("others"), and
+the task starts all the same.
+
+  --lang <code>   The language the agent talks in: two or three letters, maybe with a region
+                  (ru, ua, pt-BR); default English
+  --agent <name>  A command of your interactive shell, such as claude-<account>; default: AGENT
+                  of the project, else claude
+  --any-author    Take what outsiders wrote. Only the user, who has read it, decides this
+  --new           A task in words, in a terminal only: the agent writes its issue with you, in
+                  the main repository where it changes no file, and then starts its task
+
+The prompt is CLAUDE_TASK_PROMPT of config.sh: {url} is the issue or PR, {lang} the language.
+Only the number and the address of an issue reach a command line, never its title or text.
+
+JSON: {repo, project, kind, urls, prs, branch, path, session, created, from, install,
+       agent (started|running|ended|pending|none), start, untold, others}
+
+Examples:
+  dev task 42
+  dev task https://github.com/acme/core/issues/42 --lang ru --agent claude-work --json
+  dev task --new "add a CSV export"
+HELP
+      ;;
+    review)
+      cat << 'HELP'
+Usage: dev review <PR|issue>... [--lang <code>] [--agent <name>] [--any-author] [-R <repo>] [--json]
+
+Start an agent that reviews open PRs of others, in the worktree review-<n> of the lowest
+number, or open that review again, and print the path. Each <PR> or <issue> is a number or
+an address, which also names the repository. An issue stands for the open PRs of others that
+close or only mention it; they, and several arguments, are one review. PRs of other
+repositories are named, not reviewed.
+
+The code is only read: it comes from the PR's head, nothing is installed, copied or run,
+WT_AFTER_NEW neither; git hooks stay off, and symbolic links are text files, through the
+worktree's own git config (extensions.worktreeConfig is turned on once in the repository);
+the branch has no upstream. Claude (claude or claude-<account>) starts there with
+--setting-sources user, so the PR's own .claude/settings*.json never load.
+
+The review of a set is marked in its worktree. The same call finds it again, also when its
+first PR is merged; PRs that joined are named, and an agent that runs is not told of them
+("untold"). A review of one PR that was started by its number is not taken over: it is named,
+with how to go on.
+
+Refused, with nothing made: your own PR (dev task); a merged or closed one; an issue without
+such PRs; an author of a PR, a comment, a review or a review comment from outside the
+repository. GitHub's type Bot does not count among reviews and review comments.
+
+  --lang, --agent, --any-author   As in dev help task
+
+JSON: as in dev help task, with kind "review"
+
+Examples:
+  dev review 57
+  dev review 57 58 --lang ru
+  dev review https://github.com/acme/core/issues/42 --json
 HELP
       ;;
     new)
@@ -55,8 +136,9 @@ Usage: dev ls [--all | -R <repo>] [--json]
 
 List the worktrees, a line each with tabs between: branch, state, path, tmux session.
 The state is clean, or a list of: uncommitted, unpushed:<commits>, detached, locked,
-missing (the folder is gone), setup-unfinished, prs:<n>+<n> (a review of several). Origin is not asked: unpushed
-counts what the last fetch did not see there.
+missing (the folder is gone), setup-unfinished, prs:<n>+<n> (a review of several),
+prs-unknown (its mark is damaged). Origin is not asked: unpushed counts what the last fetch
+did not see there.
 
   --all  Every known repository with its main checkout: the projects of config.sh, and the
          repositories directly in their folders (PROJECT_<N>_DIR)
@@ -82,8 +164,10 @@ command runs in. Other ignored files are not looked at. WT_BEFORE_DONE and
 WT_STOP of config.sh run first, and their failure refuses too.
 
   --force     Lose uncommitted files, unpushed commits and .task/. Only the user decides this
-  --finished  Every issue-<n> whose commits are in a merged PR, and every review-<n>
-              of which no PR is open any more. It asks; without a terminal it needs --yes
+  --finished  Every issue-<n> whose commits are in a merged PR, also after a squash merge,
+              and every review-<n> of which no PR is open any more. The others are kept,
+              with the reason. It asks; without a terminal it needs --yes. When GitHub
+              does not answer, nothing is removed. A branch on GitHub is never touched
   --dry-run   Check and list, remove nothing
 
 A line for each, tabs between: status, name, path or reason. The statuses: removed,
