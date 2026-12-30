@@ -159,6 +159,7 @@ for i in $(seq 1 99); do
   wt_branch_var="PROJECT_${i}_WT_BRANCH"; wt_branch="${!wt_branch_var:-main}"
   wt_env_var="PROJECT_${i}_WT_ENV_FILES"; wt_env="${!wt_env_var:-}"
   wt_install_var="PROJECT_${i}_WT_INSTALL"; wt_install="${!wt_install_var:-}"
+  wt_stop_var="PROJECT_${i}_WT_STOP";     wt_stop="${!wt_stop_var:-}"
   wt_tmux_var="PROJECT_${i}_TMUX_WINDOWS"; wt_tmux="${!wt_tmux_var:-}"
   agent_var="PROJECT_${i}_AGENT";         agent="${!agent_var:-claude}"
   dir_var="PROJECT_${i}_DIR";             dir="${!dir_var:-}"
@@ -462,7 +463,7 @@ _${name}_wt_path() {
 }
 PATHEOF
 
-    # What WT_AFTER_NEW and WT_BEFORE_DONE get, in the generated functions
+    # What WT_AFTER_NEW, WT_BEFORE_DONE and PROJECT_<N>_WT_STOP get, in the generated functions
     wt_hook_env="export WT_PROJECT=$(shq "$name") WT_BRANCH=\"\$branch\" WT_PATH=\"\$wt_path\" WT_REPO=\"\$project_dir\""
     doc_wt_env=""; doc_wt_install=""; doc_wt_tmux=""
     [ -n "$wt_env" ] && doc_wt_env="detail:Copies from the main repo: ${wt_env}"
@@ -471,6 +472,8 @@ PATHEOF
     doc_wt_after=""; doc_wt_before=""
     [ -n "$wt_after_new" ] && doc_wt_after="detail:Then runs in it (WT_AFTER_NEW; a failure stops before the session): ${wt_after_new}"
     [ -n "$wt_before_done" ] && doc_wt_before="detail:Runs first in the worktree (WT_BEFORE_DONE; a failure stops the removal): ${wt_before_done}"
+    doc_wt_stop=""
+    [ -n "$wt_stop" ] && doc_wt_stop="detail:Then stops what runs from the worktree (a failure stops the removal): ${wt_stop}"
     emit_doc "Create a worktree and branch, ready to work in" "<branch> [base-branch]" \
       "arg:<branch>       Branch to create; an existing local or origin/<branch> is checked out instead" \
       "arg:[base-branch]  Branch to start from (default: ${wt_branch})" \
@@ -609,7 +612,7 @@ WTEOF2
     # wt-done function
     emit_doc "Remove a worktree, its local branch and its tmux session" "<branch>" \
       "arg:<branch>  Branch whose worktree to remove (as given to ${name}-wt-new)" \
-      "$doc_wt_before" "$doc_wt_old" \
+      "$doc_wt_before" "$doc_wt_stop" "$doc_wt_old" \
       "detail:Force-deletes the local branch, so unpushed commits are lost. Removing nothing is a failure." \
       "detail:Refuses to touch the main repo, or a folder inside another repo; run it from outside the worktree's tmux session." \
       "example:${name}-wt-done feature/login"
@@ -623,7 +626,8 @@ Usage: ${name}-wt-done <branch>
 Remove the ${name} worktree for <branch>: kill its tmux session, delete the
 worktree directory and force-delete the local branch (unpushed commits are
 lost). WT_BEFORE_DONE, when set, runs in the worktree first, and its failure
-stops the removal. Never removes the main repository, and stops when it is
+stops the removal.${wt_stop:+ So does the command that stops what runs from the
+worktree (PROJECT_<N>_WT_STOP).} Never removes the main repository, and stops when it is
 only a folder inside another repository. Stops too when the folder is no
 worktree of the project, holds another branch, or is locked. Removing nothing
 is a failure.${doc_wt_old:+
@@ -717,7 +721,7 @@ WTDONE_CHECK
 BEFOREEOF
     fi
 
-    # Kill tmux session BEFORE removing worktree (processes block directory removal)
+    # The guard goes before WT_STOP, so that a refused removal stops nothing
     if [ -n "$wt_tmux" ]; then
       cat >> "$outfile" <<WTDONE_TMUX
   # tmux writes a dot in a name as _
@@ -726,6 +730,22 @@ BEFOREEOF
     _wt_log_red "Cannot remove from inside its own tmux session" "Run from another session or terminal"
     return 1
   fi
+WTDONE_TMUX
+    fi
+
+    # After WT_BEFORE_DONE: a worktree that stays keeps what runs from it
+    if [ -n "$wt_stop" ]; then
+      cat >> "$outfile" <<STOPEOF
+  if [ -d "\$wt_path" ] && ! (cd "\$wt_path" && ${wt_hook_env} && ${wt_stop}); then
+    _wt_log_red "WT_STOP failed" "worktree: \$wt_path" "Nothing was removed"
+    return 1
+  fi
+STOPEOF
+    fi
+
+    # Kill tmux session BEFORE removing worktree (processes block directory removal)
+    if [ -n "$wt_tmux" ]; then
+      cat >> "$outfile" <<WTDONE_TMUX
   # "=" asks for the exact name; without it tmux also takes a longer one that starts with it
   local other
   other="\$(_wt_session_of "\$session_name" "\$wt_path")"
