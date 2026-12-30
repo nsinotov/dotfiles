@@ -117,11 +117,14 @@ DOTFILES_MODULES="zsh git cli tmux nvim starship sesh ghostty aerospace"
 # ------------------------------------
 # Projects
 # ------------------------------------
-# Each project generates <name>-app, -api, -stop, -test, -e2e, -storybook,
-# -install, -reinstall, worktree and task commands. See shell/templates/project.sh.tpl.
+# `dev` (dev help) works in any git repository without a block here. A block
+# gives one repository, WT_REPO, settings of its own, and generates <name>-app,
+# -api, -stop, -test, -e2e, -storybook, -install and -reinstall. The repositories
+# directly in DIR share its name, AGENT, TMUX_WINDOWS and WT_DIR.
+# See shell/templates/project.sh.tpl.
 
 # PROJECT_1_NAME=acme
-# PROJECT_1_DIR="$HOME/projects/acme"            # with GIT_EMAIL: per-directory identity
+# PROJECT_1_DIR="$HOME/projects/acme"            # folder of its repositories; with GIT_EMAIL: identity there
 # PROJECT_1_GIT_EMAIL="jane@acme.example"
 # PROJECT_1_APP="yarn nx serve web"
 # PROJECT_1_APP_PORT=3000                        # kill whatever listens here first
@@ -139,37 +142,34 @@ DOTFILES_MODULES="zsh git cli tmux nvim starship sesh ghostty aerospace"
 # PROJECT_1_WT_BRANCH=main
 # PROJECT_1_WT_ENV_FILES=".env apps/web/.env"
 # PROJECT_1_WT_INSTALL="yarn"
-# PROJECT_1_WT_STOP="yarn stop"                  # run in a worktree before acme-wt-done removes it
+# PROJECT_1_WT_STOP="yarn stop"                  # run in a worktree before dev rm removes it
 #                                                # (a failure stops the removal)
 # PROJECT_1_TMUX_WINDOWS="bash:4:tiled agent:1 code:1"
-# PROJECT_1_AGENT=claude-work                    # what <name>-task starts (default: claude);
-#                                                # <name>-task <issue> ru claude-<account> starts another one
+# PROJECT_1_AGENT=claude-work                    # what dev task and dev review start
+#                                                # (default: claude); --agent names another one
 
-# Folder of the new worktrees of every project without one of its own (default:
-# next to WT_REPO, as <name>-<branch>). {repo} stands for the path of WT_REPO: in
+# Folder of the new worktrees of every repository without one of its own (default:
+# next to it, as <name>-<branch>). {repo} stands for the path of the repository: in
 # this example acme's go to ~/projects/acme/repo.worktrees/<branch>
 # WT_DIR="{repo}.worktrees"
 
-# Prompt that <name>-task gives the agent. A slash command serves a task, the
-# review of somebody else's PR and a task in words alike (an orchestrator tells
-# them apart); any other prompt is only the task's, and the review and the task
-# in words keep their defaults, which tell the agent to run nothing and to
-# change no file. {url} stands for the issue or PR, the PRs to review (with
-# --review the issue after them), or the words, and {lang} for the language
-# word after the number (empty, meaning English, without one or with a wrong
-# one). A prompt without {lang} gets the language added: after a slash command as its argument, else on a line
-# "Chat language: <code>". The Claude account of a task in words is added the
-# same way (else on a line "Claude account: claude-<name>"), so that its task
-# starts under it too. Without it, each case has its default: plan the issue
-# with you before any
-# change; review the PR without installing or running anything; write the
-# issue of the words with you, then start its task.
+# Prompt that dev task gives the agent. A slash command serves a task, a review
+# and a task in words (dev task --new) alike, as an orchestrator tells them apart.
+# Any other prompt is only the task's; the review and the task in words keep their
+# defaults, which tell the agent to run nothing and to change no file. {url} stands
+# for the issue or PR, the PRs to review (after them the issue they belong to), or
+# the words; {lang} for the code given with --lang (empty, meaning English,
+# without it). A prompt without {lang} gets the language added: after a slash
+# command as its argument, else on a line "Chat language: <code>". The agent of a
+# task in words is added the same way (else on a line "Claude account: <name>"),
+# so that its task starts under it too. Default: plan the issue with you before
+# any change.
 # CLAUDE_TASK_PROMPT="/my-flow {url} {lang}"
 
-# Commands for every project's worktrees, run in the worktree with WT_PROJECT,
-# WT_BRANCH, WT_PATH and WT_REPO (the main repo) set: after <name>-wt-new made
-# and installed one (a failure stops before the tmux session), and before
-# <name>-wt-done removes one (a failure stops the removal)
+# Commands for every project's worktrees, also those of the repositories in its
+# DIR, run in the worktree with WT_PROJECT, WT_BRANCH, WT_PATH and WT_REPO (the
+# main repo) set: after dev made and installed one (a failure stops before the
+# tmux session), and before dev rm removes one (a failure stops the removal)
 # WT_AFTER_NEW="$HOME/.config/dotfiles/local/bin/restore-task-files"
 # WT_BEFORE_DONE="$HOME/.config/dotfiles/local/bin/save-task-files"
 

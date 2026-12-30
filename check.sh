@@ -137,6 +137,7 @@ check_module_link nvim     "$HOME/.config/nvim"             "$DOTFILES_DIR/edito
 check_link_or_merge starship "$HOME/.config/starship.toml" "$DOTFILES_DIR/prompt/starship.toml" \
   "$DOTFILES_CONFIG_HOME/starship.local.toml"
 check_module_link sesh     "$HOME/.config/sesh/sesh.toml"   "$DOTFILES_DIR/tools/sesh.toml"
+check_symlink "$HOME/bin/dev" "$DOTFILES_DIR/tools/dev"
 check_module_link vpn      "$HOME/bin/vpn"                  "$DOTFILES_DIR/tools/vpn"
 
 if module_enabled keyboard-ua-ru; then

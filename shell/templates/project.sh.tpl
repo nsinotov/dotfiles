@@ -17,12 +17,14 @@
 #   PROJECT_<N>_INSTALL       <name>-install
 #   PROJECT_<N>_REINSTALL     <name>-reinstall
 #   PROJECT_<N>_WT_REPO       <name>-wt-new, <name>-wt-done, <name>-wt-ls,
-#                             <name>-task, <name>-task-clean
+#                             <name>-task, <name>-task-clean: deprecated names
+#                             for dev new, rm, ls, task, review and rm --finished.
+#                             It is the repository that the settings below are for
 #
 # Modifiers:
 #
 #   PROJECT_<N>_PRETEST       Runs before app/api/test/storybook/install/reinstall
-#                             and before WT_INSTALL in wt-new; a non-zero exit
+#                             and before WT_INSTALL in dev new; a non-zero exit
 #                             aborts the command (e.g. a malware scan).
 #   PROJECT_<N>_ENV           Space-separated KEY=value pairs passed (via `env`)
 #                             to app/api/test/e2e/storybook only. No spaces in values.
@@ -30,20 +32,19 @@
 #   PROJECT_<N>_GIT_EMAIL     via includeIf in ~/.gitconfig).
 #   PROJECT_<N>_WT_DIR        Folder of the worktrees (default: WT_DIR). Projects may
 #                             share it, unless it has {repo} in it.
-#   PROJECT_<N>_WT_BRANCH     Base branch for wt-new (default: main).
+#   PROJECT_<N>_WT_BRANCH     Base branch of new worktrees (default: main).
 #   PROJECT_<N>_WT_ENV_FILES  Files copied from the main repo into new worktrees.
 #   PROJECT_<N>_WT_INSTALL    Dependency install run in new worktrees.
 #   PROJECT_<N>_WT_STOP       Stops what runs from a worktree (servers, containers)
-#                             before wt-done removes it, after WT_BEFORE_DONE and
+#                             before dev rm removes it, after WT_BEFORE_DONE and
 #                             with the same variables; a failure stops the removal.
-#   PROJECT_<N>_TMUX_WINDOWS  "name:panes[:layout] ..." — wt-new opens a tmux
+#   PROJECT_<N>_TMUX_WINDOWS  "name:panes[:layout] ..." — a worktree has a tmux
 #                             session <name>-<branch> (module: tmux).
-#   PROJECT_<N>_AGENT         What <name>-task starts (default: claude), with
+#   PROJECT_<N>_AGENT         What dev task and review start (default: claude), with
 #                             CLAUDE_TASK_PROMPT; {url} stands for the issue or
 #                             PR (for a slash command also the PRs of a review
 #                             and the words of a task in words), {lang} for the
-#                             language word of the command.
-#                             <name>-task <issue> claude-<account> starts another one.
+#                             code given with --lang. --agent names another one.
 #
 # Global settings for every project's worktrees; the last two are commands, run in
 # the worktree with WT_PROJECT, WT_BRANCH, WT_PATH and WT_REPO (the main repo) set:
@@ -55,9 +56,9 @@
 #                             not <name>-<branch>: "{repo}.worktrees". Worktrees
 #                             named <name>-<branch> from before it was set or
 #                             changed stay where they are and are still found.
-#   WT_AFTER_NEW              Runs after wt-new made a worktree and installed it;
+#   WT_AFTER_NEW              Runs after dev made a worktree and installed it;
 #                             a failure stops before the tmux session.
-#   WT_BEFORE_DONE            Runs before wt-done removes a worktree; a failure
+#   WT_BEFORE_DONE            Runs before dev rm removes a worktree; a failure
 #                             stops the removal.
 #
 # Commands with arguments append extra arguments to the configured command
@@ -93,14 +94,14 @@
 #   # desc: Run the tests
 #   alias acme-test='yarn nx affected --target=test'
 #
-#   # desc: Create a worktree and branch, ready to work in
+#   # desc: Create a worktree and branch, ready to work in (deprecated: dev new …)
 #   # usage: <branch> [base-branch]
 #   # help
-#   acme-wt-new() { ... }
+#   acme-wt-new() { ... _dev_old 'acme' '/home/jane/projects/acme' wt-new "$@"; }
 #   acme-wt-done() { ... }
 #   acme-wt-ls() { ... }
 #   acme-task() { ... }
 #   acme-task-clean() { ... }
 #
 # Shared port helpers (_run_on_port, _free_port) live in ~/.aliases.d/_port-helpers.sh;
-# acme-task and acme-task-clean pass the project's settings to shell/aliases/tasks.sh.
+# _dev_old, in shell/aliases/tasks.sh, calls tools/dev, which reads the settings itself.

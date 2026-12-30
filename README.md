@@ -25,6 +25,7 @@ installer sets them up with their packages.
 [Window Managers](#window-managers) ·
 [Omarchy](#omarchy) ·
 [Commands](#commands) ·
+[Tasks and Worktrees: `dev`](#tasks-and-worktrees-dev) ·
 [Projects](#projects) ·
 [Local Extensions](#local-extensions) ·
 [Claude Code](#claude-code) ·
@@ -305,8 +306,8 @@ Good to know:
 
 ```bash
 dotfiles                  # all commands with their parameters
-dotfiles acme-wt-new      # full docs: usage, arguments, details, examples
-dotfiles wt               # only commands whose name or description contains "wt"
+dotfiles dev              # full docs: usage, arguments, details, examples
+dotfiles tmux             # only commands whose name or description contains "tmux"
 dotfiles -v               # everything, with examples
 ```
 
@@ -326,27 +327,54 @@ The docs come from marker comments above each alias or function, read at runtime
 | `# command: <name>` | Ends the block in a script (`~/bin`, local `bin/`) |
 | `# module: <name>` | File-level: hide the commands unless the module is enabled |
 
+## Tasks and Worktrees: `dev`
+
+One command for any git repository on the machine, for you and for your agents. It needs no module and no settings.
+
+```bash
+dev task 42                    # start an agent on issue 42 in a worktree of its own, or go back to it
+dev review 57                  # the same to review somebody else's PR; nothing of it is run
+dev new feature/login          # a worktree with its branch and tmux session
+dev ls --all                   # the worktrees of all known repositories, with what is unsaved
+dev rm feature/login           # worktree, branch and session; refuses to lose work
+dev rm --finished              # every merged task and finished review
+dev run test -- --watch=false  # a command of the project, in the current worktree
+dev stop                       # stop the app and the api of this worktree, and no others
+```
+
+`dev help <command>` has the rules, the refusals and the JSON fields of each.
+
+- **Which repository.** The one of the current folder, also from inside a worktree. `-R` names another one: a project of `config.sh`, a folder name, a path, `owner/repo` or a GitHub URL. The address of an issue or PR names it too. By name `dev` knows the repositories of your projects and those directly in a project's `DIR`.
+- **For agents.** The result goes to stdout (`--json` for all but `dev run <name>`) and every message to stderr. The exit code tells the kind of failure: 1 failed, 2 wrong usage, 3 not found or ambiguous, 4 refused with nothing changed. Without a terminal nothing is asked, and no tmux client is switched. The same call twice does no harm.
+- **Tasks.** `dev task` checks with `gh` that the issue is open and that only owners, members and collaborators wrote in it, then starts `AGENT` with `CLAUDE_TASK_PROMPT` in the tmux window `agent`. Your own PR leads to the worktree of its branch. `--lang ru` sets the language of the chat and `--agent claude-work` the account. `dev task --new "add a CSV export"` writes the issue with you first.
+- **Reviews.** `dev review` takes one or more PRs, or an issue for all open PRs of others that close or mention it, as one review. The code is there only to be read: nothing is installed or run, git hooks are off, symbolic links are text files, and Claude does not load the PR's project settings.
+- **Removing.** `dev rm` refuses uncommitted files, commits that are neither on origin nor in a merged PR, and a `.task/` that nothing saves. `--force` loses them.
+- **Servers.** `dev run app` replaces only the app that it started in the same worktree. If anything else holds the port, it says who and starts nothing.
+
+In zsh and in Omarchy's bash the Tab key completes commands, options, projects and branches. The old `<name>-task` and `<name>-wt-*` commands still work and call `dev`; they are deprecated.
+
 ## Projects
 
-Each `PROJECT_<N>_*` block in `config.sh` generates commands prefixed with the project name:
+A `PROJECT_<N>_*` block in `config.sh` gives a repository its own settings for `dev`, and generates commands prefixed with the project name. A repository without one uses the defaults: origin's default branch, `WT_DIR`, the layout `TMUX_SESSION_WINDOWS` and the agent `claude`.
 
 ```bash
 PROJECT_1_NAME=acme
-PROJECT_1_APP="yarn nx serve web"           # acme-app
-PROJECT_1_APP_PORT=3000                     # acme-app frees the port first; acme-stop
-PROJECT_1_API="yarn nx serve api"           # acme-api
+PROJECT_1_APP="yarn nx serve web"           # dev run app; acme-app
+PROJECT_1_APP_PORT=3000                     # acme-app frees the port first; dev stop, acme-stop
+PROJECT_1_API="yarn nx serve api"           # dev run api; acme-api
 PROJECT_1_API_PORT=8080
-PROJECT_1_TEST="yarn nx affected -t test"   # acme-test (also _E2E, _STORYBOOK, _INSTALL, _REINSTALL)
-PROJECT_1_WT_REPO="$HOME/projects/acme"     # acme-wt-new, acme-wt-done, acme-wt-ls, acme-task, acme-task-clean
+PROJECT_1_TEST="yarn nx affected -t test"   # dev run test; acme-test (also _E2E, _STORYBOOK, _INSTALL, _REINSTALL)
+PROJECT_1_WT_REPO="$HOME/projects/acme"     # the repository these settings are for
 PROJECT_1_TMUX_WINDOWS="bash:4:tiled agent:1 code:1"
-PROJECT_1_AGENT=claude-work                 # what acme-task starts (default: claude)
+PROJECT_1_AGENT=claude-work                 # what dev task and dev review start (default: claude)
 ```
 
-- **Servers with ports.** `acme-app` kills whatever listens on the port (with its parent processes) before starting, so another worktree's server is replaced. Ctrl-C stops the whole process tree.
-- **Worktrees.** `acme-wt-new <branch> [base]` creates `acme-<branch>` next to the repo (an existing local or `origin/<branch>` is checked out instead of a new branch), copies `WT_ENV_FILES`, runs `WT_INSTALL`, and opens a tmux session laid out by `TMUX_WINDOWS`. `acme-wt-done <branch>` removes the worktree, its branch and its session; removing nothing is a failure, and it stops when the main repo is only a folder inside another repository. `acme-wt-ls` lists the names `acme-wt-done` accepts, one per line. Two global settings run a command of your own in the worktree, with `WT_PROJECT`, `WT_BRANCH`, `WT_PATH` and `WT_REPO` set: `WT_AFTER_NEW` after `wt-new` made and installed it (a failure stops before the session), and `WT_BEFORE_DONE` before `wt-done` removes it (a failure stops the removal). `PROJECT_1_WT_STOP` runs after `WT_BEFORE_DONE`, with the same variables, and stops what still runs from that project's worktree, such as servers and containers; its failure stops the removal too. With `WT_DIR` set (for all projects; `PROJECT_1_WT_DIR` for one), new worktrees go to that folder instead. `{repo}` in it stands for the path of the repo: `WT_DIR="{repo}.worktrees"` gives `~/projects/acme.worktrees/<branch>`. In a folder without it, which several projects may share, they are called `acme-<branch>`. Worktrees called `acme-<branch>` from before the setting stay where they are and are still found.
-- **Tasks from GitHub issues.** `acme-task <issue> [<language>] [claude-<account>] [--review|--own] [--any-author]` takes an issue number (`42` or `#42`) or URL of the repo, a URL also with a tail such as `/files` or `#discussion_r5`; any other address on GitHub is refused. After the number the words are told apart by their form, in any order: a Claude account, an option, and one more word is the language; a second word of a kind, or an unknown option, creates nothing. It checks with `gh` that the issue is open and that its author and the authors of its comments are owners, members or collaborators, for a review also the authors of the PR's reviews and review comments, among which an author of GitHub's type `Bot` (as Copilot) does not count (`--any-author` skips that; a refusal names the login and the link), runs `acme-wt-new issue-<n>` and starts `AGENT` with `CLAUDE_TASK_PROMPT`, where `{url}` stands for the issue and `{lang}` for the language. A language is two or three lower-case letters, optionally with a region (`ru`, `ua`, `pt-BR`): only the form is checked, and a prompt without `{lang}` gets it added (after a slash command as its argument, else on a line `Chat language: <code>`); without one, or with a wrong word (and a warning), the chat is in English. A Claude account, as in `acme-task 42 ru claude-work`, starts instead of `AGENT` for that task: any `claude-<name>` command of your shell, a generated account or a function of your own; an unknown one is refused before anything is created. The agent starts in the tmux window `agent` (added when the layout has none); without `TMUX_WINDOWS` the command prints how to start it. Title, body and comments of the issue never reach a command line. The command always leads back into the task: an open one is opened again (a missing session or agent is started, an agent that runs gets no keys, and inside tmux it switches there), and a removed one comes back from its branch, the local one (moved fast-forward to `origin`'s), the one on `origin`, or a new one from the base. The number or URL of your own PR leads into the task of its head branch, also of a branch made by hand. Somebody else's PR, and the open PRs of others that close the issue (as one set, with a warning that the task is already being done; linked PRs of other repos are only named, and the comments of each linked PR are checked like those of a PR; open PRs that only mention the issue are named and left out), get a review in a worktree, branch and session `review-<n>` from the PR's head. The command installs, copies and runs nothing there, not even a git hook; git hooks stay off in the review folder through its own git config, for any shell or editor (for this the command turns on `extensions.worktreeConfig` in the project's local repo config once, and refuses a main repo that sets `core.bare` or `core.worktree`); the branch has no upstream, and the agent is told to only read the code. Open PRs of others that only mention the issue ("Part of #42", as a chain of PRs often does) don't tell whether you want their review or a task of your own: nothing is created, and the command names them with what to type for each. `acme-task 42 --review` reviews the open PRs of others that close or mention the issue as one set, in the `review-<n>` of the lowest number, and gives the agent the issue too; `acme-task 42 --own` starts a task of your own, whatever PRs there are. The review of an issue's PRs keeps the issue and the PRs in the git config of its own worktree (`dev.review*`), so `acme-task 42`, with or without `--review`, goes back to it, also when its first PR was merged meanwhile; with `--review` PRs that came since join, and an agent that runs there gets no keys, so the command names those it was not told of. When none of its PRs is among the references that were read, the command names the review and starts nothing. When one of the PRs has another review folder, `--review` starts nothing and says how to go on there or remove it (without `--review` this holds for several closing PRs). An open task of the issue is opened again before all this, unless you give `--review`; a removed one also comes back without a question when your own open PR closes the issue or is on `issue-42`, or that branch is still local. GitHub's latest 100 references to the issue are read; how many older ones there are is said. Claude (`claude` or a `claude-<name>` account) starts there with `--setting-sources user`: only your own and the managed settings load, never the PR's `.claude/settings*.json`, so its project hooks don't run. Not taken, and named, with nothing changed: a merged or closed PR, an open PR of someone else on the task's branch, a local branch that has diverged from `origin`'s, or an `origin` that cannot be asked. A stale `origin/issue-<n>` that `origin` no longer has is dropped. Words that are no number, as in `acme-task add a CSV export`, are a task in words: the agent starts in the current terminal, in the main repo, writes the issue with you, and after your yes creates it and runs `acme-task <number>` in the language you talked in and with the Claude account you gave (named in its prompt like a language without `{lang}`, else on a line `Claude account: claude-<name>`); the words reach it as one argument; the command makes and runs nothing in the main repo, and the agent is told to change no file there. A `claude-<name>` word in them is taken as the account, and words whose first word is a number or the address of an issue are read as that issue. Without any words the command only shows its usage. Each case has its default prompt. A `CLAUDE_TASK_PROMPT` that is a slash command serves all three (an orchestrator tells them apart); any other replaces only the task's, and the review and the task in words keep their defaults. `acme-task-clean [--dry-run] [--yes]` removes, after one question, the worktree, session and local branch of every task whose PR is merged (also squash-merged; a last commit of the PR that is not local is fetched from the PR's ref), and names each task it keeps with the reason: uncommitted or untracked files, commits not in the merged PR, no merged PR, a merged PR whose last commit `origin` does not have or that could not be fetched from `origin`, or the session it runs in. It removes the same way every review `review-<n>` whose PR is merged or closed, that of an issue's PRs when all of them are (commits in a review are not compared with the PR's; a `WT_BEFORE_DONE` of yours that fails still stops the removal), and keeps a review whose PR, or one of whose PRs, is open, that of an issue's PRs when they are not recorded, one with uncommitted or untracked files, or the one it runs in. Without an answer from GitHub it removes nothing. The branch on GitHub stays; `acme-task` for that issue then names the merged PR and opens nothing. `.task/` goes with the worktree, so what must last belongs in the PR, an issue or the docs.
+- **Servers with ports.** `acme-app` kills whatever listens on the port (with its parent processes) before starting, so another worktree's server is replaced. Ctrl-C stops the whole process tree. `dev run app` is the careful one (above).
+- **Worktrees.** A new one gets a copy of `WT_ENV_FILES`, runs `WT_INSTALL`, and has a tmux session laid out by `TMUX_WINDOWS`. It goes next to the repo as `acme-<branch>`, or to `WT_DIR` (for all projects; `PROJECT_1_WT_DIR` for one). `{repo}` in it stands for the path of the repo: `WT_DIR="{repo}.worktrees"` gives `~/projects/acme.worktrees/<branch>`. In a folder without `{repo}`, which several projects may share, they are called `acme-<branch>`. Worktrees from before the setting stay where they are and are still found.
+- **Hooks.** Commands of your own that run in the worktree, with `WT_PROJECT`, `WT_BRANCH`, `WT_PATH` and `WT_REPO` set. `WT_AFTER_NEW` runs after a worktree was made and installed (a failure stops before the session), `WT_BEFORE_DONE` before one is removed (a failure stops the removal). `PROJECT_1_WT_STOP` runs after `WT_BEFORE_DONE` and stops what still runs from that worktree, such as containers; its failure stops the removal too. The first two are for all projects, also for the repositories in a project's `DIR`; a repository of no project has no hooks.
+- **Task prompt.** In `CLAUDE_TASK_PROMPT`, `{url}` stands for the issue and `{lang}` for the language. A slash command serves tasks, reviews and tasks in words; any other prompt replaces only the task's.
 - **Modifiers.**
-  - `PRETEST` runs before the app, api, test, storybook, install and reinstall commands (not e2e) and before `WT_INSTALL` in `wt-new`; a failure aborts the command (e.g. a malware scan).
+  - `PRETEST` runs before the app, api, test, storybook, install and reinstall commands (not e2e) and before `WT_INSTALL` in a new worktree; a failure aborts the command (e.g. a malware scan).
   - `ENV` passes project-only variables.
   - `DIR` + `GIT_EMAIL` sets the git email for every repo under a directory.
 
@@ -488,6 +516,7 @@ To restore, copy the files back and re-run `install.sh`.
 install.sh, check.sh, uninstall.sh   install, verify, remove
 config.example.sh, .secrets.example  templates for ~/.config/dotfiles/config.sh and .secrets
 lib/dotfiles.sh                      config loading and module helpers (shared)
+lib/dev/                             the parts of tools/dev (tasks, reviews, worktrees)
 lib/omarchy.sh                       include lines, LazyVim extras, git settings and layout choice
                                      on Omarchy
 lib/install/*.sh                     install phases: config, backup, deps, omarchy-withdraw,
@@ -498,7 +527,7 @@ tmux/                                .tmux.conf + optional includes (Cyrillic, F
 terminal/ghostty/                    Ghostty config + optional Cyrillic include
 prompt/                              Starship config
 git/                                 gitconfig template, global ignore
-tools/                               AeroSpace, HyprMac, wm (switches between them), sesh, vpn,
+tools/                               dev, AeroSpace, HyprMac, wm (switches between them), sesh, vpn,
                                      Claude status line and bell hook
 omarchy/                             what is loaded into Omarchy's bash, tmux, Neovim and Hyprland,
                                      UA-RU layout for XKB

@@ -99,6 +99,8 @@ if [ "$TPM_FRESH" = true ] && [ -x "$TPM_DIR/bin/install_plugins" ] && have tmux
 fi
 
 # Custom scripts (~/bin/)
+# dev needs no module: it works for any repository, also without settings
+link_file "$DOTFILES_DIR/tools/dev" "$HOME/bin/dev"
 link_if vpn "$DOTFILES_DIR/tools/vpn" "$HOME/bin/vpn"
 # wm switches between the two window managers. It exists only in comparison
 # mode, when both are enabled; with one window manager there is nothing to switch

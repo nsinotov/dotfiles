@@ -23,7 +23,7 @@ if [ ! -e /.dockerenv ] && [ "${GITHUB_ACTIONS:-}:${RUNNER_ENVIRONMENT:-}" != tr
   exit 1
 fi
 
-PARTS="resolve settings new repeat ls rm keeps commits finished review task agent sets old bare run servers"
+PARTS="resolve settings new repeat ls rm keeps commits finished review task agent sets plain tab old bare run servers"
 
 # Start from an empty environment: a setting of the real shell must not reach dev
 if [ -z "${DEV_TEST_CLEAN:-}" ]; then
@@ -63,7 +63,8 @@ cleanup() {
   for pid in $(jobs -rp); do kill "$pid" 2> /dev/null || true; done
   # By its path, so this can never be the user's server
   tmux -S "$TMP/t/tmux-$(id -u)/default" kill-server 2> /dev/null || true
-  rm -rf "$TMP"
+  # A shell of its windows may still write its history while it ends
+  rm -rf "$TMP" 2> /dev/null || { sleep 1 && rm -rf "$TMP"; }
 }
 trap cleanup EXIT
 
@@ -104,7 +105,7 @@ PROJECT_1_WT_ENV_FILES=".env conf/local.env"
 PROJECT_1_WT_INSTALL='echo "npm noise"; echo installed >> ~/hooks.log; test ! -e ~/install-fails'
 PROJECT_1_PRETEST="test ! -e ~/pretest-fails"
 PROJECT_1_WT_STOP='echo "stop $WT_BRANCH" >> ~/hooks.log; test ! -e ~/stop-fails'
-PROJECT_1_TMUX_WINDOWS="shell:3:tiled agent:1"
+PROJECT_1_TMUX_WINDOWS="shell:3:main-vertical agent:1"
 PROJECT_2_NAME=lab
 PROJECT_2_DIR="$HOME/lab"
 TMUX_SESSION_WINDOWS="one:1 two:1"
@@ -336,6 +337,7 @@ part_settings() {
 after acme|a/b|$ACME.worktrees/a-b|$ACME|$ACME.worktrees/a-b" "the hooks of a project"
   is "$(tmux list-windows -t =acme-a-b -F '#{window_name}:#{window_panes}:#{window_active}' | xargs)" "shell:3:1 agent:1:0" "its windows"
   is "$(tmux list-panes -t =acme-a-b:=shell -F '#{pane_active}' | xargs)" "1 0 0" "its first pane"
+  is "$(tmux list-panes -t =acme-a-b:=shell -F '#{pane_left}' | grep -cx 0)" 1 "the panes on the left in the layout main-vertical"
   pass "a project's own repository: all its settings"
 
   : > "$HOME/hooks.log"
@@ -901,7 +903,11 @@ agent_got() { cat "$HOME/agents/$(ls -t "$HOME/agents" | head -n 1)"; }
 end_agent() {
   local n
   tmux send-keys -t "=$1:=agent" C-c
-  for n in $(seq 50); do [ "$(tmux display-message -p -t "=$1:=agent" '#{pane_current_command}')" != sh ] || return 0; sleep 0.1; done
+  for n in $(seq 50); do
+    # /bin/sh is bash on macOS
+    case "$(tmux display-message -p -t "=$1:=agent" '#{pane_current_command}')" in sh | bash) return 0 ;; esac
+    sleep 0.1
+  done
   die "the agent of $1 does not end"
 }
 
@@ -1021,7 +1027,7 @@ part_agent() {
   cat > "$TMP/gh/tmux" << TMUX
 #!/bin/sh
 case "\$1" in switch-client | attach*) echo "\$*" >> "$TMP/moved"; exit 0 ;; esac
-PATH="\${PATH#*:}" exec tmux "\$@"
+exec "$(command -v tmux)" "\$@"
 TMUX
   chmod +x "$TMP/gh/tmux"
   tmux new-session -d -s user -c "$TOOL"
@@ -1100,6 +1106,16 @@ part_sets() {
   fails 4 "Two open reviews have these PRs" "$ACME" review 61 64
   git -C "$ACME" worktree remove --force "$wt/review-70"
   git -C "$ACME" branch -q -D review-70
+  # Two calls at once whose sets share a PR: one makes the review, the other joins
+  # it. A slow origin holds the first one between its look and its mark
+  for n in 71 72 73; do pull Acme/core "$n"; done
+  printf '#!/bin/sh\ncase "$*" in *ls-remote*) sleep 1 ;; esac\nexec "%s" "$@"\n' "$(command -v git)" > "$TMP/gh/git"
+  chmod +x "$TMP/gh/git"
+  (cd "$ACME" && dev review 71 72 --json > "$TMP/same.1" 2> "$TMP/same.1.err" < /dev/null) &
+  (cd "$ACME" && dev review 72 73 --json > "$TMP/same.2" 2> "$TMP/same.2.err" < /dev/null) &
+  for n in $(jobs -p); do wait "$n" || die "one of two overlapping reviews failed: $(cat "$TMP"/same.*.err)"; done
+  is "$(cat "$TMP"/same.? | jq -s -c '[(map(.branch) | unique | length), (map(.created) | sort)]')" "[1,[false,true]]" "two overlapping reviews at once"
+  rm "$TMP/gh/git" "$TMP"/same.*
   pass "several PRs are one review, which is found again, grows, and is never mixed with another"
 
   # An issue stands for the PRs of others that close or mention it
@@ -1134,6 +1150,64 @@ part_sets() {
   ok "$ACME" ls
   case "$OUT" in *"review-64	"*prs-unknown*) ;; *) die "ls does not name a damaged mark" ;; esac
   pass "an issue: its PRs are one review, also for three calls at once; outsiders stop it, bots don't"
+}
+
+# Every command in a repository that no project knows
+part_plain() {
+  local wt="$SOLO.worktrees"
+  issue jane/solo 5
+  pull jane/solo 6
+  ok "$SOLO" task 5 --json
+  is "$(json '[.project, .branch, .path, .session, .agent] | map(tostring) | join(" ")')" "null issue-5 $wt/issue-5 solo-issue-5 started" "its task"
+  ok "$SOLO" review 6 --json
+  is "$(json '[.project, .branch, .path, .session, .agent] | map(tostring) | join(" ")')" "null review-6 $wt/review-6 solo-review-6 started" "its review"
+  is "$(git -C "$wt/review-6" log -1 --format=%s)" "PR 6" "the commit of its review"
+  ok "$SOLO" ls --json
+  is "$(json 'map(.branch) | sort | join(" ")')" "issue-5 review-6" "its worktrees"
+  # The address of an issue finds it only from inside, as nothing else knows where it is
+  ok "$wt/review-6" task https://github.com/jane/solo/issues/5
+  fails 3 "Any other one goes by its path" / task https://github.com/jane/solo/issues/5
+  merged issue-5 5 "$(git -C "$SOLO" rev-parse issue-5)"
+  echo '{"state": "CLOSED"}' > "$GH_DATA/pr-6.json"
+  ok "$SOLO" rm --finished --yes
+  gone "$wt/issue-5" "$SOLO" issue-5 "its merged task"
+  gone "$wt/review-6" "$SOLO" review-6 "its closed review"
+  is "$(hooks)" "" "the hooks of projects"
+  ok "$SOLO" run
+  case "$OUT:$ERR" in :*PROJECT_*) ;; *) die "dev run does not say how to give it commands" ;; esac
+  fails 3 PROJECT_ "$SOLO" run test
+  pass "a task, a review, ls, rm --finished; what needs settings says so"
+}
+
+part_tab() {
+  # offers <candidates> <words> — for the last of the words, in the shell function too
+  offers() {
+    local want="$1"
+    shift
+    ok "$ACME" complete "$@"
+    is "$(echo "$OUT" | xargs)" "$want" "Tab after dev $*"
+    # shellcheck disable=SC2016  # for the shell that runs it
+    is "$(cd "$ACME" && DOTFILES_DIR="$REPO" "$BASH" -c 'source "$DOTFILES_DIR/shell/aliases/dev.sh"; COMP_WORDS=(dev "$@") COMP_CWORD=$#; _dev_complete_bash; echo ${COMPREPLY[@]+"${COMPREPLY[@]}"}' _ "$@")" "$want" "Tab in bash after dev $*"
+  }
+  echo 'CLAUDE_ACCOUNT_1_NAME=work' >> "$CONFIG"
+  echo 'PROJECT_1_TEST=true' >> "$CONFIG"
+  ok "$ACME" new feature/a
+  ok "$TOOL" new other
+  offers "task review new ls rm run stop help" ""
+  offers "review rm run" r
+  offers "feature/a" rm ""
+  offers "other" rm -R tool ""
+  offers "acme core tool" new x -R ""
+  offers "claude claude-work" task 42 --agent c
+  offers "--lang --agent --any-author --new --repo --json --help" task --
+  offers "--finished --force" rm --f
+  offers "test" run ""
+  offers "main" new x --from m
+  offers "" task ""
+  offers "" nosuch ""
+  offers "" rm -R nosuch ""
+  is "$(cd "$TMP" && mkdir -p one/two && cd one && DOTFILES_DIR="$REPO" "$BASH" -c 'source "$DOTFILES_DIR/shell/aliases/dev.sh"; COMP_WORDS=(dev ls -R ./t) COMP_CWORD=3; _dev_complete_bash; echo "${COMPREPLY[@]}"')" "./two" "folders after a dot"
+  pass "commands, options, projects, branches; nothing where nothing is known"
 }
 
 # The words of the deprecated <project>-task; that its answers and those of the other
@@ -1185,6 +1259,15 @@ part_old() {
     refuses "letters, digits, _ and -" 42 "$value"
   done
   refuses "No command claude-nosuch" 42 claude-nosuch
+  # A prompt without {lang} gets the language on a line of its own, and a slash
+  # command as its argument
+  for value in 'Plan {url}|Plan %s\nChat language: ru' '/plan {url}|/plan %s ru'; do
+    echo "CLAUDE_TASK_PROMPT='${value%|*}'" >> "$CONFIG"
+    ok "$ACME" old acme task 42 ru
+    # shellcheck disable=SC2059  # the format of the table above
+    case "$ERR" in *"claude '$(printf "${value#*|}" "$url/issues/42")'") ;; *) die "the prompt ${value%|*} does not get the language" ;; esac
+  done
+  echo "CLAUDE_TASK_PROMPT='Plan {url} {lang}'" >> "$CONFIG"
   # A second word of one kind creates nothing
   refuses "Only one claude-<account>: claude-work, claude-dated" 42 claude-work claude-dated
   refuses "Only one <language>: ru, ua" 42 ru ua
@@ -1227,6 +1310,11 @@ part_old() {
   echo "CLAUDE_TASK_PROMPT='/flow {url} {lang}'" >> "$CONFIG"
   ok "$ACME" old acme task claude-work add an export
   is "$(agent_got | sed -n 3p)" "/flow add an export  claude-work" "the words of a slash command"
+  # Before install.sh has made the link of dev, its agent still finds it
+  sed -i.bak '/^CLAUDE_TASK_PROMPT=/d' "$CONFIG"
+  rm "$HOME"/agents/* "$HOME/bin/dev"
+  (cd "$ACME" && "$REPO/tools/dev" old acme task add an export < /dev/null > /dev/null 2>&1) || die "a task in words fails without the link of dev"
+  case "$(agent_got)" in *"start it: '$REPO/tools/dev' task <number> -R"*) ;; *) die "the agent got: $(agent_got)" ;; esac
   pass "a task in words: unchanged, one argument, nothing made"
 }
 

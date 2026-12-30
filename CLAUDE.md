@@ -26,7 +26,8 @@ You are a developer environment consultant for this dotfiles repository. You hav
 | WM switch | `tools/wm` | Comparison mode only: linked to `~/bin` when both `aerospace` and `hyprmac` are enabled, which is the exception (normally one window manager is listed and `wm` does not exist). `wm` with `status`, `aerospace`, `hyprmac`, `toggle` or `off`; only one may run |
 | VPN | `tools/vpn` | OpenVPN manager: up, down, reconnect, status, log, fix, menu. Log/PID in `~/.local/state/vpn` (owner-only) |
 | Aliases | `shell/aliases/` | git, media (module `media`), tmux (`tmux-session`, module `tmux`), `dotfiles` |
-| Project commands | `~/.aliases.d/project-*.sh` (generated) | Per `PROJECT_<N>_*`: app, api, stop, test, e2e, storybook, install, reinstall, wt-new/done/ls; with `WT_REPO` also `task <issue> [<language>] [claude-<account>] [--review\|--own]` (checks the issue or PR with `gh`, `wt-new issue-<n>`, opens the task again, or a read-only `review-<n>` worktree for somebody else's PR or, with `--review`, for the open PRs of others that close or mention the issue; PRs that only mention it create nothing without `--review` or `--own`; such a review is marked in the git config of its worktree, `dev.review*`, and found again by it; starts the given account or `PROJECT_<N>_AGENT` with `CLAUDE_TASK_PROMPT` in the tmux window `agent`; words instead of a number start the agent in the main repo to write the issue first) and `task-clean` (removes tasks whose PR is merged, through `wt-done`); both are thin wrappers of `shell/aliases/tasks.sh` |
+| dev | `tools/dev`, `lib/dev/` | Tasks, reviews and worktrees of any repository, and its app and tests: `dev help [<command>]` has the rules. Linked to `~/bin` without a module. Reads `config.sh` at each call, so settings need no `install.sh`. Completion in `shell/aliases/dev.sh` |
+| Project commands | `~/.aliases.d/project-*.sh` (generated) | Per `PROJECT_<N>_*`: app, api, stop, test, e2e, storybook, install, reinstall. With `WT_REPO` also the deprecated wt-new, wt-done, wt-ls, task and task-clean, which only call `dev old` (`shell/aliases/tasks.sh`, `lib/dev/old.sh`) and hold the path of the repo in single quotes, by which the agent plugin finds them |
 | Claude accounts | `~/.aliases.d/claude-accounts.sh` (generated) | Per `CLAUDE_ACCOUNT_<N>_*`: `ENV`, `SECRET_ENV` (read at runtime), `PRE_CMD`, `LINK_HOME`; `claude()` runs `CLAUDE_DEFAULT_ACCOUNT` |
 | Claude status line | `tools/claude-statusline.sh` | Added to each account's `settings.json` by `install.sh` (`CLAUDE_STATUSLINE=false` opts out) |
 | Claude bell | `tools/claude-bell.sh` | Added by `install.sh` as a `Stop` and a `Notification` hook to each account's `settings.json`, next to the user's own hooks (`CLAUDE_BELL=false` removes it). Rings the terminal bell when Claude finishes a turn or waits; silent while background work will wake Claude up (then the idle reminder rings a minute later). Checked by `test/claude-bell.sh` |
@@ -41,7 +42,7 @@ Cross-tool integrations to be aware of:
 - **Starship** overrides the Oh My Zsh prompt theme
 - **sesh + zoxide** power `prefix+t` inside tmux (zoxide is also initialised in `shell/.zshrc`)
 - **Claude bell + tmux.** The hook's bell marks the tmux window; `status-right` lists every session with a marked window, so a waiting agent is visible from any session. Visiting the window clears the mark
-- **tmux-resurrect auto-save.** `tmux-session`, `*-wt-new`, and `*-wt-done` save silently, so `prefix+S` is rarely needed
+- **tmux-resurrect auto-save.** `tmux-session` and the commands of `dev` that open or close a session save silently, so `prefix+S` is rarely needed
 - **keyboard-ua-ru** adds Cyrillic bindings only to the enabled tmux, Ghostty and nvim modules
 
 ## Answering Questions

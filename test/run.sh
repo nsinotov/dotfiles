@@ -119,6 +119,7 @@ for pair in \
   ".config/git/ignore:git/.gitignore" \
   ".config/sesh/sesh.toml:tools/sesh.toml" \
   ".config/ghostty/config:terminal/ghostty/config" \
+  "bin/dev:tools/dev" \
   "bin/vpn:tools/vpn"; do
   dst="$HOME/${pair%%:*}" src="$REPO/${pair#*:}"
   [ "$(readlink "$dst")" = "$src" ] || die "$dst does not link to $src"
@@ -303,11 +304,32 @@ wt_root="$HOME/projects"
 git init -q "$wt_root/acme-core"
 git -C "$wt_root/acme-core" commit -q --allow-empty -m init
 git -C "$wt_root/acme-core" worktree add "$wt_root/acme-feature-login" -b feature/login > /dev/null 2>&1
-# Not named acme-<name>, so wt-done cannot address it and wt-ls must skip it
+# Not named acme-<name>, as one made by hand: wt-done finds it by its branch
 git -C "$wt_root/acme-core" worktree add "$wt_root/elsewhere" -b other > /dev/null 2>&1
 wt_names="$(zsh -i -c acme-wt-ls 2>/dev/null)"
-[ "$wt_names" = "feature-login" ] || die "wt-ls printed: $wt_names"
-pass "only worktrees named acme-<name>, without the main repo"
+[ "$wt_names" = "$(printf 'feature-login\nother')" ] || die "wt-ls printed: $wt_names"
+pass "the worktrees of the project, without the main repo"
+
+step "dev, its completion, and a removal that keeps what is not saved, in zsh"
+cd "$wt_root/elsewhere"
+[ "$(zsh -i -c 'dev ls --json' 2>/dev/null | jq -r 'map(.branch) | sort | join(" ")')" = "feature/login other" ] ||
+  die "dev ls does not list the worktrees of the repository it runs in"
+cd "$HOME"
+[ "$(zsh -i -c 'print -r -- $_comps[dev]' 2>/dev/null)" = _dev_complete_zsh ] || die "dev has no completion in zsh"
+# offered <words> — what the Tab key gets for the last of them, without the zsh around it
+offered() {
+  zsh -i -c 'compadd() { shift; print -r -- "$@"; }; words=("$@"); CURRENT=$#; _dev_complete_zsh' _ "$@" 2>/dev/null | xargs
+}
+[ "$(offered dev r)" = "review rm run" ] || die "completion of dev r: $(offered dev r)"
+[ "$(offered dev rm -R acme '')" = "feature/login other" ] || die "completion of dev rm: $(offered dev rm -R acme '')"
+echo work > "$wt_root/elsewhere/notes"
+if done_out="$(zsh -i -c 'acme-wt-done other' 2>&1)"; then die "wt-done removed a file that is nowhere else"; fi
+grep -q -- --force <<< "$done_out" || die "wt-done does not say how to go on: $done_out"
+[ -e "$wt_root/elsewhere/notes" ] || die "wt-done removed a file that is nowhere else"
+[ "$(zsh -i -c 'cd "$1" && acme-wt-done --force other > /dev/null 2>&1; pwd' _ "$wt_root/elsewhere" 2>/dev/null)" = "$wt_root/acme-core" ] ||
+  die "wt-done leaves the shell in a removed folder"
+[ ! -e "$wt_root/elsewhere" ] || die "wt-done --force kept the worktree"
+pass "dev is on PATH, Tab offers its words, wt-done asks for --force"
 
 step "wt-new checks out a branch that already exists locally"
 git init -q --bare "$wt_root/origin.git"

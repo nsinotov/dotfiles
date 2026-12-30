@@ -63,6 +63,8 @@ source "$DEV_ROOT/lib/dev/task.sh"
 source "$DEV_ROOT/lib/dev/old.sh"
 # shellcheck source=lib/dev/run.sh
 source "$DEV_ROOT/lib/dev/run.sh"
+# shellcheck source=lib/dev/complete.sh
+source "$DEV_ROOT/lib/dev/complete.sh"
 # shellcheck source=lib/dev/help.sh
 source "$DEV_ROOT/lib/dev/help.sh"
 
@@ -72,7 +74,7 @@ case "$DEV_COMMAND" in
   -h | --help) DEV_COMMAND=help ;;
 esac
 for dev_arg in "$@"; do
-  [ "$DEV_COMMAND" != old ] || break # its words may be anything
+  case "$DEV_COMMAND" in old | complete) break ;; esac # their words may be anything
   case "$dev_arg" in
     --) break ;;
     -h | --help)
@@ -96,7 +98,7 @@ case "$DEV_COMMAND" in
     dev_environment
     dev_cmd_old "$@"
     ;;
-  ls | stop)
+  ls | stop | complete)
     dev_load
     dev_environment
     "dev_cmd_$DEV_COMMAND" "$@"

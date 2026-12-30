@@ -64,11 +64,13 @@ dev_add() {
 # only the task's, so that the other two keep the defaults that tell the agent to
 # run nothing and to change no file
 dev_prompt() {
-  local lang='Talk to me in the language whose code is "{lang}", in English when it is empty.' template
+  local lang='Talk to me in the language whose code is "{lang}", in English when it is empty.' template dev=dev
+  # An old name works before install.sh has made the link of dev
+  command -v dev > /dev/null 2>&1 || dev="$(dev_quote "$DEV_ROOT/tools/dev")"
   case "$1" in
     task) template="Read the GitHub issue {url} and the code it concerns. Ask me about anything unclear, then write a plan and wait for my approval before you change anything. $lang" ;;
     review) template="Review the GitHub pull request {url} (several are one set; an issue among them says what they are for). Its code is here only to be read: install, build and run nothing. Tell me what it does, how it works and what is risky, and post nothing on GitHub without my approval. $lang" ;;
-    words) template="This is a task in my words: {url}. Write a short GitHub issue for it, in my terms and adding nothing, show me its title and body, and wait for my yes. Then create it with gh issue create and start it: dev task <number> -R $(dev_quote "$(dev_repo_word)"). Add --lang with the code of the language we talk in (not for English), and --agent with the name in the line \"Claude account:\", if there is one. Change no file here. Talk to me in the language of my words." ;;
+    words) template="This is a task in my words: {url}. Write a short GitHub issue for it, in my terms and adding nothing, show me its title and body, and wait for my yes. Then create it with gh issue create and start it: $dev task <number> -R $(dev_quote "$(dev_repo_word)"). Add --lang with the code of the language we talk in (not for English), and --agent with the name in the line \"Claude account:\", if there is one. Change no file here. Talk to me in the language of my words." ;;
   esac
   case "$1:${CLAUDE_TASK_PROMPT:-}" in
     *: | review:[!/]* | words:[!/]*) ;;
