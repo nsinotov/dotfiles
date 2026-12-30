@@ -189,7 +189,7 @@ Usage: dev run <name> [--force] [-R <repo>] [-- args]
 Run a command of the project, or list those it has: name, port, command, tabs between.
 They are settings of config.sh: PROJECT_<N>_APP, _API, _TEST, _E2E, _STORYBOOK, _INSTALL
 and _REINSTALL, in the project whose WT_REPO is this repository. Nothing is guessed from
-the repository's files.
+the repository's files. They run in bash, which has no functions or aliases of your shell.
 
 It runs at the top of the current worktree, or of the one -R names by its path; from
 elsewhere in the main checkout. PRETEST goes first, but not for e2e, and its failure

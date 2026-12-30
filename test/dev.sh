@@ -445,7 +445,18 @@ part_new() {
   rm "$HOME/after-fails"
   ok "$ACME" new gated --json
   is "$(json '[.install, .created, .session] | map(tostring) | join(" ")')" "failed false acme-gated" "a failed install only warns"
-  pass "PRETEST stops before the install, WT_AFTER_NEW before the session, the install warns"
+  # A function that only the user's interactive shell has, as nvm is one
+  rm "$HOME/install-fails"
+  echo 'use_node() { echo "node for $WT_BRANCH in $PWD" >> ~/hooks.log; [ "$1" = 20 ]; }' > "$HOME/.bashrc"
+  sed -i.bak 's/^PROJECT_1_WT_INSTALL=.*/PROJECT_1_WT_INSTALL="use_node 20 \&\& echo installed >> ~\/hooks.log"/' "$CONFIG"
+  : > "$HOME/hooks.log"
+  SHELL="$BASH" ok "$ACME" new function --json
+  is "$(json .install):$(hooks | head -n 2)" "ok:node for function in $ACME.worktrees/function
+installed" "an install by a function"
+  sed -i.bak 's/use_node 20/use_node 18/' "$CONFIG"
+  SHELL="$BASH" ok "$ACME" new function-fails --json
+  is "$(json .install)" failed "an install by a function that fails"
+  pass "PRETEST stops before the install, WT_AFTER_NEW before the session, the install warns, also as a function"
 }
 
 part_repeat() {

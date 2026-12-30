@@ -57,12 +57,20 @@ dev_target() {
 # ----
 # dev_hook <branch> <worktree> <command> — run a command of config.sh in the
 # worktree, with the names WT_AFTER_NEW, WT_BEFORE_DONE and WT_STOP get. It is
-# shell code of the user, so it runs without the strict mode; its output is a message
+# shell code of the user, so it runs without the strict mode; its output is a message.
+# One that begins with a name bash does not know (nvm use && yarn) is a function of
+# the user's interactive shell and runs there
 dev_hook() {
+  local first
+  read -r first _ <<< "$3"
   (
     set +u +o pipefail
     cd "$2" || exit 1
     export WT_PROJECT="$S_NAME" WT_BRANCH="$1" WT_PATH="$2" WT_REPO="$S_REPO"
+    case "$first" in
+      '' | *[!A-Za-z0-9_-]*) ;;
+      *) type "$first" > /dev/null 2>&1 || exec "$(dev_shell here)" -ic "$3" < /dev/null ;;
+    esac
     eval "$3"
   ) >&2
 }
