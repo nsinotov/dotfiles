@@ -33,6 +33,9 @@
 #   PROJECT_<N>_WT_BRANCH     Base branch for wt-new (default: main).
 #   PROJECT_<N>_WT_ENV_FILES  Files copied from the main repo into new worktrees.
 #   PROJECT_<N>_WT_INSTALL    Dependency install run in new worktrees.
+#   PROJECT_<N>_WT_STOP       Stops what runs from a worktree (servers, containers)
+#                             before wt-done removes it, after WT_BEFORE_DONE and
+#                             with the same variables; a failure stops the removal.
 #   PROJECT_<N>_TMUX_WINDOWS  "name:panes[:layout] ..." — wt-new opens a tmux
 #                             session <name>-<branch> (module: tmux).
 #   PROJECT_<N>_AGENT         What <name>-task starts (default: claude), with

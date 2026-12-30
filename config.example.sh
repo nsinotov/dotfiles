@@ -139,6 +139,8 @@ DOTFILES_MODULES="zsh git cli tmux nvim starship sesh ghostty aerospace"
 # PROJECT_1_WT_BRANCH=main
 # PROJECT_1_WT_ENV_FILES=".env apps/web/.env"
 # PROJECT_1_WT_INSTALL="yarn"
+# PROJECT_1_WT_STOP="yarn stop"                  # run in a worktree before acme-wt-done removes it
+#                                                # (a failure stops the removal)
 # PROJECT_1_TMUX_WINDOWS="bash:4:tiled agent:1 code:1"
 # PROJECT_1_AGENT=claude-work                    # what <name>-task starts (default: claude);
 #                                                # <name>-task <issue> ru claude-<account> starts another one

@@ -491,6 +491,7 @@ mkdir -p "$HOME/.local/bin" "$HOME/bin" "$HOME/path-a" "$HOME/path-b" "$HOME/.co
 cat >> "$HOME/.config/dotfiles/config.sh" <<'CONFIG'
 PROJECT_1_WT_REPO="$HOME/acme/core"
 PROJECT_1_WT_INSTALL="touch installed"
+PROJECT_1_WT_STOP='echo "stop $WT_PROJECT $WT_BRANCH $WT_PATH $WT_REPO $PWD" >> ~/wt-hooks.log && test ! -e ~/wt-stop-fails'
 PROJECT_1_TMUX_WINDOWS="bash:2:tiled code:1"
 PROJECT_1_APP="echo \"it's the app\""
 PROJECT_1_AGENT=ci-agent
@@ -640,11 +641,21 @@ grep -q 'WT_BEFORE_DONE failed' "$LOG" || die "wt-done does not say that WT_BEFO
 [ -d "$HOME/acme/acme-demo" ] || die "wt-done removed the worktree after WT_BEFORE_DONE failed"
 git -C "$HOME/acme/core" rev-parse -q --verify demo > /dev/null || die "wt-done removed the branch after WT_BEFORE_DONE failed"
 tmux has-session -t =acme-demo 2> /dev/null || die "wt-done closed the session after WT_BEFORE_DONE failed"
+if grep -q '^stop ' "$HOME/wt-hooks.log"; then die "WT_STOP ran although WT_BEFORE_DONE failed"; fi
 rm "$HOME/before-done-fails"
+# So does a failing command that stops what runs from the worktree
+touch "$HOME/wt-stop-fails"
+if in_bash "acme-wt-done demo" > "$LOG" 2>&1; then die "wt-done went on after WT_STOP failed"; fi
+grep -q 'WT_STOP failed' "$LOG" || die "wt-done does not say that WT_STOP failed"
+[ -d "$HOME/acme/acme-demo" ] || die "wt-done removed the worktree after WT_STOP failed"
+git -C "$HOME/acme/core" rev-parse -q --verify demo > /dev/null || die "wt-done removed the branch after WT_STOP failed"
+tmux has-session -t =acme-demo 2> /dev/null || die "wt-done closed the session after WT_STOP failed"
+rm "$HOME/wt-stop-fails"
 : > "$HOME/wt-hooks.log"
 in_bash "acme-wt-done demo" > "$LOG" 2>&1 || die "wt-done failed"
-[ "$(cat "$HOME/wt-hooks.log")" = "before acme demo $HOME/acme/acme-demo $HOME/acme/core $HOME/acme/acme-demo" ] ||
-  die "WT_BEFORE_DONE did not run once in the worktree: $(cat "$HOME/wt-hooks.log")"
+[ "$(cat "$HOME/wt-hooks.log")" = "before acme demo $HOME/acme/acme-demo $HOME/acme/core $HOME/acme/acme-demo
+stop acme demo $HOME/acme/acme-demo $HOME/acme/core $HOME/acme/acme-demo" ] ||
+  die "WT_BEFORE_DONE and then WT_STOP did not run once in the worktree: $(cat "$HOME/wt-hooks.log")"
 [ ! -e "$HOME/acme/acme-demo" ] || die "wt-done left the worktree"
 if git -C "$HOME/acme/core" rev-parse -q --verify demo > /dev/null; then die "wt-done left the branch"; fi
 if tmux has-session -t =acme-demo 2> /dev/null; then die "wt-done left the session"; fi
@@ -697,7 +708,7 @@ mv "$HOME/acme/core.away" "$HOME/acme/core"
 : > "$HOME/wt-hooks.log"
 if in_bash "acme-wt-done nosuch" > "$LOG" 2>&1; then die "wt-done succeeded although it removed nothing"; fi
 grep -q 'Nothing to clean up' "$LOG" || die "wt-done does not say that nothing was removed"
-[ ! -s "$HOME/wt-hooks.log" ] || die "WT_BEFORE_DONE ran without a worktree"
+[ ! -s "$HOME/wt-hooks.log" ] || die "WT_BEFORE_DONE or WT_STOP ran without a worktree"
 pass "a session with a longer name stays; a missing main repo, a folder inside another repo, or nothing removed stops it"
 
 step "Task: what stops it leaves nothing behind"
