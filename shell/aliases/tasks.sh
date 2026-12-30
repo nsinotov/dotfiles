@@ -32,6 +32,38 @@ _task_is_lang() {
 }
 
 # ----
+# _task_number <word> — set n to the number of an issue or PR in the word: 42,
+# #42, or its address with any tail (/files, #discussion_r5, ?w=1), whose repo,
+# as host/owner/repo in lower case, goes to address. Both stay empty for a word
+# that is none; status 1 for an address of GitHub that is not one of those
+_task_number() {
+  local low
+  n="" address=""
+  # A sentence in quotes is a task in words, whatever it starts with
+  case "$1" in *[[:space:]]*) return 0 ;; esac
+  low="$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')"
+  low="${low#http://}"
+  low="${low#https://}"
+  low="${low#www.}"
+  case "$low" in
+    */issues/[0-9]* | */pull/[0-9]*)
+      address="${low%%/issues/[0-9]*}"
+      address="${address%%/pull/[0-9]*}"
+      n="${low#"$address"/*/}"
+      n="${n%%[/?#]*}"
+      ;;
+    *) n="${low#\#}" ;;
+  esac
+  case "$n" in
+    '' | *[!0-9]*) n="" address="" ;;
+    *) return 0 ;;
+  esac
+  case "$low" in
+    github.com/*) return 1 ;;
+  esac
+}
+
+# ----
 # _task_me <repo> — set me to the login gh is signed in with, unless it is set
 _task_me() {
   [ -n "$me" ] && return 0
@@ -132,6 +164,39 @@ _task_agent() {
   tmux send-keys -t "$pane" Enter
   # In a window with several panes the last one made has the cursor
   tmux select-pane -t "$pane"
+}
+
+# ----
+# _task_mark <worktree> Issue|Prs|Told [<value>] — print, or set, what the
+# review of an issue's set of PRs keeps in the git config of its own worktree:
+# the issue, all PRs that were ever in the set, and those its agent was given.
+# Nothing is printed for a worktree without it. Numbers, separated by spaces
+_task_mark() {
+  if [ $# -gt 2 ]; then
+    git -C "$1" config --worktree "dev.review$2" "$3"
+  else
+    git -C "$1" config --worktree --get "dev.review$2" 2> /dev/null
+  fi
+}
+
+# ----
+# _task_marked <repo> <issue> — set marked to the branch and found to the
+# worktree of the open review of the issue's set; both empty without one
+_task_marked() {
+  local list line wt=""
+  marked="" found=""
+  list="$(git -C "$1" worktree list --porcelain)" || return 1
+  while IFS= read -r line; do
+    case "$line" in
+      "worktree "*) wt="${line#worktree }" ;;
+      "branch refs/heads/review-"*)
+        if [ "$(_task_mark "$wt" Issue)" = "$2" ]; then
+          marked="${line#branch refs/heads/}" found="$wt"
+          return 0
+        fi
+        ;;
+    esac
+  done <<< "$list"
 }
 
 # ----
@@ -307,11 +372,12 @@ _task_no_hooks() {
 # that runs gets no keys, and inside tmux it switches there. Else, unless that
 # folder or session exists already, <make> <worktree> <make args>... makes the
 # worktree. <tmux> is empty without a tmux layout: then the command that starts
-# the agent is printed
+# the agent is printed. For a review _task_start also sets set_issue, set_prs,
+# set_all and untold, see there
 _task_open() {
   local name="$1" project_dir="$2" agent_cmd="$3" use_tmux="$4" kind="$5" what="$6" url="$7" branch="$8" agent_prompt="$9"
   shift 9
-  local make="$1" found label=Task started="Agent started" note="" check=true session_name wt_path
+  local make="$1" found label=Task started="Agent started" note="" check=true session_name wt_path marked=""
   shift
   session_name="$name-${branch//\//-}"
   session_name="${session_name//./_}" # as tmux writes it
@@ -329,8 +395,14 @@ _task_open() {
     # One made before reviews had their own git config gets it now
     if [ "$kind" = review ]; then
       _task_no_hooks "$project_dir" "$found" || return 1
+      marked="$(_task_mark "$found" Issue)"
+      if [ -n "$marked" ] && [ "$marked" = "$set_issue" ]; then
+        _task_mark "$found" Prs "$set_all"
+      fi
     fi
     if [ -z "$use_tmux" ]; then
+      [ -z "$marked" ] || _task_mark "$found" Told "$set_prs"
+      [ -z "$untold" ] || printf '\nNew in this review: %s\n' "$untold"
       printf '\n%s has its worktree already.\nStart the agent in the worktree%s:\n  cd %s && %s %s\n' \
         "$what" "$note" "$(_task_quote "$found")" "$agent_cmd" "$(_task_quote "$agent_prompt")"
       return 0
@@ -341,10 +413,16 @@ _task_open() {
     fi
     _task_agent "$session_name" "$found" "$agent_cmd" "$agent_prompt" "$check"
     case $? in
-      0) _wt_log_green "$label opened again, agent started" "$what: $url" "tmux: $session_name, window agent" ;;
+      0)
+        [ -z "$marked" ] || _task_mark "$found" Told "$set_prs"
+        _wt_log_green "$label opened again, agent started" "$what: $url" "tmux: $session_name, window agent"
+        [ -z "$untold" ] || printf 'New in this review: %s\n' "$untold"
+        ;;
       2)
         _wt_log_green "$label opened again" "$what: $url" "tmux: $session_name, window agent" \
           "Something runs there already, so it got no keys"
+        [ -z "$untold" ] || _task_warn "The agent there was not told of: $untold" \
+          "Tell it, or end it and run this command again"
         ;;
       *) return 1 ;;
     esac
@@ -361,6 +439,11 @@ _task_open() {
     return 1
   fi
   "$make" "$wt_path" "$@" || return 1
+  if [ -n "$set_issue" ]; then
+    _task_mark "$wt_path" Issue "$set_issue"
+    _task_mark "$wt_path" Prs "$set_all"
+    _task_mark "$wt_path" Told "$set_prs"
+  fi
   if [ -z "$use_tmux" ]; then
     printf '\nStart the agent in the worktree%s:\n  cd %s && %s %s\n' \
       "$note" "$(_task_quote "$wt_path")" "$agent_cmd" "$(_task_quote "$agent_prompt")"
@@ -378,8 +461,12 @@ _task_open() {
 # files; the worktree's own git config keeps them off), and no upstream
 _task_make_review() {
   local wt_path="$1" project_dir="$2" branch="$3" n="$4" head
-  if ! git -C "$project_dir" fetch -q origin "refs/pull/$n/head" < /dev/null ||
-    ! head="$(git -C "$project_dir" rev-parse -q --verify FETCH_HEAD)"; then
+  # By its hash, not through FETCH_HEAD: another fetch in the repo, as of a second
+  # review started at the same time, may write that in between
+  head="$(git -C "$project_dir" ls-remote origin "refs/pull/$n/head" < /dev/null)"
+  head="${head%%[[:space:]]*}"
+  if [ -z "$head" ] ||
+    ! git -C "$project_dir" fetch -q --no-write-fetch-head origin "$head" < /dev/null; then
     _wt_log_red "Cannot fetch pull request $n from origin" "Nothing was created"
     return 1
   fi
@@ -473,7 +560,10 @@ _task_make_task() {
 # prompt names claude-<account>, so that the task starts under it too.
 # Open PRs of others that only mention the issue don't tell which is wanted, so
 # nothing starts: --review takes them, and those that close it, as one review,
-# --own starts a task of one's own whatever PRs there are.
+# --own starts a task of one's own whatever PRs there are. The review of an
+# issue's PRs is marked with them (_task_mark), and both the plain number and
+# --review go back to it; a review-<n> without the mark is only named. An
+# address is read with any tail, one that is no issue or PR of this repo refused.
 # After a number, claude-<account> starts instead of <agent>, and one other
 # word is the language for {lang}: a code like ru or pt-BR, else English with a
 # warning. A second word of a kind creates nothing. <tmux> is empty without a
@@ -483,6 +573,11 @@ _task_start() {
   local words_prompt="$7"
   shift 7
   local word n arg="" text="" lang="" lang_word="" lang_given=false account="" any_author=false way="" me="" filled
+  local address="" repo_address=""
+  local asked
+  # Of a review: the PRs its agent is given; with the issue of a set, all PRs that
+  # were ever in the set, and the URLs of those the agent there was not given yet
+  local set_issue="" set_prs="" set_all="" untold=""
   local usage="Usage: $name-task <issue> [<language>] [claude-<account>] [--review|--own] [--any-author] | $name-task <task in words>"
   for word in "$@"; do
     case "$word" in
@@ -513,18 +608,28 @@ _task_start() {
         account="$word"
         continue
         ;;
+      -*)
+        # Not one of the words of a task, nor a quoted sentence that starts with a dash
+        case "${text:+a word}$word" in
+          *[[:space:]]*) ;;
+          *)
+            _wt_log_red "$usage" "Unknown option: $word"
+            return 1
+            ;;
+        esac
+        ;;
     esac
-    n="${word##*/issues/}"
-    n="${n##*/pull/}"
-    case "$n" in
-      '' | *[!0-9]*) n="" ;;
-    esac
+    n=""
+    if [ -z "$text" ] && ! _task_number "$word"; then
+      _wt_log_red "$usage" "Not the address of an issue or PR: $word"
+      return 1
+    fi
     if [ -n "$text" ] || { [ -z "$arg" ] && [ -z "$n" ]; }; then
       text="${text:+$text }$word"
     elif [ -z "$arg" ]; then
-      arg="$word"
+      arg="$n" repo_address="$address"
     elif [ -n "$n" ]; then
-      _wt_log_red "$usage" "Only one <issue>: $arg, $word"
+      _wt_log_red "$usage" "Only one <issue>: $arg, $n"
       return 1
     elif [ "$lang_given" = true ]; then
       _wt_log_red "$usage" "Only one <language>: $lang_word, $word"
@@ -580,8 +685,10 @@ _task_start() {
     _wt_log_red "$name-task needs gh (GitHub CLI)"
     return 1
   fi
-  n="${arg##*/issues/}"
-  n="${n##*/pull/}"
+  n="$arg"
+  # The command again, for messages that offer it with one more option
+  asked="$name-task $n${lang:+ $lang}${account:+ $account}"
+  [ "$any_author" = true ] && asked="$asked --any-author"
   local info issue_url issue_state author login by what branch pr_info pr_state
   # Only these fields are read, and the login is only printed: title and body
   # never reach the shell. Issues and pull requests share their numbers
@@ -600,7 +707,9 @@ _task_start() {
       return 1
       ;;
   esac
-  if [ "$arg" != "$n" ] && [ "$arg" != "$issue_url" ]; then
+  address="${issue_url#https://}"
+  address="$(printf '%s' "${address%/*/*}" | tr '[:upper:]' '[:lower:]')"
+  if [ -n "$repo_address" ] && [ "$repo_address" != "$address" ]; then
     _wt_log_red "Not an issue or PR of this project's repo" "expected: $issue_url"
     return 1
   fi
@@ -646,6 +755,7 @@ _task_start() {
       [ "$any_author" = true ] || _task_authors "$project_dir" "$what" "pulls/$n/reviews" "pulls/$n/comments" ||
         return 1
       _task_fill "$review_prompt" "$issue_url"
+      set_prs="$n"
       _task_open "$name" "$project_dir" "$agent_cmd" "$use_tmux" review "$what" "$issue_url" "review-$n" "$filled" \
         _task_make_review "$project_dir" "review-$n" "$n"
       return
@@ -672,17 +782,27 @@ _task_start() {
       # the task is being done there, so only their review starts, as one set.
       # PRs that only mention it (a chain often does) join with --review. Only
       # those of this repo count; the others are named. Each line:
-      # <number> closes|mentions <state> <login> <association> <url>, and first
-      # "0 older <n>" when there are more references than the 100 read
-      local linked pr_n how pr_login pr_assoc pr_url first="" review_url="" elsewhere="" mentions="" older=""
+      # <number> closes|mentions <state> <login> <association> <url> <branch>, and
+      # first "0 older <n>" when there are more references than the 100 read.
+      # An open review of the issue's set, known by its mark, is the one to go
+      # back to: the PRs in it count without --review too
+      local linked pr_n how pr_login pr_assoc pr_url pr_head first="" review_url="" elsewhere="" mentions="" older=""
+      local marked marked_prs="" told="" own=false issue_too="" beside=()
+      _task_marked "$project_dir" "$n" || return 1
+      if [ -n "$marked" ]; then
+        marked_prs="$(_task_mark "$found" Prs)" told="$(_task_mark "$found" Told)"
+      fi
+      set_all="$marked_prs"
+      # The issue goes along: PRs that only mention it don't lead the agent to what is wanted
+      [ "$way" = --review ] && issue_too=" $issue_url"
       if ! linked="$(builtin cd "$project_dir" && gh api graphql -F owner='{owner}' -F repo='{repo}' \
         -F n="$n" -f query='query($owner: String!, $repo: String!, $n: Int!) {
           repository(owner: $owner, name: $repo) { issue(number: $n) {
             closedByPullRequestsReferences(first: 50, includeClosedPrs: false) { nodes { ...pr } }
             timelineItems(last: 100, itemTypes: [CROSS_REFERENCED_EVENT]) { filteredCount
               nodes { ... on CrossReferencedEvent { source { ...pr } } } } } } }
-          fragment pr on PullRequest { number state url authorAssociation author { login } }' \
-        --jq 'def pr($how): "\(.number) \($how) \(.state) \(.author.login) \(.authorAssociation) \(.url)";
+          fragment pr on PullRequest { number state url authorAssociation headRefName author { login } }' \
+        --jq 'def pr($how): "\(.number) \($how) \(.state) \(.author.login) \(.authorAssociation) \(.url) \(.headRefName)";
           .data.repository.issue
           | (.timelineItems | .filteredCount - (.nodes | length) | select(. > 0) | "0 older \(.)"),
             (.closedByPullRequestsReferences.nodes[] | select(.state == "OPEN") | pr("closes")),
@@ -690,7 +810,7 @@ _task_start() {
         _wt_log_red "gh could not read the PRs linked to issue $n" "Is gh signed in? See: gh auth status"
         return 1
       fi
-      while read -r pr_n how pr_state pr_login pr_assoc pr_url; do
+      while read -r pr_n how pr_state pr_login pr_assoc pr_url pr_head; do
         [ -n "$pr_n" ] || continue
         if [ "$how" = older ]; then
           older="$pr_state"
@@ -707,18 +827,21 @@ _task_start() {
             continue
             ;;
         esac
-        if [ "$pr_state" != OPEN ]; then
-          # The first PR of a chain is merged first: its review folder stays the one of the set
-          if [ "$way" = --review ] && [ -z "$first" ] && [ -n "$(_task_worktree "$project_dir" "review-$pr_n")" ]; then
-            first="$pr_n"
-          fi
+        [ "$pr_state" = OPEN ] || continue
+        _task_me "$project_dir" || return 1
+        if [ "$pr_login" = "$me" ]; then
+          # The user does the issue in it, so its task is their own
+          { [ "$how" = closes ] || [ "$pr_head" = "$branch" ]; } && own=true
           continue
         fi
-        _task_me "$project_dir" || return 1
-        [ "$pr_login" = "$me" ] && continue
         if [ "$how" = mentions ] && [ "$way" != --review ]; then
-          mentions="${mentions:+$mentions }$pr_url"
-          continue
+          case " $marked_prs " in
+            *" $pr_n "*) issue_too=" $issue_url" ;;
+            *)
+              mentions="${mentions:+$mentions }$pr_url"
+              continue
+              ;;
+          esac
         fi
         case "$pr_assoc" in
           OWNER | MEMBER | COLLABORATOR) ;;
@@ -735,35 +858,60 @@ _task_start() {
           "pulls/$pr_n/reviews" "pulls/$pr_n/comments" || return 1
         [ -z "$first" ] && first="$pr_n"
         review_url="${review_url:+$review_url }$pr_url"
+        set_prs="${set_prs:+$set_prs }$pr_n"
+        case " $set_all " in *" $pr_n "*) ;; *) set_all="${set_all:+$set_all }$pr_n" ;; esac
+        if [ -n "$marked" ]; then
+          case " $told " in *" $pr_n "*) ;; *) untold="${untold:+$untold }$pr_url" ;; esac
+          continue
+        fi
+        _task_locate "$project_dir" "review-$pr_n" || return 1
+        [ -z "$found" ] ||
+          beside+=("$found: go on there with $name-task $pr_n, or remove it (with its .task/) by $name-wt-done review-$pr_n")
       done <<< "$(printf '%s\n' "$linked" | LC_ALL=C sort -u | sort -s -n -k 1,1)"
       [ -z "$elsewhere" ] || _task_warn "PRs of other repos are linked to issue $n: $elsewhere" "They are not reviewed here"
       if [ -n "$older" ] && { [ "$way" = --review ] || [ -z "$review_url" ]; }; then
         _task_warn "Issue $n has $older older references that were not looked at" \
           "A PR among them is not named here; its review starts by its own number"
       fi
-      if [ "$way" = --review ]; then
-        if [ -z "$review_url" ]; then
-          _wt_log_red "No open PR of somebody else closes or mentions issue $n" "$issue_url" "Nothing was created"
-          return 1
-        fi
-        # The issue goes along: PRs that only mention it don't lead the agent to what is wanted
-        _task_fill "$review_prompt" "$review_url $issue_url"
-        _task_open "$name" "$project_dir" "$agent_cmd" "$use_tmux" review "Issue $n" "$review_url" \
-          "review-$first" "$filled" _task_make_review "$project_dir" "review-$first" "$first"
-        return
+      if [ "$way" = --review ] && [ -z "$review_url" ]; then
+        _wt_log_red "No open PR of somebody else closes or mentions issue $n" "$issue_url" "Nothing was created"
+        return 1
       fi
       if [ -n "$review_url" ]; then
-        _task_warn "Issue $n is already being done: $review_url" "Only the review starts, no task of your own"
-        _task_fill "$review_prompt" "$review_url"
-        _task_open "$name" "$project_dir" "$agent_cmd" "$use_tmux" review "Pull request $first" "$review_url" \
+        # A review that is not marked as the one of this set is not taken over: its
+        # agent may know other PRs. That of the only PR that closes the issue is the same one
+        if [ ${#beside[@]} -gt 0 ] && { [ "$way" = --review ] || [ "$set_prs" != "$first" ]; }; then
+          _wt_log_red "A PR of issue $n has a review of its own, so none starts for all of them: $review_url" \
+            "${beside[@]}" "Nothing was created"
+          return 1
+        fi
+        if [ -n "$marked" ]; then
+          first="${marked#review-}"
+          [ "$way" = --review ] ||
+            _task_warn "Issue $n has an open review" "A task of your own instead: $asked --own"
+        elif [ "$way" != --review ]; then
+          _task_warn "Issue $n is already being done: $review_url" "Only the review starts, no task of your own"
+        fi
+      fi
+      # Without a PR of others that closes it, the user's own PR or local branch
+      # tells whose task it is; a mere mention does not
+      if [ -n "$mentions" ] && [ -z "$review_url" ] && [ "$own" = false ] &&
+        ! git -C "$project_dir" show-ref --verify --quiet "refs/heads/$branch"; then
+        _wt_log_red "Open PRs of others mention issue $n, but none closes it: $mentions" \
+          "To review them:             $asked --review" \
+          "To start a task of your own: $asked --own" "Nothing was created"
+        return 1
+      fi
+      [ -z "$mentions" ] || _task_warn "Open PRs of others only mention issue $n and are left out: $mentions" \
+        "To review them too: $asked --review"
+      if [ -n "$review_url" ]; then
+        what="Issue $n"
+        [ -n "$marked" ] || [ "$way" = --review ] || what="Pull request $first"
+        _task_fill "$review_prompt" "$review_url$issue_too"
+        set_issue="$n"
+        _task_open "$name" "$project_dir" "$agent_cmd" "$use_tmux" review "$what" "$review_url" \
           "review-$first" "$filled" _task_make_review "$project_dir" "review-$first" "$first"
         return
-      fi
-      if [ -n "$mentions" ]; then
-        _wt_log_red "Open PRs of others mention issue $n, but none closes it: $mentions" \
-          "To review them:             $name-task $* --review" \
-          "To start a task of your own: $name-task $* --own" "Nothing was created"
-        return 1
       fi
     fi
   fi
@@ -794,7 +942,7 @@ _task_clean() {
     return 1
   fi
   local list line wt="" main_wt="" prefix="" branch tip heads number head contained missing unfetched current="" answer failed=0
-  local tasks=() reviews=() remove=() kept=() pr_state
+  local tasks=() reviews=() remove=() kept=() pr_state prs open_prs
   if ! list="$(git -C "$project_dir" worktree list --porcelain)"; then
     _wt_log_red "Cannot list the worktrees of the main repo" "$project_dir"
     return 1
@@ -881,7 +1029,9 @@ _task_clean() {
       kept+=("$branch  commits that are not in its merged PR")
     fi
   done
-  # A review is done when its PR is merged or closed; its commits are the PR's
+  # A review is done when its PR is merged or closed, the one of a set when all its
+  # PRs are. Its commits are not compared with the PR's: a WT_BEFORE_DONE may do
+  # that, and stop the removal
   for branch in "${reviews[@]}"; do
     if [ "$current" = "$name-$branch" ]; then
       kept+=("$branch  this command runs in its tmux session")
@@ -893,14 +1043,25 @@ _task_clean() {
       kept+=("$branch  uncommitted or untracked files")
       continue
     fi
-    if ! pr_state="$(builtin cd "$project_dir" && gh pr view "${branch#review-}" --json state --jq .state)"; then
-      _wt_log_red "GitHub did not answer about pull request ${branch#review-}" "Nothing was removed"
-      return 1
+    prs="$(_task_mark "$wt" Prs | tr ' ' '\n')"
+    open_prs=""
+    while read -r number; do
+      if ! pr_state="$(builtin cd "$project_dir" && gh pr view "$number" --json state --jq .state < /dev/null)"; then
+        _wt_log_red "GitHub did not answer about pull request $number" "Nothing was removed"
+        return 1
+      fi
+      case "$pr_state" in
+        MERGED | CLOSED) ;;
+        *) open_prs="${open_prs:+$open_prs, }$number" ;;
+      esac
+    done <<< "${prs:-${branch#review-}}"
+    if [ -z "$open_prs" ]; then
+      remove+=("$branch")
+    elif [ -z "$prs" ]; then
+      kept+=("$branch  its PR is open")
+    else
+      kept+=("$branch  open PRs of its set: $open_prs")
     fi
-    case "$pr_state" in
-      MERGED | CLOSED) remove+=("$branch") ;;
-      *) kept+=("$branch  its PR is open") ;;
-    esac
   done
   if [ ${#remove[@]} -gt 0 ]; then
     printf 'Done, to be removed (worktree, tmux session, local branch):\n'

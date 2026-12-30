@@ -246,7 +246,7 @@ for text in "authors of its comments" "told apart by their form" "{lang}" "a wro
   "Inside tmux it switches there" "comes back from its branch" "moved fast-forward" "a merged or closed PR" \
   "an open PR of someone else" "has diverged from origin's" "review-<n>" "nothing is installed" "with a warning" \
   "stale origin/issue-<n>" "last commit origin does not have" "could not be fetched from origin" \
-  "the merged PR and opens nothing" "is taken as the account" "first word is a number" "same language and account" "the agent is told" "reviews and review comments" "type Bot does not count" "only mention the issue" "its own git config" "extensions.worktreeConfig" \
+  "the merged PR and opens nothing" "is taken as the account" "first word is a number" "same language and account" "the agent is told" "reviews and review comments" "type Bot does not count" "only mention the issue" "an unknown option" "PRs its agent was not told of are named" "all of them are" "WT_BEFORE_DONE that fails" "its own git config" "extensions.worktreeConfig" \
   "--setting-sources user" "review-<n> whose PR is merged or closed" "a review whose PR is open"; do
   [[ "$task_docs" == *"$text"* ]] || die "dotfiles acme-task or acme-task-clean does not say: $text"
   [[ "$task_help" == *"$text"* ]] || die "--help of acme-task or acme-task-clean does not say: $text"
@@ -330,7 +330,7 @@ for shell in zsh /bin/bash; do
     if grep '/comments' "$CONF/calls"; then die "$shell: --any-author has no effect in: $args"; fi
   done
   # A wrong language word: English, with a warning
-  for value in RU r russ ru-br ru-B ru-BRA "ru x" "ru;x" 'ru$(x)' $'ru\nx' work claude --nosuch "" "#42" -42 42x; do
+  for value in RU r russ ru-br ru-B ru-BRA "ru x" "ru;x" 'ru$(x)' $'ru\nx' work claude "" 42x; do
     starts claude "" 42 "$value"
     [[ "$out" == *"Not a language code"*"English"* ]] || die "$shell: acme-task 42 $value gives no warning: $out"
   done
@@ -357,6 +357,18 @@ Chat language: ru'" ]] || die "$shell: the language was not added to a prompt wi
     'claude-"x"' claude-work/x $'claude-work\nx'; do
     refuses "letters, digits, _ and -" 42 "$value"
   done
+  # An address is read with any tail, and #42 as 42
+  for value in '#42' https://github.com/acme/core/issues/42/ 'https://github.com/acme/core/issues/42#issuecomment-1' \
+    'https://www.github.com/Acme/Core/pull/42/files?w=1#discussion_r5' github.com/acme/core/pull/42; do
+    starts claude ru "$value" ru
+  done
+  # One of another repo is refused, with a tail too
+  for value in https://github.com/other/core/pull/42/files https://ghe.example/acme/core/issues/42/; do
+    if out="$(task_start "$shell" "$value")"; then die "$shell: acme-task $value went on: $out"; fi
+    [[ "$out" == *"Not an issue or PR of this project's repo"* ]] && [ ! -s "$CONF/agent" ] ||
+      die "$shell: acme-task $value is not refused as of another repo: $out"
+    if grep wt-new "$CONF/calls"; then die "$shell: acme-task $value made a worktree"; fi
+  done
   # A second word of one kind creates nothing
   refuses "Only one claude-<account>: claude-work, claude-dated" 42 claude-work claude-dated
   refuses "Only one <language>: ru, ua" 42 ru ua
@@ -365,6 +377,16 @@ Chat language: ru'" ]] || die "$shell: the language was not added to a prompt wi
   refuses "Only one --any-author" --any-author 42 --any-author
   refuses "Only one of --review and --own" 42 --review --own
   refuses "Only one of --review and --own" --own 42 ru --own
+  # An unknown option is no language, and an address on GitHub no task in words
+  refuses "Unknown option: --reviews" 42 --reviews
+  refuses "Unknown option: --reviews" --reviews 42
+  refuses "Unknown option: --help" 42 ru --help
+  refuses "Unknown option: -42" 42 -42
+  refuses "Only one <issue>: 42, 42" 42 '#42'
+  for value in https://github.com/acme/core/pull/new/x github.com/acme/core/pulls https://GitHub.com/acme/core/pull/42x; do
+    refuses "Not the address of an issue or PR: $value" "$value" ru
+  done
+  refuses "Only one <issue>: 42, 43" 42 https://github.com/acme/core/pull/43/files
   refuses "--review goes with the number or URL of an issue" --review add an export
   # Without words there is nothing to do
   refuses "Usage: acme-task <issue>" 
@@ -396,6 +418,11 @@ Claude account: claude-work" ] || die "$shell: the account was not put on a line
   # After the first word an option of the command is a word of the task
   task_start "$shell" add an option --own to 42 > /dev/null || die "$shell: acme-task add an option --own failed"
   [ "$(sed -n 3p "$CONF/agent")" = "Issue for: add an option --own to 42" ] || die "$shell: --own was taken out of the words: $(cat "$CONF/agent")"
+  # So is a quoted sentence that starts with a dash or an address
+  for value in "- a dash first" "https://github.com/acme/core/pull/42 breaks it"; do
+    task_start "$shell" "$value" > /dev/null || die "$shell: acme-task '$value' failed"
+    [ "$(sed -n 3p "$CONF/agent")" = "Issue for: $value" ] || die "$shell: '$value' is no task in words: $(cat "$CONF/agent")"
+  done
   # PRs of others that only mention the issue: nothing starts without --review or --own
   mentions="101 mentions OPEN alice MEMBER https://github.com/acme/core/pull/101
 42 mentions OPEN alice MEMBER https://github.com/acme/core/pull/42
