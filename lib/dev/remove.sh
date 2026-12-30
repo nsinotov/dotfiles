@@ -10,6 +10,42 @@ dev_unsaved() {
     --ignore-submodules=none 2>&1)" ]
 }
 
+# dev_hidden <worktree> — whether it has edits that git was told not to look at, with
+# update-index --assume-unchanged or --skip-worktree. A sparse checkout marks files
+# that are not there, which is no edit
+dev_hidden() {
+  local line path
+  while IFS= read -r -d '' line; do
+    case "$line" in [a-z]' '* | 'S '*) path="${line#? }" ;; *) continue ;; esac
+    [ -e "$1/$path" ] || continue
+    [ "$(git -C "$1" hash-object -- "$path" 2> /dev/null)" = "$(git -C "$1" rev-parse -q --verify ":$path")" ] || return 0
+  done < <(git -C "$1" ls-files -v -z)
+  return 1
+}
+
+# ----
+# dev_files_lost <worktree> <branch> — whether files would be lost with it, with the
+# reason in DEV_WHY. git ignores .task/, and only WT_BEFORE_DONE may save it
+dev_files_lost() {
+  DEV_WHY="uncommitted or untracked files"
+  ! dev_unsaved "$1" || return 0
+  DEV_WHY="edits that git hides (update-index --assume-unchanged or --skip-worktree)"
+  ! dev_hidden "$1" || return 0
+  [ -e "$1/.task" ] || return 1
+  if [ -z "$S_NAME" ]; then
+    DEV_WHY="its .task/, which nothing saves in a repository outside every project's folder"
+  elif [ -z "${WT_BEFORE_DONE:-}" ]; then
+    DEV_WHY="its .task/, which nothing saves without WT_BEFORE_DONE in config.sh"
+  elif [ -z "$2" ]; then
+    DEV_WHY="its .task/, which WT_BEFORE_DONE cannot save without a branch (detached, or in the middle of a rebase)"
+  else
+    return 1
+  fi
+}
+
+# dev_task_state <worktree> — changes when a file of its .task/ does
+dev_task_state() { [ ! -e "$1/.task" ] || find "$1/.task" -type f -exec cksum {} + 2> /dev/null | sort | cksum; }
+
 # ----
 # dev_on_origin <commit> [<review branch>] — whether origin has the commit now: a
 # remote-tracking branch may be left from one that is deleted there. Status 1
@@ -17,7 +53,7 @@ dev_unsaved() {
 dev_on_origin() {
   local refs sha ref round pull="${2#review-}"
   for round in 1 2; do
-    refs="$(git -C "$DEV_MAIN" ls-remote origin 2> /dev/null)" || return 2
+    refs="$(dev_origin ls-remote origin 2> /dev/null)" || return 2
     case "$refs" in *"$1"*) return 0 ;; esac
     while read -r sha ref; do
       case "$ref:$refs" in
@@ -27,12 +63,12 @@ dev_on_origin() {
     # The commits of a review are the PR's, also when more were pushed since
     if [ "$round" = 2 ] && [ "review-$pull" = "${2:-}" ]; then
       sha="$(awk -v ref="refs/pull/$pull/head" '$2 == ref { print $1 }' <<< "$refs")"
-      if [ -n "$sha" ] && git -C "$DEV_MAIN" fetch -q origin "refs/pull/$pull/head" 2> /dev/null &&
+      if [ -n "$sha" ] && dev_origin fetch -q origin "refs/pull/$pull/head" 2> /dev/null &&
         git -C "$DEV_MAIN" merge-base --is-ancestor "$1" "$sha" 2> /dev/null; then
         return 0
       fi
     fi
-    [ "$round" = 2 ] || git -C "$DEV_MAIN" fetch -q origin 2> /dev/null || return 2
+    [ "$round" = 2 ] || dev_origin fetch -q origin 2> /dev/null || return 2
   done
   return 1
 }
@@ -76,14 +112,13 @@ dev_kept() {
 # dev_rm_result <status> [<reason>] — the line of one worktree on stdout. The
 # statuses: removed, would-remove, kept, refused, not-found, failed
 dev_rm_result() {
-  if [ "${DEV_OLD_CLEAN:-}" = true ]; then
-    dev_old_result "$@"
-  elif [ "$OPT_json" = true ]; then
+  if [ "$OPT_json" = true ]; then
     jq -cn --arg name "$DEV_RM_ARG" --arg repo "${DEV_MAIN:-}" --arg branch "${RM_BRANCH:-}" --arg path "${RM_PATH:-}" \
-      --arg sessions "${RM_SESSIONS:-}" --arg status "$1" --arg reason "${2:-}" '
+      --arg sessions "${RM_SESSIONS:-}" --arg others "${RM_OTHERS:-}" --arg status "$1" --arg reason "${2:-}" '
       def value: if . == "" then null else . end;
+      def names: split("\n") | map(select(. != "") | sub("^[^:]*:"; "")) | unique;
       {name: $name, status: $status, reason: ($reason | value), repo: ($repo | value), branch: ($branch | value),
-        path: ($path | value), sessions: ($sessions | split("\n") | map(select(. != "") | sub("^[^:]*:"; "")))}'
+        path: ($path | value), sessions: ($sessions | names), others: ($others | names)}'
   else
     printf '%s\t%s\t%s\n' "$1" "$DEV_RM_ARG" "${2:-${RM_PATH:-}}"
   fi
@@ -126,7 +161,7 @@ dev_rm_find() {
           fi
         done <<< "$list"
         if [ "$hits" -gt 1 ]; then
-          dev_die 3 "$want fits several worktrees" "Give the branch with its slashes: dev ls -R $(dev_quote "$DEV_MAIN")"
+          dev_die 3 "$want fits several worktrees" "Give the branch with its slashes: dev worktree ls$DEV_AT"
         elif [ "$hits" -eq 0 ] || git -C "$DEV_MAIN" show-ref --verify --quiet "refs/heads/$want"; then
           [ "$wrong" != - ] || wrong="no branch (detached, or in the middle of a rebase)"
           [ -z "$at" ] || dev_die 4 "This worktree is not on $want" "$at" "it has: $wrong"
@@ -135,8 +170,8 @@ dev_rm_find() {
           [ ! -e "$RM_PATH" ] || dev_die 4 "This folder is not a worktree of the repository" "$RM_PATH" "repository: $DEV_MAIN"
           RM_BRANCH="$want"
           if ! git -C "$DEV_MAIN" show-ref --verify --quiet "refs/heads/$want"; then
-            [ -n "$(dev_sessions_in "$RM_PATH")" ] ||
-              dev_die 3 "Nothing to clean up: there is no worktree, branch or session $want" "repository: $DEV_MAIN" "See: dev ls -R $(dev_quote "$DEV_MAIN")"
+            [ -n "$(dev_sessions_in "$RM_PATH" "$(dev_session_name "$want")")" ] ||
+              dev_die 3 "Nothing to clean up: there is no worktree, branch or session $want" "repository: $DEV_MAIN" "See: dev worktree ls$DEV_AT"
           elif dev_base && [ "$want" = "$S_BASE" ]; then
             dev_die 4 "$want is the base branch of the repository" "$DEV_MAIN"
           fi
@@ -151,25 +186,34 @@ dev_rm_find() {
 }
 
 # ----
+# dev_rm_tip — set RM_TIP to the last commit of the worktree or branch. git keeps that
+# of a detached worktree also when its folder was deleted by hand
+dev_rm_tip() {
+  if [ -d "$RM_PATH" ] && [ "$RM_BROKEN" = false ]; then
+    RM_TIP="$(git -C "$RM_PATH" rev-parse -q --verify HEAD)"
+  elif [ -n "$RM_BRANCH" ]; then
+    RM_TIP="$(git -C "$DEV_MAIN" rev-parse -q --verify "refs/heads/$RM_BRANCH")"
+  else
+    RM_TIP="$(git -C "$DEV_MAIN" worktree list --porcelain |
+      P="$RM_PATH" awk '$1 == "worktree" { hit = (substr($0, 10) == ENVIRON["P"]) } hit && $1 == "HEAD" { print $2 }')"
+  fi
+}
+
+# ----
 # dev_rm_loses — whether something would be lost with the worktree or its branch,
 # with the reason in DEV_WHY. RM_KEPT is the commit known to be kept elsewhere
 dev_rm_loses() {
-  local tip
-  if [ -d "$RM_PATH" ]; then
-    DEV_WHY="uncommitted or untracked files"
-    ! dev_unsaved "$RM_PATH" || return 0
-    # Inside a project WT_BEFORE_DONE may save them; here nothing does
-    DEV_WHY="its .task/, which nothing saves in a repository outside every project's folder"
-    [ -n "$S_NAME" ] || [ ! -e "$RM_PATH/.task" ] || return 0
-    tip="$(git -C "$RM_PATH" rev-parse -q --verify HEAD)"
-  else
-    [ -n "$RM_BRANCH" ] || return 1 # detached, and its folder is gone: nothing is left to look at
-    tip="$(git -C "$DEV_MAIN" rev-parse -q --verify "refs/heads/$RM_BRANCH")"
+  DEV_WHY="files that cannot be checked: the folder is no longer a worktree, as after a removal that was cut off"
+  [ "$RM_BROKEN" = false ] || return 0
+  if [ -d "$RM_PATH" ] && dev_files_lost "$RM_PATH" "$RM_BRANCH"; then return 0; fi
+  dev_rm_tip
+  [ -n "$RM_TIP" ] || return 1 # no commit yet, or only a session is left
+  [ "$RM_TIP" != "$RM_KEPT" ] || return 1
+  if ! dev_kept "$RM_BRANCH" "$RM_TIP"; then
+    [ -n "$RM_BRANCH" ] || DEV_WHY="$DEV_WHY: $RM_TIP"
+    return 0
   fi
-  [ -n "$tip" ] || return 1 # no commit yet, or only a session is left
-  [ "$tip" != "$RM_KEPT" ] || return 1
-  dev_kept "$RM_BRANCH" "$tip" || return 0
-  RM_KEPT="$tip"
+  RM_KEPT="$RM_TIP"
   return 1
 }
 
@@ -180,23 +224,99 @@ dev_rm_guard() {
 }
 
 # ----
+# dev_rm_panes — look who is in the worktree in tmux. RM_SESSIONS gets its own sessions,
+# which are closed with it, whatever runs in them. RM_OTHERS gets the panes of other
+# sessions that are in its folder: they stay, and a program in one is a refusal
+dev_rm_panes() {
+  local line name runs=""
+  RM_SESSIONS="$(dev_sessions_in "$RM_PATH" "${RM_BRANCH:+$(dev_session_name "$RM_BRANCH")}")"
+  RM_OTHERS="$(dev_panes_of_others "$RM_PATH" "$RM_SESSIONS")"
+  [ -n "$RM_OTHERS" ] || return 0
+  while IFS= read -r line; do
+    name="$(dev_pane_runs "${line%%:*}")"
+    [ -z "$name" ] || runs="$runs, $name in ${line#*:}"
+  done <<< "$RM_OTHERS"
+  [ -z "$runs" ] || [ "$OPT_force" = true ] ||
+    dev_die 4 "Something runs in this folder, in a tmux session that is not the worktree's own: ${runs#, }" "$RM_PATH" \
+      "Nothing was removed. End it, or ask the user: only the user decides to go on, with --force"
+}
+
+# dev_rm_say_panes <"Closing" or "Would close"> — name the sessions, with what runs in them
+dev_rm_say_panes() {
+  local line runs pane
+  [ -z "$RM_SESSIONS" ] || while IFS= read -r line; do
+    runs="$(for pane in $(tmux list-panes -s -t "${line%%:*}:" -F '#{pane_id}' 2> /dev/null); do dev_pane_runs "$pane"; done | sort -u | xargs)"
+    dev_say "$1 the tmux session ${line#*:}${runs:+, in which there runs: $runs}"
+  done <<< "$RM_SESSIONS"
+  [ -z "$RM_OTHERS" ] || dev_say "In this folder too, and staying: tmux session $(cut -d : -f 2- <<< "$RM_OTHERS" | sort -u | xargs)" "$RM_PATH"
+}
+
+# ----
+# dev_rm_rest <branch|path> — finish a removal that was cut off after the folder had
+# been moved away (dev_rm_away): its note names the folder now, the commit that was
+# allowed to go, the branch and the path. Sets RM_RESUMED, and RM_KEPT to that commit
+dev_rm_rest() {
+  local note away kept branch path want=""
+  RM_RESUMED=false
+  case "$1" in /* | . | ./* | .. | ../*) want="$(dev_real "$1")" ;; esac
+  for note in "$DEV_COMMON"/dev/removing-*; do
+    [ -f "$note" ] || continue
+    { read -r away; read -r kept; read -r branch; read -r path; } < "$note"
+    [ "$path" = "$want" ] || { [ -n "$branch" ] && { [ "$branch" = "$1" ] || [ "${branch//\//-}" = "$1" ]; }; } || continue
+    RM_RESUMED=true RM_KEPT="$kept" RM_BRANCH="$branch" RM_PATH="$path"
+    if [ "$OPT_dry_run" = true ]; then
+      dev_say "A removal of this worktree was cut off; without --dry-run it is finished first" "$path" "What is left: $away"
+      return 0
+    fi
+    dev_lock "${branch:-detached-${path##*/}}"
+    if [ ! -f "$note" ]; then # the one that was at work has finished
+      RM_RESUMED=false RM_KEPT=""
+      continue
+    fi
+    dev_say "A removal of this worktree was cut off; it is finished now" "$path"
+    case "$away" in "$path".removing.?*) rm -rf "$away" ;; esac
+    [ ! -e "$away" ] || dev_die 1 "What is left of the worktree could not be deleted" "$away"
+    rm -f "$note"
+    return 0
+  done
+}
+
+# ----
+# dev_rm_away — delete the folder of the worktree and git's entry of it. To delete it
+# may take long, so it is moved aside first, in one step: whenever this is cut off,
+# there is no half worktree in its place, and the note tells the next call what is left.
+# Status 1 when some of it is left
+dev_rm_away() {
+  local note away=""
+  note="$(dev_state removing "${RM_BRANCH:-detached-${RM_PATH##*/}}")"
+  if [ -e "$RM_PATH" ]; then
+    away="$(mktemp -d "$RM_PATH.removing.XXXXXX")" || return 1
+    printf '%s\n' "$away" "$RM_TIP" "$RM_BRANCH" "$RM_PATH" > "$note"
+    if ! mv "$RM_PATH" "$away/"; then
+      rmdir "$away" && rm -f "$note"
+      return 1
+    fi
+  fi
+  git -C "$DEV_MAIN" worktree remove --force "$RM_PATH" >&2 || return 1
+  RM_AWAY="$away" RM_NOTE="$note"
+}
+
+# ----
 # dev_rm_one <branch|path> [<commit>] — remove a worktree, its local branch and
-# the sessions opened in it. Everything is checked before anything changes, and
-# what may be lost once more after WT_BEFORE_DONE. <commit> is known to be kept
-# elsewhere. Runs in a subshell, as it exits
+# its own sessions. Everything is checked before anything changes, and what may be
+# lost again after each step that takes time or lets others write. <commit> is known
+# to be kept elsewhere. Runs in a subshell, as it exits
 dev_rm_one() {
-  local list branch lock path name failed=""
+  local list branch lock path name task failed="" closed=""
   DEV_RM_ARG="$1" RM_KEPT="${2:-}"
-  RM_SESSIONS="" RM_BRANCH="" RM_PATH=""
-  case "$OPT_repo:$1" in
-    :/* | :. | :./* | :.. | :../* | ':~/'*)
-      path="$1"
-      case "$path" in '~/'*) path="$HOME${path#\~}" ;; esac
-      # A path tells its repository itself, unless its folder is gone
-      if [ -d "$path" ]; then dev_repo "$(dev_real "$path")"; else dev_repo; fi
-      ;;
-    *) dev_repo "$OPT_repo" ;;
-  esac
+  RM_SESSIONS="" RM_OTHERS="" RM_BRANCH="" RM_PATH="" RM_TIP="" RM_BROKEN=false RM_AWAY="" RM_NOTE=""
+  dev_repo
+  dev_rm_rest "$1" # sets RM_KEPT
+  if [ "$RM_RESUMED" = true ] && ! dev_record path "$RM_PATH" &&
+    { [ -z "$RM_BRANCH" ] || ! git -C "$DEV_MAIN" show-ref --verify --quiet "refs/heads/$RM_BRANCH"; }; then
+    if [ "$OPT_dry_run" = true ]; then dev_rm_result would-remove; else dev_rm_result removed; fi
+    return 0
+  fi
   dev_rm_find "$1"
   dev_lock "${RM_BRANCH:-detached-${RM_PATH##*/}}"
   dev_rm_find "$1" # another one may have removed it meanwhile
@@ -204,67 +324,97 @@ dev_rm_one() {
   [ "$RM_LOCK" != locked ] || dev_die 4 "This worktree is locked" "$RM_PATH" \
     "Unlock it first: git -C $(dev_quote "$DEV_MAIN") worktree unlock $(dev_quote "$RM_PATH")"
   # Git remembers a worktree deleted by hand: what is at its place now may be another repository
-  if [ "$RM_GONE" = false ] && [ -e "$RM_PATH" ] &&
-    ! [ "$(cd "$RM_PATH" && cd "$(git rev-parse --git-common-dir 2> /dev/null || echo /)" && pwd -P)" -ef "$DEV_COMMON" ]; then
-    dev_die 4 "This folder is no longer the worktree git knows" "$RM_PATH"
+  if [ "$RM_GONE" = false ] && [ -e "$RM_PATH" ] && ! dev_is_worktree "$RM_PATH"; then
+    [ ! -e "$RM_PATH/.git" ] || dev_die 4 "This folder is no longer the worktree git knows: it has a repository of its own" "$RM_PATH" \
+      "Move it somewhere else, then run this command again"
+    RM_BROKEN=true
   fi
   list="$(dev_records)"
   while IFS=$'\t' read -r branch lock path; do
     case "$path" in "$RM_PATH"/*) dev_die 4 "Another worktree is inside this one" "$path" "Remove that one first" ;; esac
   done <<< "$list"$'\n'"-	-	$DEV_MAIN"
-  case "$(pwd -P)/" in
-    "$RM_PATH"/*) dev_die 4 "The current folder is inside this worktree" "$RM_PATH" "From another folder: dev rm $(dev_quote "$1") -R $(dev_quote "$DEV_MAIN")" ;;
+  case "$DEV_CALLER/" in
+    "$RM_PATH"/*) dev_die 4 "The current folder is inside this worktree" "$RM_PATH" \
+      "Leave it first: cd $(dev_quote "$DEV_MAIN") && dev worktree rm $(dev_quote "${RM_BRANCH:-$RM_PATH}")" ;;
   esac
-  RM_SESSIONS="$(dev_sessions_in "$RM_PATH")"
+  cd "$DEV_MAIN" || dev_die 1 "Cannot enter the main repo" "$DEV_MAIN" # -C may name the worktree itself
+  dev_rm_panes
   ! dev_session_own "$RM_SESSIONS" ||
     dev_die 4 "This command runs in the tmux session of the worktree" "$RM_PATH" "Run it from another session or terminal"
   dev_rm_guard
+  [ "$RM_BROKEN" = true ] || dev_run_left "$RM_PATH"
   if [ "$OPT_dry_run" = true ]; then
+    dev_rm_say_panes "Would close"
     dev_rm_result would-remove
     return 0
   fi
 
-  if [ -d "$RM_PATH" ]; then
+  if [ -d "$RM_PATH" ] && [ "$RM_BROKEN" = false ]; then
+    task="$(dev_task_state "$RM_PATH")"
     if [ -n "${WT_BEFORE_DONE:-}" ] && [ -z "$S_NAME" ]; then
       dev_say "WT_BEFORE_DONE was skipped: the repository is in no project's folder" "$DEV_MAIN"
     elif [ -n "${WT_BEFORE_DONE:-}" ]; then
-      dev_hook "$RM_BRANCH" "$RM_PATH" "$WT_BEFORE_DONE" ||
-        dev_die 4 "WT_BEFORE_DONE failed" "worktree: $RM_PATH" "Nothing was removed, and --force does not change that: repair what it names"
+      dev_rm_save "Nothing was removed"
       dev_rm_guard # it took a while, and it may have written something
-    elif [ -e "$RM_PATH/.task" ]; then
-      dev_say "Its .task/ goes too: no WT_BEFORE_DONE saves it" "$RM_PATH"
     fi
-    [ -z "$S_STOP" ] || dev_hook "$RM_BRANCH" "$RM_PATH" "$S_STOP" ||
-      dev_die 4 "WT_STOP failed" "worktree: $RM_PATH" "Nothing was removed"
+    # What stops a project is mostly a script of the checkout, and that of a review is the PR's
+    case "$RM_BRANCH" in
+      review-*[!0-9]* | review-) ;;
+      review-*) S_STOP="" ;;
+    esac
+    if [ -n "$S_STOP" ]; then
+      dev_hook "$RM_BRANCH" "$RM_PATH" "$S_STOP" || dev_die 4 "WT_STOP failed" "worktree: $RM_PATH" "Nothing was removed"
+      dev_rm_guard
+    fi
+    dev_run_left "$RM_PATH" end
   fi
 
   # The sessions first: what runs in them holds the folder. Looked up again, as a
   # tmux server that restarted during the hooks gives the same ids to others
-  RM_SESSIONS="$(dev_sessions_in "$RM_PATH")"
+  dev_rm_panes
+  dev_rm_say_panes Closing
   if [ -n "$RM_SESSIONS" ]; then
     while IFS= read -r name; do tmux kill-session -t "${name%%:*}" || failed="$failed session ${name#*:};"; done <<< "$RM_SESSIONS"
     dev_session_saved
+    closed="Its tmux session was closed already"
   fi
   if [ -n "$RM_BRANCH" ]; then
     path="$(dev_session_elsewhere "$(dev_session_name "$RM_BRANCH")" "$RM_PATH")"
     [ -z "$path" ] || dev_say "The tmux session $(dev_session_name "$RM_BRANCH") stays: it was opened in" "$path"
   fi
-  if [ "$RM_GONE" = false ]; then
-    git -C "$DEV_MAIN" worktree remove --force "$RM_PATH" >&2
-    # The folder may survive that, when something still writes in it
-    [ ! -d "$RM_PATH" ] || rm -rf "$RM_PATH"
-    if [ -e "$RM_PATH" ] || dev_record path "$RM_PATH"; then failed="$failed worktree $RM_PATH;"; fi
+  # Something may have been written until the last program ended
+  if [ "$OPT_force" != true ] && dev_rm_loses; then
+    dev_die 1 "$DEV_WHY" "worktree: $RM_PATH" "It came while the worktree was being removed, so that and its branch stay" ${closed:+"$closed"}
   fi
-  if [ -n "$RM_BRANCH" ] && git -C "$DEV_MAIN" show-ref --verify --quiet "refs/heads/$RM_BRANCH"; then
+  if [ -d "$RM_PATH" ] && [ "$RM_BROKEN" = false ] && [ -n "$S_NAME" ] && [ -n "${WT_BEFORE_DONE:-}" ] &&
+    [ "$(dev_task_state "$RM_PATH")" != "$task" ]; then
+    dev_rm_save "The worktree stays" # .task/ has changed since it was saved
+  fi
+  [ -n "$RM_TIP" ] || dev_rm_tip
+  if [ "$RM_GONE" = false ] && ! dev_rm_away; then failed="$failed worktree $RM_PATH;"; fi
+  if [ -n "$RM_BRANCH" ] && [ -z "$failed" ] && git -C "$DEV_MAIN" show-ref --verify --quiet "refs/heads/$RM_BRANCH"; then
     if dev_base && [ "$RM_BRANCH" = "$S_BASE" ]; then
       dev_say "The branch $RM_BRANCH stays: it is the base branch of the repository"
     else
       git -C "$DEV_MAIN" branch -q -D "$RM_BRANCH" >&2 || failed="$failed branch $RM_BRANCH;"
     fi
   fi
-  [ -z "$failed" ] || dev_die 1 "Not everything could be removed. Left:$failed"
-  [ -z "$RM_BRANCH" ] || rm -f "$(dev_state setup "$RM_BRANCH")"
+  if [ -n "$RM_AWAY" ]; then
+    rm -rf "$RM_AWAY"
+    # The folder may survive that, when something still writes in it
+    if [ -e "$RM_AWAY" ]; then failed="$failed folder $RM_AWAY;"; else rm -f "$RM_NOTE"; fi
+  fi
+  [ -z "$failed" ] || dev_die 1 "Not everything could be removed. Left:$failed" "The same command again goes on with it"
+  [ -z "$RM_BRANCH" ] || rm -f "$(dev_state setup "$RM_BRANCH")" "$(dev_state install "$RM_BRANCH")"
+  [ "$OPT_force" != true ] || [ -z "$RM_TIP" ] ||
+    dev_say "Its last commit was $RM_TIP" "To have it back: git -C $(dev_quote "$DEV_MAIN") branch $(dev_quote "${RM_BRANCH:-back}") $RM_TIP"
   dev_rm_result removed
+}
+
+# dev_rm_save <what stays> — run WT_BEFORE_DONE; its failure stops the removal, also with --force
+dev_rm_save() {
+  dev_hook "$RM_BRANCH" "$RM_PATH" "$WT_BEFORE_DONE" ||
+    dev_die 4 "WT_BEFORE_DONE failed" "worktree: $RM_PATH" "$1, and --force does not change that: repair what it names"
 }
 
 # dev_rm_all <branch|path>... — each on its own: one that is refused does not stop
@@ -303,12 +453,12 @@ dev_finished() {
     esac
     [ "$path" = "$(dev_target "$branch")" ] || [ "${path##*/}" = "$S_PREFIX-$branch" ] || continue
     DEV_RM_ARG="$branch" RM_BRANCH="$branch" RM_PATH="$path" RM_SESSIONS=""
-    if dev_session_own "$(dev_sessions_in "$path")"; then
+    if dev_session_own "$(dev_sessions_in "$path" "$(dev_session_name "$branch")")"; then
       dev_rm_result kept "this command runs in its tmux session"
       continue
     fi
-    if [ -d "$path" ] && dev_unsaved "$path"; then
-      dev_rm_result kept "uncommitted or untracked files"
+    if [ -d "$path" ] && dev_files_lost "$path" "$branch"; then
+      dev_rm_result kept "$DEV_WHY"
       continue
     fi
     tip="$(git -C "$DEV_MAIN" rev-parse "refs/heads/$branch")"
@@ -348,20 +498,20 @@ dev_finished() {
   DEV_RM_ARG=""
 }
 
-# dev_rm_finished — dev rm --finished: show, ask in a terminal, remove
+# dev_rm_finished — dev worktree rm --finished: show, ask in a terminal, remove
 dev_rm_finished() {
   local i code worst=0 answer dry="$OPT_dry_run"
   command -v gh > /dev/null 2>&1 || dev_die 1 "--finished needs gh (GitHub CLI)" "Nothing was removed"
-  dev_repo "$OPT_repo"
+  dev_repo
   dev_finished
   if [ ${#FINISHED[@]} -eq 0 ]; then
     dev_say "No merged task or finished review to remove"
     return 0
   fi
   if [ "$dry" != true ] && [ "$OPT_yes" != true ]; then
-    if [ "$DEV_TTY" = true ] || [ "${DEV_OLD_CLEAN:-}" = true ]; then
+    if [ "$DEV_TTY" = true ]; then
       printf 'Remove these with their .task/, tmux session and local branch: %s? [y/N] ' "${FINISHED[*]}" >&2
-      if [ "${DEV_OLD_CLEAN:-}" = true ]; then read -r answer <&3; else read -r answer; fi
+      read -r answer
       case "$answer" in
         y | Y) ;;
         *) dev_die 4 "Nothing was removed" ;;
@@ -370,7 +520,6 @@ dev_rm_finished() {
       OPT_dry_run=true worst=4
     fi
   fi
-  OPT_repo="$DEV_MAIN"
   for i in "${!FINISHED[@]}"; do
     (dev_rm_one "${FINISHED[$i]}" "${KEPT_BY[$i]}")
     code=$?
@@ -385,7 +534,7 @@ dev_rm_finished() {
 }
 
 # ----
-# dev rm <branch|path>... [--force] [--dry-run] | dev rm --finished [--yes] [--dry-run]
+# dev worktree rm <branch|path>... [--force] [--dry-run] | dev worktree rm --finished [--yes] [--dry-run]
 dev_cmd_rm() {
   local out code
   dev_options "force dry-run finished yes" "" "$@"
@@ -401,7 +550,7 @@ dev_cmd_rm() {
   if [ "$OPT_json" = true ]; then
     out="$("$@")"
     code=$?
-    printf '%s\n' "$out" | jq -s .
+    [ -s "$DEV_ERROR" ] || printf '%s\n' "$out" | jq -s . # one document: the error or the list
     return $code
   fi
   "$@"

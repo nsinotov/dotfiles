@@ -144,9 +144,9 @@ dev_review_links() {
 # FETCH_HEAD would be that of any git that fetches there at the same moment
 dev_review_make() {
   local head
-  head="$(git -C "$DEV_MAIN" ls-remote origin "refs/pull/$1/head" 2> /dev/null)"
+  head="$(dev_origin ls-remote origin "refs/pull/$1/head" 2> /dev/null)"
   head="${head%%[[:space:]]*}"
-  [ -n "$head" ] && git -C "$DEV_MAIN" fetch -q --no-write-fetch-head origin "$head" >&2 ||
+  [ -n "$head" ] && dev_origin fetch -q --no-write-fetch-head origin "$head" >&2 ||
     dev_die 1 "Cannot fetch pull request $1 from origin" "Nothing was created"
   dev_forward "$2" "$head" "$head"
   dev_review_config
@@ -159,4 +159,19 @@ dev_review_make() {
   git -C "$DEV_MAIN" -c core.hooksPath=/dev/null -c core.symlinks=false worktree add -q "$@" >&2 ||
     dev_die 1 "git could not make the worktree of the review" "$DEV_WT" "Nothing was installed or run"
   dev_review_config "$DEV_WT"
+}
+
+# ----
+# dev_review_behind <PR> — after a review was opened again: whether the PR has commits
+# that its folder has not, in REVIEW_BEHIND. They are only named: the agent may be at
+# work there, and its notes speak of the code it has read
+dev_review_behind() {
+  local head
+  REVIEW_BEHIND=false
+  head="$(dev_origin ls-remote origin "refs/pull/$1/head" 2> /dev/null)" || return 0
+  head="${head%%[[:space:]]*}"
+  [ -n "$head" ] && ! git -C "$DEV_WT" merge-base --is-ancestor "$head" HEAD 2> /dev/null || return 0
+  REVIEW_BEHIND=true
+  dev_say "Pull request $1 has new commits, and this review still has the code of before" "$DEV_WT" \
+    "To take them: git -C $(dev_quote "$DEV_WT") fetch origin refs/pull/$1/head && git -C $(dev_quote "$DEV_WT") reset --keep $head"
 }

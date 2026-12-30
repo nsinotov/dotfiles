@@ -2,9 +2,8 @@
 # Sourced by tools/dev — dev task and dev review: from a number on GitHub to an
 # agent that works on it in a worktree and tmux session of its own
 #
-# T_WAY tells what was asked: task, review, or auto, where only the deprecated
-# <project>-task lets the PRs of others decide. T_SET holds the PRs of a review,
-# T_ISSUES the issues it started from.
+# T_WAY is what was asked, task or review; neither ever becomes the other. T_SET
+# holds the PRs of a review, T_ISSUES the issues it started from.
 
 # ----
 # dev_is_lang <word> — two or three lower-case letters, optionally with a region of
@@ -20,37 +19,23 @@ dev_is_lang() {
 }
 
 # ----
-# dev_command task|review|rm <what> — the command, for messages that offer it; an
-# old name goes on in its own words. dev_again adds the options of this call
-dev_command() {
-  local verb="$1"
-  if [ -z "${DEV_OLD:-}" ]; then
-    printf 'dev %s %s%s' "$1" "$2" "${OPT_repo:+ -R $(dev_quote "$OPT_repo")}"
-    return
-  fi
-  [ "$verb" = rm ] && printf '%s-wt-done %s' "$DEV_OLD" "$2" || printf '%s-task %s' "$DEV_OLD" "$2"
-}
+# dev_command task|review <what> — the command, for messages that offer it; dev_again
+# adds the options of this call
+dev_command() { printf 'dev %s %s%s' "$1" "$2" "$DEV_AT"; }
 dev_again() {
   local any=""
   [ "$T_ANY" != true ] || any=" --any-author"
-  if [ -z "${DEV_OLD:-}" ]; then
-    printf '%s%s' "$(dev_command "$1" "$2")" "${T_LANG:+ --lang $T_LANG}${T_AGENT:+ --agent $T_AGENT}$any"
-  elif [ "$1" = review ]; then
-    printf '%s-task %s --review' "$DEV_OLD" "$2${T_LANG:+ $T_LANG}${T_AGENT:+ $T_AGENT}$any"
-  else
-    printf '%s-task %s --own' "$DEV_OLD" "$2${T_LANG:+ $T_LANG}${T_AGENT:+ $T_AGENT}$any"
-  fi
+  printf '%s%s' "$(dev_command "$1" "$2")" "${T_LANG:+ --lang $T_LANG}${T_AGENT:+ --agent $T_AGENT}$any"
 }
 
 # ----
-# dev_ready — what both commands need before they ask GitHub. An address names the
-# repository, unless -R does
+# dev_ready — what both commands need before they ask GitHub. An address may be of
+# another repository than that of the current folder
 dev_ready() {
   T_LANG="${OPT_lang:-}" T_AGENT="${OPT_agent:-}" T_ANY="${OPT_any_author:-}"
   T_SET="" T_ISSUES="" T_ISSUE_URLS="" T_UNTOLD="" T_OTHERS="" DEV_START=""
   [ -z "$T_LANG" ] || dev_is_lang "$T_LANG" || dev_usage "Not a language code: $T_LANG" "Two or three letters, maybe with a region: ru, ua, pt-BR"
-  OPT_repo="${OPT_repo:-${NUMBERS_REPO:+https://$NUMBERS_REPO}}"
-  dev_repo "$OPT_repo"
+  dev_repo "$NUMBERS_REPO"
   dev_agent_set pane
   command -v gh > /dev/null 2>&1 || dev_die 1 "A $DEV_COMMAND needs gh (GitHub CLI)" "Nothing was created"
   dev_has_origin || dev_die 4 "The repository has no origin, so it has no issues or PRs on GitHub" "$DEV_MAIN"
@@ -124,19 +109,13 @@ dev_start() {
     dev_not_main "$branch"
     # An open task is opened again before anything else is asked
     if ! dev_record branch "$branch"; then
-      if [ "$T_WAY" = auto ]; then
-        T_ISSUES="$n" T_ISSUE_URLS=" $IS_URL"
-        ! dev_review_set || return 0
-        dev_unlock reviews # the install of a task may take long
-      else
-        dev_others "$n"
-      fi
+      dev_others "$n"
     fi
   else
     dev_pull
     branch="$PR_BRANCH"
     if [ "$PR_OWN" = false ]; then
-      [ "$T_WAY" != task ] || dev_die 4 "$IS_WHAT is by $IS_LOGIN" "$IS_URL" "A task is an issue or a PR of yours. To review it: $(dev_review_word "$n")"
+      [ "$T_WAY" != task ] || dev_die 4 "$IS_WHAT is by $IS_LOGIN" "$IS_URL" "A task is an issue or a PR of yours. To review it: $(dev_again review "$n")"
       dev_authors "$IS_WHAT" "pulls/$n/reviews" "pulls/$n/comments"
       T_SET="$n"
       dev_open_review "$n" "$IS_WHAT" "$IS_URL" false
@@ -149,12 +128,16 @@ dev_start() {
     case "$branch" in
       '' | -* | *[!A-Za-z0-9._/-]*) dev_die 4 "The branch of $IS_WHAT has an unusual name" "$branch" "Nothing was created" ;;
     esac
+    # What this repository calls by that name is another branch
+    [ "$PR_FORK" = false ] || dev_record branch "$branch" || dev_die 4 "The branch of $IS_WHAT is in a fork, not on origin: $branch" "$IS_URL" \
+      "Go on in a clone of the fork" "Nothing was created"
+    if dev_base && [ "$branch" = "$S_BASE" ]; then
+      dev_die 4 "The branch of $IS_WHAT is $branch, the base branch of the repository" "$IS_URL" "Nothing was created"
+    fi
+    dev_authors "$IS_WHAT" "pulls/$n/reviews" "pulls/$n/comments"
   fi
   dev_open_task "$n" "$branch"
 }
-
-# dev_review_word <PR> — how to review a PR: the old name needs no option for one
-dev_review_word() { if [ -n "${DEV_OLD:-}" ]; then dev_command task "$1"; else dev_again review "$1"; fi; }
 
 # ----
 # dev_review_take <PR> — after dev_issue: put a PR named by its number into the set
@@ -175,6 +158,7 @@ dev_others() {
     return 0
   fi
   while read -r pr how state login assoc url; do
+    [ "$how" != older ] || dev_say "Issue $1 has $state older references that were not looked at"
     [ "$state" = OPEN ] && [ "$login" != "$DEV_ME" ] || continue
     case " $T_OTHERS " in *" $url "*) ;; *) T_OTHERS="${T_OTHERS:+$T_OTHERS }$url" ;; esac
   done <<< "$list"
@@ -183,14 +167,13 @@ dev_others() {
 }
 
 # ----
-# dev_set_add <issue> <its URL> <PRs of an open review> — put the PRs of others that
-# GitHub links to the issue into the set T_SET: those that close it; those that only
-# mention it (a chain often does) with T_WAY=review, or when the open review has
-# them; else they go to SET_MENTIONS. Only those of this repo count, the others go
-# to SET_ELSEWHERE. Each counts like a PR given by its number: its author, its
-# comments and its reviews are checked
+# dev_set_add <issue> <its URL> — put the PRs of others that GitHub links to the issue
+# into the set T_SET: those that close it, and those that only mention it, as a chain
+# often does. Only those of this repo count, the others go to SET_ELSEWHERE. Each
+# counts like a PR given by its number: its author, its comments and its reviews are
+# checked
 dev_set_add() {
-  local n="$1" base="${2%/issues/*}/pull/" marked=" $3 " list pr how state login assoc url
+  local n="$1" base="${2%/issues/*}/pull/" list pr how state login assoc url
   list="$(dev_linked "$n")" || dev_gh_failed "read the PRs linked to issue $n"
   while read -r pr how state login assoc url; do
     [ -n "$pr" ] || continue
@@ -199,29 +182,17 @@ dev_set_add() {
       continue
     fi
     if [ "$url" != "$base$pr" ]; then
-      if [ "$state" = OPEN ] && { [ "$how" = closes ] || [ "$T_WAY" = review ]; }; then
-        case " $SET_ELSEWHERE " in *" $url "*) ;; *) SET_ELSEWHERE="${SET_ELSEWHERE:+$SET_ELSEWHERE }$url" ;; esac
-      fi
+      case "$state $SET_ELSEWHERE " in
+        *" $url "* | [!O]*) ;;
+        *) SET_ELSEWHERE="${SET_ELSEWHERE:+$SET_ELSEWHERE }$url" ;;
+      esac
       continue
     fi
     SET_SEEN="$SET_SEEN$pr "
     case " $T_SET " in *" $pr "*) continue ;; esac
     [ "$state" = OPEN ] || continue
     dev_me || dev_gh_failed "tell who you are"
-    if [ "$login" = "$DEV_ME" ]; then
-      # The user does the issue in it, so its task is their own
-      [ "$how" != closes ] || SET_OWN=true
-      continue
-    fi
-    if [ "$how" = mentions ] && [ "$T_WAY" != review ]; then
-      case "$marked" in
-        *" $pr "*) SET_ISSUE_TOO=true ;;
-        *)
-          case " $SET_MENTIONS " in *" $url "*) ;; *) SET_MENTIONS="${SET_MENTIONS:+$SET_MENTIONS }$url" ;; esac
-          continue
-          ;;
-      esac
-    fi
+    [ "$login" != "$DEV_ME" ] || continue
     case "$assoc" in
       OWNER | MEMBER | COLLABORATOR) ;;
       *) dev_outsider "A PR linked to issue $n" "$login" "$assoc" "$url" ;;
@@ -236,96 +207,64 @@ dev_set_add() {
 # An open review of the same issue, or without issues of one of the PRs, is known
 # by its mark (dev.review* in its worktree) and is the one to go back to; one of
 # a single PR without the mark is only named, as its agent knows no other PR.
-# With T_WAY=auto status 1 says that the issue is to be a task: no PR of others
-# closes it, and no doubt is left whose it is. Holds the lock "reviews", so that
-# two calls at once don't make two reviews of a set
+# Holds the lock "reviews", so that two calls at once don't make two reviews of a set
 dev_review_set() {
-  local n first path what url prs="" urls="" repo_url unseen="" beside=() marked_prs="" told="" issue="${T_ISSUES%% *}"
-  SET_SEEN=" " SET_OWN=false SET_MENTIONS="" SET_ELSEWHERE="" SET_OLDER="" SET_ISSUE_TOO=false
-  [ "$T_WAY" != review ] || SET_ISSUE_TOO=true
+  local n first what urls="" repo_url unseen="" beside=() marked_prs="" told="" issue="${T_ISSUES%% *}"
+  SET_SEEN=" " SET_ELSEWHERE="" SET_OLDER=""
   repo_url="${IS_URL%/*/*}"
   dev_lock reviews
   dev_marked "$T_ISSUES" "$T_SET"
   if [ -n "$MARK_BRANCH" ]; then marked_prs="$(dev_mark "$MARK_PATH" Prs)" told="$(dev_mark "$MARK_PATH" Told)"; fi
-  for n in $T_ISSUES; do dev_set_add "$n" "$repo_url/issues/$n" "$marked_prs"; done
+  for n in $T_ISSUES; do dev_set_add "$n" "$repo_url/issues/$n"; done
   T_SET="$(printf '%s\n' $T_SET | sort -n | xargs)"
   for n in $marked_prs; do
     case "$SET_SEEN" in *" $n "*) ;; *) unseen="${unseen:+$unseen }$n" ;; esac
   done
 
   [ -z "$SET_ELSEWHERE" ] || dev_say "PRs of other repos are linked to issue $T_ISSUES: $SET_ELSEWHERE" "They are not reviewed here"
-  if [ -n "$SET_OLDER" ] && { [ "$T_WAY" = review ] || [ -z "$T_SET" ]; }; then
-    dev_say "Issue $issue has $SET_OLDER older references that were not looked at" \
-      "A PR among them is not named here; its review starts by its own number"
-  fi
+  [ -z "$SET_OLDER" ] || dev_say "Issue $issue has $SET_OLDER older references that were not looked at" \
+    "A PR among them is not named here; its review starts by its own number"
   if [ -z "$T_SET" ]; then
     # They may be open, among the references that were not read
     [ -z "$SET_OLDER" ] || [ -z "$unseen" ] ||
       dev_die 4 "Issue $issue has an open review, but no reference to its PRs was read: $unseen" "$MARK_PATH" \
-        "To go on there, while PR ${MARK_BRANCH#review-} is open: $(dev_review_word "${MARK_BRANCH#review-}")" \
-        "To start a task of your own: $(dev_again task "$issue")" "Nothing was started"
-    [ "$T_WAY" != review ] ||
-      dev_die 4 "No open PR of somebody else closes or mentions issue $T_ISSUES" "Nothing was created"
+        "To go on there, while PR ${MARK_BRANCH#review-} is open: $(dev_again review "${MARK_BRANCH#review-}")" "Nothing was started"
+    dev_die 4 "No open PR of somebody else closes or mentions issue $T_ISSUES" "Nothing was created"
   fi
   first="${T_SET%% *}"
   for n in $T_SET; do
     urls="${urls:+$urls }$repo_url/pull/$n"
     case " $told " in *" $n "*) ;; *) T_UNTOLD="${T_UNTOLD:+$T_UNTOLD }$repo_url/pull/$n" ;; esac
     if [ -z "$MARK_BRANCH" ] && dev_record branch "review-$n" && [ -d "$REC_PATH" ]; then
-      beside+=("$REC_PATH: go on there with $(dev_command "$([ -n "${DEV_OLD:-}" ] && echo task || echo review)" "$n"), or remove it (with its .task/) by $(dev_command rm "review-$n")")
+      beside+=("$REC_PATH: go on there with $(dev_command review "$n"), or remove it (with its .task/) by $(dev_command "worktree rm" "review-$n")")
     fi
   done
   if [ -n "$MARK_BRANCH" ]; then first="${MARK_BRANCH#review-}"; else T_UNTOLD=""; fi
+  [ ${#beside[@]} -eq 0 ] ||
+    dev_die 4 "One of these PRs has a review of its own, so none starts for all of them: $urls" "${beside[@]}" "Nothing was created"
 
-  if [ -n "$T_SET" ]; then
-    if [ ${#beside[@]} -gt 0 ] && { [ "$T_WAY" = review ] || [ "$T_SET" != "$first" ]; }; then
-      dev_die 4 "One of these PRs has a review of its own, so none starts for all of them: $urls" "${beside[@]}" "Nothing was created"
-    fi
-    if [ "$T_WAY" = auto ] && [ -n "$MARK_BRANCH" ]; then
-      dev_say "Issue $issue has an open review" "A task of your own instead: $(dev_again task "$issue")"
-    elif [ "$T_WAY" = auto ]; then
-      dev_say "Issue $issue is already being done: $urls" "Only the review starts, no task of your own"
-    fi
-  elif [ -n "$SET_MENTIONS" ] && [ "$SET_OWN" = false ]; then
-    # Without a PR of others that closes it, the user's own PR or local branch tells
-    # whose task it is; a mere mention does not. A PR on the task's branch need not
-    # name the issue
-    prs="$(dev_gh pr list --head "issue-$issue" --state open --json author --jq '.[].author.login')" ||
-      dev_gh_failed "tell whether issue-$issue has a PR"
-    case $'\n'"$prs"$'\n' in *$'\n'"$DEV_ME"$'\n'*) SET_OWN=true ;; esac
-    [ "$SET_OWN" = true ] || git -C "$DEV_MAIN" show-ref --verify --quiet "refs/heads/issue-$issue" ||
-      dev_die 4 "Open PRs of others mention issue $issue, but none closes it: $SET_MENTIONS" \
-        "To review them:             $(dev_again review "$issue")" \
-        "To start a task of your own: $(dev_again task "$issue")" "Nothing was created"
-  fi
-  [ -z "$SET_MENTIONS" ] || dev_say "Open PRs of others only mention issue $issue and are left out: $SET_MENTIONS" \
-    "To review them too: $(dev_again review "$issue")"
-  [ -n "$T_SET" ] || return 1
-
-  what="Issue $T_ISSUES" url="$urls"
-  if [ -z "$T_ISSUES" ]; then
-    what="Pull requests $T_SET"
-  elif [ -z "$MARK_BRANCH" ] && [ "$T_WAY" != review ]; then
-    what="Pull request $first"
-  fi
+  what="Issue $T_ISSUES"
+  [ -n "$T_ISSUES" ] || what="Pull requests $T_SET"
   # The issue goes along: PRs that only mention it don't tell the agent what is wanted
-  [ "$SET_ISSUE_TOO" = false ] || url="$url$T_ISSUE_URLS"
-  dev_open_review "$first" "$what" "$url" true
+  dev_open_review "$first" "$what" "$urls$T_ISSUE_URLS" true
 }
 
 # ----
 # dev_open_review <PR> <what> <urls> <a set> — the worktree review-<PR>, made or opened
 # again, and its agent. The mark of a set keeps the PRs before the issue: cut off
-# in between, dev rm --finished still keeps the review
+# in between, dev worktree rm --finished still keeps the review
 dev_open_review() {
   local branch="review-$1" set_all n issues
   dev_lock reviews
   dev_lock "$branch"
   dev_locate "$branch"
-  DEV_CREATED=false DEV_FROM="" DEV_INSTALL=none
+  dev_prompt review "$3"
+  dev_agent_ready "$(dev_agent_command review)"
+  DEV_CREATED=false DEV_FROM="" DEV_INSTALL=none REVIEW_BEHIND=false
   if [ "$DEV_KNOWN" = true ]; then
     # One made before reviews had their own git config gets it now
     dev_review_config "$DEV_WT"
+    dev_review_behind "$1"
   else
     dev_review_make "$1" "$branch"
     DEV_CREATED=true DEV_FROM="pull request $1"
@@ -338,7 +277,6 @@ dev_open_review() {
     [ -z "$issues" ] || dev_mark "$DEV_WT" Issue "$issues"
   fi
   dev_session_open "$branch"
-  dev_prompt review "$3"
   dev_agent_open review "$2" "$3"
   # What a running agent was given stays as it was
   if [ "$DEV_AGENT" != running ] && [ -n "$(dev_mark "$DEV_WT" Prs)$(dev_mark "$DEV_WT" Issue)" ]; then
@@ -353,8 +291,9 @@ dev_open_task() {
   dev_lock "$2"
   dev_locate "$2"
   [ "$DEV_KNOWN" = true ] || dev_task_back "$1" "$2"
-  dev_make "$2"
   dev_prompt task "$IS_URL"
+  dev_agent_ready "$(dev_agent_command task)"
+  dev_make "$2"
   dev_agent_open task "$IS_WHAT" "$IS_URL"
   dev_opened task "$2" "$IS_URL"
 }
@@ -381,7 +320,7 @@ dev_task_back() {
       "Its task is not opened again; nothing was created"
   fi
   # Exit 2: origin has no such branch; anything else but 0: origin did not answer
-  remote="$(git -C "$DEV_MAIN" ls-remote --exit-code origin "refs/heads/$branch" 2> /dev/null)"
+  remote="$(dev_origin ls-remote --exit-code origin "refs/heads/$branch" 2> /dev/null)"
   case $? in
     0) tip="${remote%%[[:space:]]*}" ;;
     2)
@@ -397,21 +336,30 @@ dev_task_back() {
   esac
   if [ -n "$tip" ] && git -C "$DEV_MAIN" show-ref --verify --quiet "refs/heads/$branch" &&
     [ "$(git -C "$DEV_MAIN" rev-parse "refs/heads/$branch")" != "$tip" ]; then
-    git -C "$DEV_MAIN" fetch -q origin "refs/heads/$branch" >&2 || dev_die 1 "Cannot fetch $branch from origin" "Nothing was created"
+    dev_origin fetch -q origin "refs/heads/$branch" >&2 || dev_die 1 "Cannot fetch $branch from origin" "Nothing was created"
     dev_forward "$branch" "$tip" "origin/$branch"
   fi
+}
+
+# ----
+# dev_agent_command task|review — the agent as it is started. Claude reads only the
+# user's settings in a review (and the managed ones): the PR's own .claude/settings*.json,
+# its project hooks among them, are the PR's content
+dev_agent_command() {
+  case "$1:$DEV_AGENT_CMD" in
+    review:claude | review:claude" "* | review:claude-*) printf '%s --setting-sources user\n' "$DEV_AGENT_CMD" ;;
+    *) printf '%s\n' "$DEV_AGENT_CMD" ;;
+  esac
 }
 
 # ----
 # dev_agent_open task|review <what> <url> — start the agent with PROMPT, and say what
 # happened. Without a tmux session it prints the command that starts it
 dev_agent_open() {
-  local label=Task note="" started="Task started" agent="$DEV_AGENT_CMD"
+  local label=Task note="" started="Task started" agent
+  agent="$(dev_agent_command "$1")"
   if [ "$1" = review ]; then
     label=Review note=" (nothing was installed or run there)" started="Review started; nothing was installed or run"
-    # Claude reads only the user's settings there (and the managed ones): the PR's
-    # own .claude/settings*.json, its project hooks among them, are the PR's content
-    case "${agent%% *}" in claude | claude-*) agent="$agent --setting-sources user" ;; esac
   fi
   [ "$DEV_CREATED" = true ] || started="$label opened again, agent started"
   if [ -z "$DEV_SESSION" ]; then
@@ -422,9 +370,9 @@ dev_agent_open() {
     printf '\nStart the agent in the worktree%s:\n  %s\n' "$note" "$DEV_START" >&2
     return 0
   fi
-  dev_agent_type "$agent"
+  dev_agent_start
   if [ "$DEV_AGENT" = running ]; then
-    dev_say "$label opened again" "$2: $3" "tmux: $DEV_SESSION, window agent" "Something runs there already, so it got no keys"
+    dev_say "$label opened again" "$2: $3" "tmux: $DEV_SESSION, window agent" "Something runs there already, so it was left alone"
     [ -z "$T_UNTOLD" ] || dev_say "The agent there was not told of: $T_UNTOLD" "Tell it, or end it and run this command again"
     return 0
   fi
@@ -432,24 +380,24 @@ dev_agent_open() {
   [ -z "$T_UNTOLD" ] || dev_say "New in this review: $T_UNTOLD"
   case "$DEV_AGENT" in
     ended) dev_say "The agent has ended already, or there is no such command: $agent" "See the window agent of the session $DEV_SESSION" ;;
-    pending) dev_say "The shell in the window agent has not taken the command within ten seconds" "See the session $DEV_SESSION" ;;
+    pending) dev_say "The shell in the window agent has not come to the agent within ten seconds" "See the session $DEV_SESSION" ;;
   esac
 }
 
 # ----
 # dev_opened task|review <branch> <urls> — the result on stdout, then the session on
-# the screen when it was open before. An old name prints only messages
+# the screen when it was open before
 dev_opened() {
   if [ "${OPT_json:-}" = true ]; then
     jq -n --arg repo "$DEV_MAIN" --arg project "$S_NAME" --arg kind "$1" --arg branch "$2" --arg path "$DEV_WT" \
       --arg session "$DEV_SESSION" --argjson created "$DEV_CREATED" --arg from "$DEV_FROM" --arg install "$DEV_INSTALL" \
-      --arg agent "$DEV_AGENT" --arg start "$DEV_START" --arg urls "$3" --arg prs "$T_SET" --arg untold "$T_UNTOLD" --arg others "$T_OTHERS" '
+      --arg agent "$DEV_AGENT" --arg start "$DEV_START" --arg urls "$3" --arg prs "$T_SET" --arg untold "$T_UNTOLD" --arg others "$T_OTHERS" --argjson behind "${REVIEW_BEHIND:-false}" '
       def value: if . == "" then null else . end;
       def words: split(" ") | map(select(. != ""));
       {repo: $repo, project: ($project | value), kind: $kind, urls: ($urls | words), prs: ($prs | words | map(tonumber)),
         branch: $branch, path: $path, session: ($session | value), created: $created, from: ($from | value), install: $install,
-        agent: $agent, start: ($start | value), untold: ($untold | words), others: ($others | words)}'
-  elif [ -z "${DEV_OLD:-}" ]; then
+        agent: $agent, start: ($start | value), untold: ($untold | words), others: ($others | words), behind: $behind}'
+  else
     printf '%s\n' "$DEV_WT"
   fi
   [ -z "$DEV_SESSION" ] || [ "$DEV_CREATED" = true ] || dev_go
@@ -476,7 +424,7 @@ dev_new_issue() {
     dev_die 4 "--new talks with the user, so it needs a terminal" "Write the issue yourself: gh issue create; then: dev task <number>"
   T_LANG="$OPT_lang" T_AGENT="$OPT_agent" T_ANY=""
   [ -z "$T_LANG" ] || dev_is_lang "$T_LANG" || dev_usage "Not a language code: $T_LANG" "Two or three letters, maybe with a region: ru, ua, pt-BR"
-  dev_repo "$OPT_repo"
+  dev_repo
   dev_agent_set here
   dev_words "${ARGS[*]}"
 }

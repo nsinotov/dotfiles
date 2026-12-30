@@ -20,7 +20,7 @@ dev_main_of() {
 }
 
 # ----
-# dev_known — the main checkouts dev knows by name, a path a line: each
+# dev_known — the main checkouts config.sh leads to, a path a line: each
 # PROJECT_<N>_WT_REPO, then what is directly in each PROJECT_<N>_DIR. A linked
 # worktree has a file .git, so only a folder .git counts there
 dev_known() {
@@ -33,14 +33,14 @@ dev_known() {
       for dir in "$dir" "$dir"/*/; do printf '%s\n' "${dir%/}"; done
     done
   } | while IFS= read -r dir; do
-    [ -n "$dir" ] && [ -d "$dir/.git" ] && dev_real "$dir"
+    if [ -n "$dir" ] && [ -d "$dir/.git" ]; then dev_real "$dir"; fi
   done | awk '!seen[$0]++'
 }
 
 # ----
-# dev_slug <URL> — owner/repo in lower case, of a web page or of a remote (also
-# git@host:owner/repo.git); nothing for a local path. The host does not count:
-# remotes use names of ~/.ssh/config there
+# dev_slug <URL of a remote> — owner/repo in lower case (also of git@host:owner/repo.git);
+# nothing for a local path. The host does not count: remotes use names of ~/.ssh/config
+# there
 dev_slug() {
   local url="$1"
   case "$url" in
@@ -52,103 +52,67 @@ dev_slug() {
     *:*) url="${url#*:}" ;;
     *) return 0 ;;
   esac
-  url="${url%%[?#]*}"
   url="${url#/}"
-  case "$url" in
-    */*/issues | */*/issues/* | */*/pull/* | */*/pulls | */*/tree/* | */*/blob/* | */*/commit/*)
-      url="$(printf '%s\n' "$url" | cut -d / -f 1,2)"
-      ;;
-  esac
   url="${url%/}"
   printf '%s\n' "${url%.git}" | LC_ALL=C tr '[:upper:]' '[:lower:]'
 }
 
-# dev_pick <what was asked> <paths> — set DEV_MAIN when there is exactly one path;
-# status 1 when there is none
-dev_pick() {
-  case "$2" in
-    '') return 1 ;;
-    *$'\n'*)
-      dev_say "$1 fits several repositories"
-      printf '%s\n' "$2" | sed 's/^/  /' >&2
-      dev_die 3 "Name one by its path: -R <path>"
-      ;;
-  esac
-  DEV_MAIN="$2"
+# dev_slugs <folder> [<remote>] — the same of the remotes of a repository, a line each, as
+# they are configured, before url.<base>.insteadOf changes them
+dev_slugs() {
+  git -C "$1" config --get-regexp "^remote[.]${2:-.*}[.]url\$" | while read -r _ url; do dev_slug "$url"; done
 }
 
 # ----
-# dev_repo [<name|path|owner/repo|URL>] — set DEV_MAIN (the main checkout),
-# DEV_COMMON (its .git), DEV_HERE (the path given, else the current folder) and
-# the settings S_*; the default is the repository of
-# the current folder. A path begins with / . or ~, so that owner/repo is never
-# mistaken for one
+# dev_repo [<host/owner/repo>] — set DEV_MAIN (the main checkout), DEV_COMMON (its .git)
+# and the settings S_*, for the repository of the current folder. <host/owner/repo>
+# comes from the address of an issue or PR: when no remote of the current one has it
+# (that of a fork may be called upstream), the repository is taken from the ones
+# config.sh leads to, if exactly one of them has that origin. A current one whose
+# remotes tell no address stays, as dev_issue compares the address with GitHub's.
+# DEV_AT is what a command in a message needs to work from the caller's folder
 dev_repo() {
-  local want="${1:-}" i dir hits="" slug
-  DEV_MAIN="" DEV_BLOCK="" DEV_HERE=.
-  case "$want" in
-    '')
-      DEV_MAIN="$(dev_main_of .)" ||
-        dev_die 3 "The current folder is in no git repository" "$(pwd)" "Name one: -R <name|path|owner/repo|URL>; dev ls --all lists the known ones"
-      ;;
-    /* | . | ./* | .. | ../* | '~' | '~/'*)
-      case "$want" in '~'*) want="$HOME${want#\~}" ;; esac
-      DEV_MAIN="$(dev_main_of "$want")" || dev_die 3 "No git repository at $want"
-      DEV_HERE="$want"
-      ;;
-    *:* | */*)
-      slug="$(printf '%s\n' "$want" | LC_ALL=C tr '[:upper:]' '[:lower:]')"
-      case "$want" in *:*) slug="$(dev_slug "$want")" ;; esac
-      case "$slug" in
-        ?*/?*) ;;
-        *) dev_die 2 "Not a repository: $want" "Give a name, a path that begins with / . or ~, owner/repo, or a URL" ;;
-      esac
-      # The address as it is configured, before url.<base>.insteadOf changes it
-      hits="$({
-        dev_main_of .
-        dev_known
-      } | awk '!seen[$0]++' | while IFS= read -r dir; do
-        [ "$(dev_slug "$(git -C "$dir" config remote.origin.url)")" != "$slug" ] || printf '%s\n' "$dir"
-      done)"
-      dev_pick "$want" "$hits" ||
-        dev_die 3 "No known repository has $slug as its origin" \
-          "dev knows the repositories of the projects in config.sh, and those directly in their folders" \
-          "Any other one goes by its path: -R <path>"
-      ;;
-    *)
-      for i in $(dev_blocks); do
-        [ "$(dev_block "$i" NAME)" = "$want" ] || continue
-        dir="$(dev_block "$i" WT_REPO)"
-        [ -n "$dir" ] || break # only a folder: maybe a repository has that name
-        [ -d "$dir" ] || dev_die 3 "Cannot enter the main repo of $want" "$dir"
-        DEV_BLOCK="$i"
-        DEV_MAIN="$(dev_real "$dir")"
-        break
-      done
-      if [ -z "$DEV_MAIN" ]; then
-        for i in $(dev_blocks); do
-          dir="$(dev_block "$i" WT_REPO)"
-          [ "$(basename "$dir")" != "$want" ] || [ ! -d "$dir" ] || hits="$hits$(dev_real "$dir")"$'\n'
-        done
-        dev_pick "$want" "$(printf '%s' "$hits" | awk '!seen[$0]++')" ||
-          dev_pick "$want" "$(dev_known | awk -v n="$want" -F / '$NF == n')" ||
-          dev_die 3 "No known repository is called $want" "dev ls --all lists the known ones; any other one goes by its path: -R <path>"
-      fi
-      ;;
-  esac
+  local slug="${1:-}" hits dir own=""
+  slug="${slug#*/}" DEV_AT=""
+  DEV_MAIN="$(dev_main_of .)" || DEV_MAIN=""
+  [ -z "$DEV_MAIN" ] || own="$(dev_slugs "$DEV_MAIN")"
+  if [ -n "$slug" ] && ! grep -qxF "$slug" <<< "$own"; then
+    hits="$(dev_known | while IFS= read -r dir; do
+      [ "$(dev_slugs "$dir" origin)" != "$slug" ] || printf '%s\n' "$dir"
+    done)"
+    [ -n "$hits" ] || [ -n "$own" ] || hits="$DEV_MAIN"
+    case "$hits" in
+      '') dev_die 3 "The address is of $slug, and this folder is not in that repository" "$(pwd)" \
+        "Call dev in the folder of $slug, or name it: -C <path>" ;;
+      *$'\n'*)
+        dev_say "Several folders have $slug as their origin"
+        printf '%s\n' "$hits" | sed 's/^/  /' >&2
+        dev_die 3 "It is not clear which folder of $slug is meant" "Call dev in one of them, or name it: -C <path>"
+        ;;
+    esac
+    [ "$DEV_MAIN" = "$hits" ] || DEV_ELSEWHERE=true
+    DEV_MAIN="$hits"
+  fi
+  [ -n "$DEV_MAIN" ] || dev_die 3 "This folder is in no git repository" "$(pwd)" \
+    "Call dev in a repository, or name its folder: -C <path>. dev worktree ls --all lists the known ones"
   # git would act on an outer repository, or has no checkout to work with
   if [ "$(git -C "$DEV_MAIN" rev-parse --is-inside-work-tree 2> /dev/null)" != true ] ||
     ! [ "$(git -C "$DEV_MAIN" rev-parse --show-toplevel 2> /dev/null)" -ef "$DEV_MAIN" ]; then
     dev_die 4 "The main repo is not the top of a git repository" "$DEV_MAIN"
   fi
   DEV_COMMON="$(cd "$DEV_MAIN" && cd "$(git rev-parse --git-common-dir)" && pwd -P)"
+  [ "${DEV_ELSEWHERE:-}" != true ] || DEV_AT=" -C $(dev_quote "$DEV_MAIN")"
   dev_settings
   dev_quiet_ssh
 }
 
-# dev_repo_word — the repository as -R takes it from any folder
-dev_repo_word() {
-  case "$S_SOURCE" in "project "*) printf '%s\n' "$S_NAME" ;; *) printf '%s\n' "$DEV_MAIN" ;; esac
+# ----
+# dev_origin <git arguments> — git in the main checkout, for what asks origin. A fetch
+# may bring much, so it gets more time; both end when nothing comes for a minute
+dev_origin() {
+  local limit=60
+  [ "$1" != fetch ] || limit=900
+  dev_limit "$limit" git -C "$DEV_MAIN" -c http.lowSpeedLimit=1 -c http.lowSpeedTime=60 "$@"
 }
 
 # dev_has_origin — whether the repository has a remote called origin
@@ -164,7 +128,7 @@ dev_base() {
   if dev_has_origin; then
     S_BASE="$(git -C "$DEV_MAIN" symbolic-ref -q refs/remotes/origin/HEAD)"
     S_BASE="${S_BASE#refs/remotes/origin/}"
-    [ -n "$S_BASE" ] || S_BASE="$(git -C "$DEV_MAIN" ls-remote --symref origin HEAD 2> /dev/null |
+    [ -n "$S_BASE" ] || S_BASE="$(dev_origin ls-remote --symref origin HEAD 2> /dev/null |
       awk '$1 == "ref:" { sub("^refs/heads/", "", $2); print $2; exit }')"
   else
     local name

@@ -15,7 +15,7 @@ dev_shell() {
 
 # ----
 # dev_agent_set pane|here — set DEV_AGENT_CMD to the agent: that of --agent, else of
-# the settings. One given by hand is typed into a shell later, so only a plain
+# the settings. One given by hand becomes part of a command line, so only a plain
 # name passes, and it must exist there: a Claude account is a function of the
 # interactive shell, which no other shell knows
 dev_agent_set() {
@@ -65,12 +65,12 @@ dev_add() {
 # run nothing and to change no file
 dev_prompt() {
   local lang='Talk to me in the language whose code is "{lang}", in English when it is empty.' template dev=dev
-  # An old name works before install.sh has made the link of dev
+  # Before install.sh has made its link, dev is known only by its path
   command -v dev > /dev/null 2>&1 || dev="$(dev_quote "$DEV_ROOT/tools/dev")"
   case "$1" in
     task) template="Read the GitHub issue {url} and the code it concerns. Ask me about anything unclear, then write a plan and wait for my approval before you change anything. $lang" ;;
     review) template="Review the GitHub pull request {url} (several are one set; an issue among them says what they are for). Its code is here only to be read: install, build and run nothing. Tell me what it does, how it works and what is risky, and post nothing on GitHub without my approval. $lang" ;;
-    words) template="This is a task in my words: {url}. Write a short GitHub issue for it, in my terms and adding nothing, show me its title and body, and wait for my yes. Then create it with gh issue create and start it: $dev task <number> -R $(dev_quote "$(dev_repo_word)"). Add --lang with the code of the language we talk in (not for English), and --agent with the name in the line \"Claude account:\", if there is one. Change no file here. Talk to me in the language of my words." ;;
+    words) template="This is a task in my words: {url}. Write a short GitHub issue for it, in my terms and adding nothing, show me its title and body, and wait for my yes. Then create it with gh issue create and start it: $dev task <number> -C $(dev_quote "$DEV_MAIN"). Add --lang with the code of the language we talk in (not for English), and --agent with the name in the line \"Claude account:\", if there is one. Change no file here. Talk to me in the language of my words." ;;
   esac
   case "$1:${CLAUDE_TASK_PROMPT:-}" in
     *: | review:[!/]* | words:[!/]*) ;;
@@ -86,74 +86,111 @@ dev_prompt() {
 }
 
 # ----
-# dev_at_prompt <pane> — whether the pane shows the prompt of a shell: the
-# foreground of its terminal is one shell and nothing else. The name of the
-# command alone does not tell: a script, or sh -c <command>, is named sh too
-dev_at_prompt() {
-  local tty stat cmd args count=0
-  tty="$(tmux display-message -p -t "$1" '#{pane_tty}')"
-  [ -n "$tty" ] || return 1
+# dev_pane_state <pane> — idle: one shell at its prompt and nothing else on the
+# terminal; prompt: the same, with something behind it (a job, a suspended program);
+# busy: anything else. The name of the command alone does not tell: a script, or
+# sh -c <command>, is named sh too
+dev_pane_state() {
+  local tty stat cmd args front=0 behind=0
+  tty="$(tmux display-message -p -t "$1" '#{pane_tty}' 2> /dev/null)"
+  [ -n "$tty" ] || { echo busy; return; }
   while read -r stat cmd args; do
     case "$stat" in
-      *+*) ;; # in the foreground
-      *) continue ;;
+      '' | *Z*) continue ;;
+      *+*) front=$((front + 1)) ;;
+      *)
+        behind=$((behind + 1))
+        continue
+        ;;
     esac
-    count=$((count + 1))
     cmd="${cmd##*/}"
     case "${cmd#-}" in
       sh | bash | zsh | dash | ksh | fish) ;;
-      *) return 1 ;;
+      *) echo busy; return ;;
     esac
     # Anything but options is a script or a command
-    case " $args" in *" "[!-]*) return 1 ;; esac
-  done <<< "$(ps -t "${tty#/dev/}" -o stat= -o args=)"
-  [ "$count" -eq 1 ]
+    case " $args" in *" "[!-]*) echo busy; return ;; esac
+  done <<< "$(ps -t "${tty#/dev/}" -o stat= -o args= 2> /dev/null)"
+  case "$front:$behind" in 1:0) echo idle ;; 1:*) echo prompt ;; *) echo busy ;; esac
+}
+
+# dev_pane_runs <pane> — the name of the program that runs there; nothing at a prompt
+dev_pane_runs() { [ "$(dev_pane_state "$1")" != busy ] || tmux display-message -p -t "$1" '#{pane_current_command}'; }
+
+# ----
+# dev_agent_ready <command> — before the session of a task or review is opened: set
+# DEV_PANE, the command of a pane that starts the agent with PROMPT and is a shell at
+# its prompt once the agent has ended. Nothing is ever typed into a shell, where text
+# may be left at the prompt. The agent goes through the user's interactive shell, which
+# alone knows a Claude account; the prompt through a file, as one argument. The folder
+# T_PROMPT tells how far it is: without "prompt" the agent got it, and it goes when
+# the agent has ended. The agent's shell may have taken the terminal for itself and
+# not given it back; perl does that, as a shell that waits for it may never stop
+dev_agent_ready() {
+  local shell file
+  DEV_PANE=() DEV_PANE_USED=false
+  dev_tmux_on || return 0
+  T_PROMPT="$(mktemp -d)" && printf '%s' "$PROMPT" > "$T_PROMPT/prompt" ||
+    dev_die 1 "Cannot write the prompt to a file" "Nothing was created"
+  shell="$(dev_shell pane)"
+  file="$(dev_quote "$T_PROMPT/prompt")"
+  # shellcheck disable=SC2016  # for the sh of the pane
+  DEV_PANE=(/bin/sh -c 'trap : INT; cd "$2"; "$1" -lic "$3"; rm -rf "$4"
+    perl -MPOSIX -e "\$SIG{TTOU} = q(IGNORE); tcsetpgrp(0, getpgrp)"; exec "$1" -l' dev-agent
+    "$shell" "$DEV_WT" "$1 \"\$(cat $file; rm -f $file)\"" "$T_PROMPT")
 }
 
 # ----
-# dev_agent_type <command> — type the command with PROMPT into the window agent of
-# DEV_SESSION, added when it has none. Sets DEV_AGENT: started; ended, when the
-# window is back at its prompt; pending, when its shell has not taken the command;
-# running, when something runs there already, which gets no keys. Stays until
-# that is known, under the lock of the branch: a second call would else find the
-# prompt still there and type again
-dev_agent_type() {
-  local pane file quoted tries=0 runs=0 check=true
-  pane="$(tmux list-panes -t "=$DEV_SESSION:=agent" -F '#{pane_id}' 2> /dev/null | head -n 1)"
-  if [ -z "$pane" ]; then
-    pane="$(tmux new-window -d -P -F '#{pane_id}' -t "=$DEV_SESSION:" -n agent -c "$DEV_WT")"
-    dev_session_saved
-    check=false
-  fi
-  [ -n "$pane" ] || dev_die 1 "tmux made no window for the agent" "session: $DEV_SESSION" "worktree: $DEV_WT"
+# dev_agent_start — start DEV_PANE in the window agent of DEV_SESSION, unless the new
+# session did that. An idle shell there makes room for it, with whatever stands at its
+# prompt; one with something behind it is kept, as the window agent-old. Sets
+# DEV_AGENT: started; ended, when the agent has ended at once; pending, when the shell
+# has not come to it in ten seconds; running, when something runs there already, which
+# is left alone. Stays until that is known, under the lock of the branch
+dev_agent_start() {
+  local line pane="" state="" tries
+  line="$(tmux list-panes -s -t "=$DEV_SESSION:" -F '#{window_name}:#{window_id}:#{pane_id}' 2> /dev/null | grep '^agent:' | head -n 1)"
+  DEV_WINDOW="${line#agent:}" pane="${line##*:}"
+  DEV_WINDOW="${DEV_WINDOW%%:*}"
   DEV_AGENT=running
-  # In a window made just now a shell is still starting, so it needs no look
-  if [ "$check" = true ] && [ "$DEV_SESSION_NEW" = false ]; then dev_at_prompt "$pane" || return 0; fi
-  # The prompt goes through a file, so the typed command holds only its path
-  file="$(mktemp)" && printf '%s' "$PROMPT" > "$file" || dev_die 1 "Cannot write the prompt to a file" "worktree: $DEV_WT"
-  quoted="$(dev_quote "$file")"
-  # Keys typed before the shell has drawn its prompt may get lost; ten seconds at most
-  while [ "$tries" -lt 50 ] && ! tmux capture-pane -p -t "$pane" | grep -q '[^[:space:]]'; do
-    sleep 0.2
-    tries=$((tries + 1))
-  done
-  tmux send-keys -t "$pane" -l "$1 \"\$(cat $quoted; rm -f $quoted)\""
-  tmux send-keys -t "$pane" Enter
-  # In a window with several panes the last one made has the cursor
-  tmux select-pane -t "$pane"
+  if [ "$DEV_PANE_USED" = false ]; then
+    if [ -n "$pane" ]; then
+      # A shell that is still starting runs other programs for a moment
+      for tries in 1 2 3; do
+        state="$(dev_pane_state "$pane")"
+        [ "$state" = busy ] || break
+        sleep 0.3
+      done
+    fi
+    case "$state" in
+      busy) return 0 ;;
+      idle) tmux respawn-pane -k -t "$pane" "${DEV_PANE[@]}" || dev_die 1 "tmux could not start the agent" "session: $DEV_SESSION" ;;
+      *)
+        [ -z "$pane" ] || tmux rename-window -t "$DEV_WINDOW" agent-old
+        line="$(dev_tmux_in "$DEV_WT" new-window -d -P -F '#{window_id}:#{pane_id}' -t "=$DEV_SESSION:" -n agent "${DEV_PANE[@]}")"
+        [ -n "$line" ] || dev_die 1 "tmux made no window for the agent" "session: $DEV_SESSION" "worktree: $DEV_WT"
+        DEV_WINDOW="${line%%:*}" pane="${line##*:}"
+        dev_session_saved
+        ;;
+    esac
+    # In a window with several panes the last one made has the cursor
+    tmux select-pane -t "$pane"
+  fi
   DEV_AGENT=pending
   for ((tries = 0; tries < 100; tries++)); do
-    [ -e "$file" ] || break
+    [ -e "$T_PROMPT/prompt" ] || break
     sleep 0.1
   done
-  [ ! -e "$file" ] || return 0
+  if [ -e "$T_PROMPT/prompt" ]; then
+    T_PROMPT="" # it may still be read
+    return 0
+  fi
   # One that is still there half a second later has started
-  DEV_AGENT=ended
-  for ((tries = 0; tries < 15 && runs < 5; tries++)); do
-    if dev_at_prompt "$pane"; then runs=0; else runs=$((runs + 1)); fi
+  DEV_AGENT=started
+  for tries in 1 2 3 4 5; do
+    [ -d "$T_PROMPT" ] || DEV_AGENT=ended
     sleep 0.1
   done
-  [ "$runs" -lt 5 ] || DEV_AGENT=started
 }
 
 # dev_go — show the window agent of DEV_SESSION: switch to it inside tmux, else
@@ -161,6 +198,6 @@ dev_agent_type() {
 # of its user, whose screen must not move
 dev_go() {
   [ "$DEV_TTY" = true ] && [ -t 1 ] || return 0
-  tmux select-window -t "=$DEV_SESSION:=agent" || return 0
+  tmux select-window -t "$DEV_WINDOW" || return 0
   if [ -n "${TMUX:-}" ]; then tmux switch-client -t "=$DEV_SESSION"; else tmux attach -t "=$DEV_SESSION"; fi
 }

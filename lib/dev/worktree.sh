@@ -37,6 +37,12 @@ dev_record() {
   return 1
 }
 
+# dev_is_worktree <folder> — whether git there works on this repository; what is at the
+# place of a worktree now may be another one, or files without any
+dev_is_worktree() {
+  [ -e "$1/.git" ] && [ "$(cd "$1" && cd "$(git rev-parse --git-common-dir 2> /dev/null || echo /)" && pwd -P)" -ef "$DEV_COMMON" ]
+}
+
 # ----
 # dev_target <branch> — where a new worktree of the branch goes: in WT_DIR, else
 # next to the main checkout. With {repo} in it the folder is the repository's
@@ -76,9 +82,29 @@ dev_hook() {
 }
 
 # ----
+# dev_install <branch> <worktree> <what a failed PRETEST says> — PRETEST and WT_INSTALL,
+# with the outcome in DEV_INSTALL
+dev_install() {
+  DEV_INSTALL=none
+  [ -n "$S_INSTALL" ] || return 0
+  # Before the install, whose scripts come from the branch
+  [ -z "$S_PRETEST" ] || dev_hook "$1" "$2" "$S_PRETEST" ||
+    dev_die 1 "PRETEST failed, so nothing was installed" "worktree: $2" "$3"
+  if dev_hook "$1" "$2" "$S_INSTALL"; then
+    DEV_INSTALL=ok
+    rm -f "$(dev_state install "$1")"
+  else
+    DEV_INSTALL=failed
+    : > "$(dev_state install "$1")"
+    dev_say "WT_INSTALL failed; the worktree is there without it" "$2"
+  fi
+}
+
+# ----
 # dev_setup <branch> <worktree> — make a new worktree ready to work in. Its marker
 # goes last, so what was interrupted or has failed is done again by the next call.
-# A failed install does not stop it: the agent there can see and repair that
+# A failed install does not stop it: the agent there can see and repair that. It
+# leaves a note, by which the next dev worktree new tries it again
 dev_setup() {
   local file
   for file in $S_ENV_FILES; do
@@ -86,17 +112,7 @@ dev_setup() {
     mkdir -p "$(dirname "$2/$file")" && cp "$S_REPO/$file" "$2/$file" ||
       dev_die 1 "Cannot copy $file into the worktree" "$2"
   done
-  DEV_INSTALL=none
-  if [ -n "$S_INSTALL" ]; then
-    # Before the install, whose scripts come from the branch
-    [ -z "$S_PRETEST" ] || dev_hook "$1" "$2" "$S_PRETEST" ||
-      dev_die 1 "PRETEST failed, so nothing was installed" "worktree: $2" "The next call tries it again"
-    DEV_INSTALL=ok
-    dev_hook "$1" "$2" "$S_INSTALL" || {
-      DEV_INSTALL=failed
-      dev_say "WT_INSTALL failed; the worktree is there without it" "$2"
-    }
-  fi
+  dev_install "$1" "$2" "The next call tries it again"
   if [ -n "${WT_AFTER_NEW:-}" ]; then
     if [ -z "$S_NAME" ]; then
       dev_say "WT_AFTER_NEW was skipped: the repository is in no project's folder" "$DEV_MAIN"
@@ -128,6 +144,8 @@ dev_locate() {
     DEV_WT="$REC_PATH"
     [ -d "$DEV_WT" ] || dev_die 4 "The worktree of $1 is missing" "$DEV_WT" \
       "Let git forget it first: git -C $(dev_quote "$DEV_MAIN") worktree prune"
+    dev_is_worktree "$DEV_WT" || dev_die 4 "The folder of $1 is no longer a worktree, as after a removal that was cut off" "$DEV_WT" \
+      "Remove what is left of it first: dev worktree rm$DEV_AT $(dev_quote "$1")" "Nothing was created"
   else
     DEV_WT="$(dev_target "$1")"
     [ ! -e "$DEV_WT" ] || dev_die 4 "$DEV_WT exists, but it is not the worktree of $1" "Nothing was created"
@@ -148,7 +166,8 @@ dev_locate() {
 # ----
 # dev_make <branch> [<from>] — after dev_locate: the worktree of the branch, ready
 # to work in, with its tmux session; one that is there already is finished and
-# used. Sets DEV_CREATED, DEV_FROM and DEV_INSTALL
+# used. Sets DEV_CREATED, DEV_FROM and DEV_INSTALL. DEV_RETRY=true tries an install
+# that failed again; a task does not, as its agent may be at work there
 dev_make() {
   local branch="$1" from="${2:-}" marker track=""
   marker="$(dev_state setup "$branch")"
@@ -158,10 +177,18 @@ dev_make() {
     if [ -e "$marker" ]; then
       dev_say "The setup of this worktree was not finished; it is done again" "$DEV_WT"
       dev_setup "$branch" "$DEV_WT"
+    elif [ -e "$(dev_state install "$branch")" ]; then
+      DEV_INSTALL=failed
+      if [ "${DEV_RETRY:-}" = true ]; then
+        dev_say "The install of this worktree has failed before; it is tried again" "$DEV_WT"
+        dev_install "$branch" "$DEV_WT" "The next call tries it again"
+      else
+        dev_say "WT_INSTALL has failed in this worktree. To try it again: dev worktree new$DEV_AT $(dev_quote "$branch")" "$DEV_WT"
+      fi
     fi
   else
     if dev_has_origin; then
-      git -C "$DEV_MAIN" fetch -q origin >&2 || dev_say "origin did not answer; what is known of it here is used"
+      dev_origin fetch -q origin >&2 || dev_say "origin did not answer; what is known of it here is used"
     fi
     if git -C "$DEV_MAIN" show-ref --verify --quiet "refs/heads/$branch"; then
       DEV_FROM="$branch (local)"
@@ -206,16 +233,17 @@ dev_session_open() {
 }
 
 # ----
-# dev new <branch> [--from <base>] — prints the path of the worktree
+# dev worktree new <branch> [--from <base>] — prints the path of the worktree
 dev_cmd_new() {
   dev_options "" from "$@"
   [ ${#ARGS[@]} -eq 1 ] || dev_usage "Give one branch"
   local branch="${ARGS[0]}"
   # Not @{-1}, which git would read as the branch before
   git check-ref-format "refs/heads/$branch" && [ "${branch#-}" = "$branch" ] || dev_usage "Not a branch name: $branch"
-  dev_repo "$OPT_repo"
+  dev_repo
   dev_lock "$branch"
   dev_locate "$branch"
+  DEV_RETRY=true
   dev_make "$branch" "$OPT_from"
   if [ "$OPT_json" = true ]; then
     jq -n --arg repo "$DEV_MAIN" --arg project "$S_NAME" --arg branch "$branch" --arg path "$DEV_WT" \
@@ -230,10 +258,10 @@ dev_cmd_new() {
 }
 
 # ----
-# dev_ls_line <kind> <branch> <lock> <path> — one worktree of dev ls. Nothing is
+# dev_ls_line <kind> <branch> <lock> <path> — one worktree of dev worktree ls. Nothing is
 # asked from origin: "unpushed" counts what the last fetch did not see there
 dev_ls_line() {
-  local kind="$1" branch="$2" path="$4" state="" dirty=null unpushed=null locked=false missing=false setup=true session prs=""
+  local kind="$1" branch="$2" path="$4" state="" dirty=null unpushed=null locked=false missing=false setup=true installed=true session prs=""
   [ "$branch" != - ] || branch=""
   session="$(dev_session_of "$path" "$(dev_session_name "$branch")")"
   [ -n "$branch" ] || state="$state,detached"
@@ -259,15 +287,16 @@ dev_ls_line() {
       ;;
   esac
   if [ -n "$branch" ] && [ -e "$(dev_state setup "$branch")" ]; then setup=false state="$state,setup-unfinished"; fi
+  if [ -n "$branch" ] && [ -e "$(dev_state install "$branch")" ]; then installed=false state="$state,install-failed"; fi
   state="${state#,}"
   if [ "$OPT_json" = true ]; then
     jq -cn --arg repo "$DEV_MAIN" --arg project "$S_NAME" --arg settings "$S_SOURCE" --arg kind "$kind" \
       --arg branch "$branch" --arg path "$path" --arg session "$session" --argjson dirty "$dirty" \
-      --argjson unpushed "$unpushed" --argjson locked "$locked" --argjson missing "$missing" --argjson setup "$setup" --arg prs "$prs" '
+      --argjson unpushed "$unpushed" --argjson locked "$locked" --argjson missing "$missing" --argjson setup "$setup" --argjson installed "$installed" --arg prs "$prs" '
       def value: if . == "" then null else . end;
       {repo: $repo, project: ($project | value), settings: $settings, kind: $kind, branch: ($branch | value),
         path: $path, session: ($session | value), uncommitted: $dirty, unpushed: $unpushed, locked: $locked,
-        missing: $missing, setup_finished: $setup, prs: ($prs | split(" ") | map(tonumber))}'
+        missing: $missing, setup_finished: $setup, install_failed: ($installed | not), prs: ($prs | split(" ") | map(tonumber))}'
   else
     [ "$kind" != main ] || printf '%s\t%s\n' "$DEV_MAIN" "($S_SOURCE)"
     printf '%s\t%s\t%s\t%s\n' "${branch:--}" "${state:-clean}" "$path" "${session:--}"
@@ -284,21 +313,20 @@ dev_ls_repo() {
 }
 
 # ----
-# dev ls [--all] — a line each: branch, state, path, tmux session, tabs between.
+# dev worktree ls [--all] — a line each: branch, state, path, tmux session, tabs between.
 # With --all a line with the path of each known repository comes before its own
 dev_cmd_ls() {
   local out code=0 dir
   dev_options all "" "$@"
   [ ${#ARGS[@]} -eq 0 ] || dev_usage "ls takes no arguments"
   if [ "$OPT_all" = true ]; then
-    [ -z "$OPT_repo" ] || dev_usage "--all lists every repository, so it takes no --repo"
     # One that cannot be listed is named and does not hide the others
     out="$(dev_known | {
-      while IFS= read -r dir; do (dev_repo "$dir" && dev_ls_repo true) || code=1; done
+      while IFS= read -r dir; do (DEV_ERROR="" && cd "$dir" && dev_repo && dev_ls_repo true) || code=1; done
       exit $code
     })" || code=1
   else
-    dev_repo "$OPT_repo"
+    dev_repo
     out="$(dev_ls_repo false)" || exit $?
   fi
   if [ "$OPT_json" = true ]; then

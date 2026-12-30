@@ -23,7 +23,7 @@ if [ ! -e /.dockerenv ] && [ "${GITHUB_ACTIONS:-}:${RUNNER_ENVIRONMENT:-}" != tr
   exit 1
 fi
 
-PARTS="resolve settings new repeat ls rm keeps commits finished review task agent sets plain tab old bare run servers"
+PARTS="resolve settings new repeat ls rm keeps commits finished review task agent sets plain tab words bare run servers keyboard losses panes stops cutoff typed silent json"
 
 # Start from an empty environment: a setting of the real shell must not reach dev
 if [ -z "${DEV_TEST_CLEAN:-}" ]; then
@@ -56,8 +56,8 @@ unset GITHUB_ACTIONS RUNNER_ENVIRONMENT
 case " $PARTS " in *" $PART "*) ;; *) echo "No part $PART (parts: $PARTS)" >&2; exit 2 ;; esac
 
 TMP="$(cd "$(mktemp -d)" && pwd -P)" # git compares real paths; macOS's temp dir is behind a link
-mkdir "$TMP/t"
-export TMUX_TMPDIR="$TMP/t" SHELL=/bin/sh
+mkdir "$TMP/t" "$TMP/tmp"
+export TMPDIR="$TMP/tmp" TMUX_TMPDIR="$TMP/t" SHELL=/bin/sh
 cleanup() {
   local pid
   for pid in $(jobs -rp); do kill "$pid" 2> /dev/null || true; done
@@ -138,6 +138,7 @@ ACME="$HOME/work/acme/core" TOOL="$HOME/lab/tool" SOLO="$HOME/free/solo"
 cat > "$TMP/gh/gh" << 'GH'
 #!/bin/sh
 echo "$PWD${GH_REPO:+ GH_REPO=$GH_REPO}: gh $*" >> "$GH_DATA/calls"
+[ ! -e "$GH_DATA/hang" ] || { sleep 97; exit 1; }
 [ ! -e "$GH_DATA/fail" ] || { echo 'error connecting to api.github.com' >&2; exit 1; }
 for arg; do [ ! -e "$GH_DATA/fail-${arg##*/}" ] || { echo 'error connecting to api.github.com' >&2; exit 1; }; done
 file="$GH_DATA/none.json" filter=. head="" state="" strict=false n="${2%/*}"
@@ -258,78 +259,108 @@ gone() { [ ! -e "$1" ] && ! branch "$2" "$3" || die "$4: the worktree or its bra
 # ------------------------------------
 
 part_resolve() {
-  local how
-  ok "$ACME" new here
-  # One repository by every way to say it, from elsewhere and from inside
-  for how in acme core "$ACME" "$ACME.worktrees/here" acme/core https://github.com/acme/core \
-    https://github.com/acme/core/pull/12/files git@github.com:acme/core.git https://github.com/acme/core.git/; do
-    ok / ls -R "$how"
-    is "$(cut -f 3 <<< "$OUT")" "$ACME.worktrees/here" "-R $how"
-  done
+  local how url
+  ok "$ACME" worktree new here
+  # It is the one of the current folder, or of the one -C names; -C is plain cd
   ln -s "$ACME" "$HOME/link"
   mkdir "$ACME/sub"
   for how in "$ACME/sub" "$ACME.worktrees/here" "$HOME/link"; do
-    ok "$how" ls
+    ok "$how" worktree ls
     is "$(cut -f 3 <<< "$OUT")" "$ACME.worktrees/here" "from $how"
+    ok / worktree ls -C "$how"
+    is "$(cut -f 3 <<< "$OUT")" "$ACME.worktrees/here" "-C $how"
   done
-  ok "$HOME/work" ls --repo ./acme/core
-  ok "$HOME" ls -R '~/work/acme/core'
-  is "$(cut -f 3 <<< "$OUT")" "$ACME.worktrees/here" "-R ~/..."
-  pass "a repository by project, folder, path, worktree, owner/repo and URL"
+  ok "$HOME/work" -C acme/core wt ls
+  is "$(cut -f 3 <<< "$OUT")" "$ACME.worktrees/here" "-C with a relative path before the command, and dev wt"
+  ok "$HOME" -C work worktree ls -C acme/core
+  is "$(cut -f 3 <<< "$OUT")" "$ACME.worktrees/here" "a second -C starts from the first"
+  ok "$TOOL" worktree "-C$ACME" ls --json
+  is "$(json '.[0].path')" "$ACME.worktrees/here" "-C with its path in one word, between the words"
+  ok / worktree ls -C "$TOOL" --json
+  is "$OUT" "[]" "another repository"
+  CDPATH="$HOME/work" ok "$HOME" worktree ls -C "$SOLO"
+  CDPATH="$HOME/work" fails 3 "There is no folder acme" "$HOME" worktree ls -C acme
+  fails 3 "There is no folder nosuch" "$ACME" worktree ls -C nosuch
+  fails 2 "-C needs the path" "$ACME" worktree ls -C
+  fails 2 "-C needs the path" "$ACME" worktree ls -C ""
+  fails 3 "in no git repository" "$HOME" worktree ls
+  case "$ERR" in *"-C <path>"*"dev worktree ls --all"*) ;; *) die "it does not say how to name a repository" ;; esac
+  fails 3 "in no git repository" / worktree ls -C "$HOME/free"
+  # A name is no path, and nothing looks one up
+  fails 3 "There is no folder acme" / worktree ls -C acme
+  fails 2 "Unknown option: -R" / worktree ls -R acme
+  fails 2 "Unknown option: --repo" / worktree ls --repo acme
+  pass "the repository of the current folder, or of the path of -C"
 
-  ok / ls -R tool --json
-  is "$OUT" "[]" "a repository without a block, by its name"
-  fails 3 "No known repository is called solo" / ls -R solo
-  fails 3 "goes by its path" / ls -R jane/solo
-  ok / ls -R "$SOLO"
-  ok "$SOLO" ls -R jane/solo # its own folder tells it
-  fails 3 "no git repository" "$HOME" ls
-  fails 3 "No git repository at" / ls -R "$HOME/free"
-  fails 2 "Not a repository" / ls -R https://github.com/
-  pass "without a block by name or path; unknown ones are errors"
-
-  # Two on one level are never a guess, and a project's name wins over a folder's
+  # An address of another repository finds the one checkout of it that config.sh leads to
+  for url in https://github.com/jane/tool/issues/99 http://www.github.com/Jane/Tool/pull/99/files; do
+    fails 3 "no issue or PR 99" "$SOLO" task "$url"
+  done
+  tail -1 "$GH_DATA/calls" | grep -q "^$TOOL: " || die "gh was not asked in the repository of the address"
+  fails 3 "this folder is not in that repository" "$ACME" task https://github.com/jane/solo/issues/1
+  case "$ERR" in *"-C <path>"*) ;; *) die "it does not say how to name the repository" ;; esac
+  fails 3 "is of no/where" / review https://github.com/no/where/pull/1
+  # A fork's other remote, and remotes that tell nothing: GitHub then compares the address
+  git -C "$SOLO" remote add upstream https://github.com/acme/solo.git
+  fails 3 "no issue or PR 98" "$SOLO" task https://github.com/Acme/solo/issues/98
+  git -C "$SOLO" remote remove upstream
+  git -C "$SOLO" remote set-url origin "$TMP/origins/jane/solo.git"
+  fails 3 "no issue or PR 97" "$SOLO" task https://github.com/no/where/issues/97
+  tail -1 "$GH_DATA/calls" | grep -q "^$SOLO: " || die "gh was not asked in the current repository"
   mkdir "$HOME/lab2"
   printf '%s\n' 'PROJECT_3_NAME=lab2' 'PROJECT_3_DIR="$HOME/lab2"' >> "$CONFIG"
   git clone -q "$TOOL" "$HOME/lab2/tool"
-  git clone -q "$TOOL" "$HOME/lab2/acme"
-  fails 3 "$HOME/lab2/tool" / ls -R tool
+  git -C "$HOME/lab2/tool" remote set-url origin git@work-host:Jane/Tool.git
+  fails 3 "$HOME/lab2/tool" / task https://github.com/jane/tool/issues/99
   case "$ERR" in *"$TOOL"*) ;; *) die "the tie does not list both" ;; esac
   is "$OUT" "" "stdout of a tie"
-  ok / ls -R acme
-  is "$(cut -f 3 <<< "$OUT")" "$ACME.worktrees/here" "the project acme, next to a folder acme"
-  git -C "$HOME/lab2/tool" remote set-url origin git@work-host:Jane/Tool.git
-  fails 3 "jane/tool fits several repositories" / ls -R jane/tool
-  # A main repo that is only a folder of another one, and one that is missing
+  # Inside one of them it is that one
+  fails 3 "no issue or PR 99" "$HOME/lab2/tool" task https://github.com/jane/tool/issues/99
+  tail -1 "$GH_DATA/calls" | grep -q "^$HOME/lab2/tool: " || die "the current one of two checkouts was not taken"
+  pass "an address of another repository: one checkout of it, never a guess between two"
+
+  # A main repo that is missing, and one that is only a folder of another one
   mv "$ACME" "$ACME.away"
-  fails 3 "Cannot enter the main repo of acme" / rm here -R acme
+  fails 3 "There is no folder" / worktree rm here -C "$ACME"
+  fails 3 "in no git repository" "$ACME.worktrees/here" worktree rm here
   git init -q "$HOME/work"
   mkdir "$ACME"
-  fails 4 "not the top of a git repository" / rm here -R acme
+  fails 3 "there is no worktree, branch or session here" / worktree rm here -C "$ACME"
   [ -d "$ACME.worktrees/here" ] || die "a worktree of a missing main repo was removed"
-  pass "ties list the candidates; a missing main repo, or one inside another, stops"
+  pass "a missing main repo, or one inside another, stops"
 
   fails 2 "Unknown command: nosuch" / nosuch
-  fails 2 "Unknown option: --nosuch" "$TOOL" ls --nosuch
-  fails 2 "Only one --repo" / ls -R tool --repo=tool
-  fails 2 "--repo needs a value" / ls -R
-  fails 2 "--json takes no value" "$TOOL" ls --json=no
-  fails 2 "ls takes no arguments" "$TOOL" ls x
-  fails 2 "Give one branch" "$TOOL" new
-  fails 2 "Not a branch name" "$TOOL" new "a..b"
-  fails 2 "Not a branch name" "$TOOL" new -- "-x"
-  for how in "" task review new ls rm run stop; do
+  fails 2 "Unknown option: --nosuch" "$TOOL" worktree ls --nosuch
+  fails 2 "Only one --from" "$TOOL" worktree new x --from a --from=b
+  fails 2 "--from needs a value" "$TOOL" worktree new x --from
+  fails 2 "--json takes no value" "$TOOL" worktree ls --json=no
+  fails 2 "ls takes no arguments" "$TOOL" worktree ls x
+  fails 2 "Give one branch" "$TOOL" worktree new
+  fails 2 "Not a branch name" "$TOOL" worktree new "a..b"
+  fails 2 "Not a branch name" "$TOOL" worktree new -- "-x"
+  # The names of a first version say what they are now, and do nothing
+  for how in new ls rm; do
+    fails 2 "It is: dev worktree $how" "$ACME" "$how" here
+    fails 2 "It is: dev worktree $how" / help "$how"
+  done
+  fails 2 "There are: dev worktree new, dev worktree ls, dev worktree rm" "$ACME" wt nosuch
+  [ -d "$ACME.away.worktrees/here" ] || [ -d "$ACME.worktrees/here" ] || die "an old name removed something"
+  ok / worktree
+  is "$OUT" "$(dev help worktree)" "dev worktree alone"
+  ok / wt rm --help
+  is "$OUT" "$(dev help worktree rm)" "the help of dev wt rm"
+  for how in "" task review worktree "worktree new" "wt ls" "worktree rm" run stop; do
     ok / help $how
     is "${OUT%% dev*}" "Usage:" "help $how"
     [ -z "$ERR" ] || die "help $how writes to stderr"
   done
-  ok / rm --force --help
-  case "$OUT" in "Usage: dev rm"*) ;; *) die "rm --help is not the help of rm" ;; esac
+  ok / worktree rm --force --help
+  case "$OUT" in "Usage: dev worktree rm "*) ;; *) die "rm --help is not the help of rm" ;; esac
   pass "wrong usage has its exit code; help"
 }
 
 part_settings() {
-  ok / new a/b -R acme --json
+  ok / worktree new a/b -C "$ACME" --json
   is "$(json .path)" "$ACME.worktrees/a-b" "path"
   is "$(json '[.project, .session, .install, .created, .from, .branch] | map(tostring) | join(" ")')" \
     "acme acme-a-b ok true origin/main a/b" "the result of a project"
@@ -341,7 +372,7 @@ after acme|a/b|$ACME.worktrees/a-b|$ACME|$ACME.worktrees/a-b" "the hooks of a pr
   pass "a project's own repository: all its settings"
 
   : > "$HOME/hooks.log"
-  ok "$TOOL" new x --json
+  ok "$TOOL" worktree new x --json
   is "$(json '[.path, .project, .session, .install] | join(" ")')" "$TOOL.worktrees/x lab tool-x none" "in a project's folder"
   is "$(hooks)" "after lab|x|$TOOL.worktrees/x|$TOOL|$TOOL.worktrees/x" "the hooks in a project's folder"
   is "$(tmux list-windows -t =tool-x -F '#{window_name}' | xargs)" "one two" "the default windows"
@@ -350,32 +381,32 @@ after acme|a/b|$ACME.worktrees/a-b|$ACME|$ACME.worktrees/a-b" "the hooks of a pr
   printf '%s\n' 'PROJECT_3_NAME=deep' 'PROJECT_3_DIR="$HOME/lab/deep"' 'PROJECT_3_TMUX_WINDOWS="only:1"' \
     'PROJECT_3_WT_DIR="$HOME/deep wt"' 'PROJECT_3_WT_INSTALL="touch ~/wrong"' 'PROJECT_3_WT_BRANCH=nosuch' >> "$CONFIG"
   repository "$HOME/lab/deep/inner" jane/inner
-  ok "$HOME/lab/deep/inner" new y --json
+  ok "$HOME/lab/deep/inner" worktree new y --json
   is "$(json '[.path, .project, .session, .install, .from] | join(" ")')" "$HOME/deep wt/inner-y deep inner-y none origin/main" "the deepest folder"
   is "$(tmux list-windows -t =inner-y -F '#{window_name}' | xargs)" only "the windows of the folder's project"
   [ ! -e "$HOME/wrong" ] || die "the install of another repository ran"
   pass "a repository in a project's folder takes its name, windows and WT_DIR, never its install or base"
 
   : > "$HOME/hooks.log"
-  ok "$SOLO" new z --json
+  ok "$SOLO" worktree new z --json
   is "$(json .project)" null "outside every folder"
   is "$(hooks)" "" "the hooks outside every folder"
   case "$ERR" in *"WT_AFTER_NEW was skipped"*) ;; *) die "the skipped hook is not named" ;; esac
   # The same folder in two projects: the hooks could store files under the wrong one
   printf '%s\n' 'PROJECT_4_NAME=lab-b' 'PROJECT_4_DIR="$HOME/lab"' >> "$CONFIG"
-  fails 3 "in the folder of several projects: lab lab-b" "$TOOL" new w
+  fails 3 "in the folder of several projects: lab lab-b" "$TOOL" worktree new w
   [ ! -e "$TOOL.worktrees/w" ] || die "a repository of two projects got a worktree"
   printf '%s\n' 'PROJECT_5_NAME=acme-api' 'PROJECT_5_WT_REPO="$HOME/work/acme/core"' >> "$CONFIG"
-  fails 3 "Several projects of config.sh have this repository: acme acme-api" "$ACME" ls
-  ok / ls -R acme-api
-  ok / ls -R acme
-  pass "no project: no hooks, said; two projects: an error, until one is named"
+  ok "$ACME" worktree new two-blocks --json
+  is "$(json .project)" acme "the first of two blocks of one repository"
+  case "$ERR" in *"have this repository: acme acme-api"*"first one decides: acme"*) ;; *) die "it does not say which block decides" ;; esac
+  pass "no project: no hooks, said; the first block of a repository decides, two with one folder are an error"
 
   # No config at all, and no {repo} in WT_DIR
   rm "$CONFIG"
-  ok "$SOLO" new plain
+  ok "$SOLO" worktree new plain
   is "$OUT" "$HOME/free/solo-plain" "the path without any settings"
-  ok "$SOLO" rm plain
+  ok "$SOLO" worktree rm plain
   gone "$HOME/free/solo-plain" "$SOLO" plain "without any settings"
   pass "without config.sh"
 }
@@ -385,7 +416,7 @@ part_new() {
   echo secret > "$ACME/.env"
   mkdir "$ACME/conf"
   echo local > "$ACME/conf/local.env"
-  ok "$ACME" new one
+  ok "$ACME" worktree new one
   is "$OUT" "$ACME.worktrees/one" "stdout is only the path"
   is "$(cat "$ACME.worktrees/one/.env" "$ACME.worktrees/one/conf/local.env" | xargs)" "secret local" "the env files"
   # A local branch, one that only origin has, and another base
@@ -395,66 +426,79 @@ part_new() {
   git -C "$ACME" push -q origin HEAD:refs/heads/remote-one HEAD:refs/heads/release
   git -C "$ACME" update-ref -d refs/remotes/origin/remote-one
   git -C "$ACME" update-ref -d refs/remotes/origin/release
-  ok "$ACME" new local-one --json
+  ok "$ACME" worktree new local-one --json
   is "$(json .from)" "local-one (local)" "from"
-  ok "$ACME" new remote-one
+  ok "$ACME" worktree new remote-one
   is "$(git -C "$ACME.worktrees/remote-one" rev-parse HEAD)" "$tip" "the branch on origin"
   is "$(git -C "$ACME.worktrees/remote-one" rev-parse --abbrev-ref '@{upstream}')" origin/remote-one "its upstream"
-  ok "$ACME" new from-release --from release
+  ok "$ACME" worktree new from-release --from release
   is "$(git -C "$ACME.worktrees/from-release" rev-parse HEAD)" "$tip" "--from"
-  fails 3 "There is no nosuch to start from" "$ACME" new other --from nosuch
+  fails 3 "There is no nosuch to start from" "$ACME" worktree new other --from nosuch
   [ ! -e "$ACME.worktrees/other" ] && ! branch "$ACME" other || die "an unknown base left something"
   pass "env files; a local branch, one on origin, a base"
 
   # origin/HEAD is not set by git init + remote add, so origin is asked
   git -C "$TMP/origins/jane/tool.git" symbolic-ref HEAD refs/heads/trunk
   git -C "$TOOL" push -q origin main:trunk
-  ok "$TOOL" new t --json
+  ok "$TOOL" worktree new t --json
   is "$(json .from)" origin/trunk "origin's default branch"
   git -C "$SOLO" remote remove origin
-  ok "$SOLO" new s --json
+  ok "$SOLO" worktree new s --json
   is "$(json .from)" main "without origin"
   case "$ERR" in *"no origin"*) ;; *) die "a missing origin is not named" ;; esac
   pass "the default base, from origin and without one"
 
   # Refusals leave nothing
-  fails 4 "main is checked out in the main repo" "$ACME" new main
+  fails 4 "main is checked out in the main repo" "$ACME" worktree new main
   mkdir -p "$ACME.worktrees/taken"
-  fails 4 "is not the worktree of taken" "$ACME" new taken
+  fails 4 "is not the worktree of taken" "$ACME" worktree new taken
   tmux new-session -d -s acme-foreign -c "$TOOL"
-  fails 4 "was opened elsewhere" "$ACME" new foreign
+  fails 4 "was opened elsewhere" "$ACME" worktree new foreign
   [ ! -e "$ACME.worktrees/foreign" ] && ! branch "$ACME" foreign && ! branch "$ACME" taken || die "a refusal left something"
   mkdir "$ACME.worktrees/left"
   tmux new-session -d -s acme-left -c "$ACME.worktrees/left"
   rmdir "$ACME.worktrees/left"
-  fails 4 "is left of a removed worktree" "$ACME" new left
+  fails 4 "is left of a removed worktree" "$ACME" worktree new left
   git -C "$ACME" worktree add -q "$HOME/lost" -b lost
   rm -rf "$HOME/lost"
-  fails 4 "The worktree of lost is missing" "$ACME" new lost
+  fails 4 "The worktree of lost is missing" "$ACME" worktree new lost
   pass "the main repo's branch, a folder in the way, another's session, a missing worktree"
 
   touch "$HOME/pretest-fails"
   : > "$HOME/hooks.log"
-  fails 1 "PRETEST failed" "$ACME" new gated
+  fails 1 "PRETEST failed" "$ACME" worktree new gated
   is "$(hooks)" "" "hooks after a failed PRETEST"
   rm "$HOME/pretest-fails"
   touch "$HOME/install-fails" "$HOME/after-fails"
-  fails 1 "WT_AFTER_NEW failed" "$ACME" new gated
+  fails 1 "WT_AFTER_NEW failed" "$ACME" worktree new gated
   case "$ERR" in *"WT_INSTALL failed"*) ;; *) die "a failed install is not named" ;; esac
   ! session acme-gated || die "a session was opened after WT_AFTER_NEW failed"
   rm "$HOME/after-fails"
-  ok "$ACME" new gated --json
+  ok "$ACME" worktree new gated --json
   is "$(json '[.install, .created, .session] | map(tostring) | join(" ")')" "failed false acme-gated" "a failed install only warns"
-  # A function that only the user's interactive shell has, as nvm is one
+  ok "$ACME" worktree ls
+  case "$OUT" in *"gated	install-failed"*) ;; *) die "ls does not name the failed install" ;; esac
+  issue Acme/core 3
+  ok "$ACME" task 3 --json
+  is "$(json .install)" failed "the failed install of a new task"
+  : > "$HOME/hooks.log"
+  ok "$ACME" task 3 --json
+  is "$(json .install):$(hooks)" "failed:" "a task again after a failed install, which its agent may be repairing"
+  case "$ERR" in *"dev worktree new 'issue-3'"*) ;; *) die "it does not say how to try the install again" ;; esac
   rm "$HOME/install-fails"
+  ok "$ACME" worktree new issue-3 --json
+  is "$(json .install):$(hooks)" "ok:installed" "dev worktree new after a failed install"
+  ok "$ACME" worktree new issue-3 --json
+  is "$(json .install)" none "dev worktree new after that"
+  # A function that only the user's interactive shell has, as nvm is one
   echo 'use_node() { echo "node for $WT_BRANCH in $PWD" >> ~/hooks.log; [ "$1" = 20 ]; }' > "$HOME/.bashrc"
   sed -i.bak 's/^PROJECT_1_WT_INSTALL=.*/PROJECT_1_WT_INSTALL="use_node 20 \&\& echo installed >> ~\/hooks.log"/' "$CONFIG"
   : > "$HOME/hooks.log"
-  SHELL="$BASH" ok "$ACME" new function --json
+  SHELL="$BASH" ok "$ACME" worktree new function --json
   is "$(json .install):$(hooks | head -n 2)" "ok:node for function in $ACME.worktrees/function
 installed" "an install by a function"
   sed -i.bak 's/use_node 20/use_node 18/' "$CONFIG"
-  SHELL="$BASH" ok "$ACME" new function-fails --json
+  SHELL="$BASH" ok "$ACME" worktree new function-fails --json
   is "$(json .install)" failed "an install by a function that fails"
   pass "PRETEST stops before the install, WT_AFTER_NEW before the session, the install warns, also as a function"
 }
@@ -464,7 +508,7 @@ part_repeat() {
   # The same call at the same moment: one worktree, one setup, one session
   sed -i.bak 's/^PROJECT_1_WT_INSTALL=.*/PROJECT_1_WT_INSTALL="sleep 1; echo installed >> ~\/hooks.log"/' "$CONFIG"
   for i in 1 2 3; do
-    (cd "$ACME" && dev new same --json > "$TMP/same.$i" 2> "$TMP/same.$i.err" < /dev/null) &
+    (cd "$ACME" && dev worktree new same --json > "$TMP/same.$i" 2> "$TMP/same.$i.err" < /dev/null) &
   done
   for pid in $(jobs -p); do wait "$pid" || die "one of three same calls failed: $(cat "$TMP"/same.*.err)"; done
   is "$(cat "$TMP"/same.? | jq -s -c 'map(.created) | sort')" "[false,false,true]" "who made it"
@@ -476,7 +520,7 @@ part_repeat() {
   # Killed in its install: the next call takes over the lock and finishes
   : > "$HOME/hooks.log"
   sed -i.bak 's/^PROJECT_1_WT_INSTALL=.*/PROJECT_1_WT_INSTALL="touch ~\/installing; sleep 30"/' "$CONFIG"
-  (cd "$ACME" && exec dev new cut > /dev/null 2>&1 < /dev/null) &
+  (cd "$ACME" && exec dev worktree new cut > /dev/null 2>&1 < /dev/null) &
   pid=$!
   for i in $(seq 50); do [ ! -e "$HOME/installing" ] || break; sleep 0.1; done
   [ -e "$HOME/installing" ] || die "the install did not start"
@@ -484,22 +528,22 @@ part_repeat() {
   wait "$pid" 2> /dev/null || true
   [ -L "$ACME/.git/dev/lock-cut" ] || die "the killed call left no lock, so this proves nothing"
   sed -i.bak 's/^PROJECT_1_WT_INSTALL=.*/PROJECT_1_WT_INSTALL="echo installed >> ~\/hooks.log"/' "$CONFIG"
-  ok "$ACME" ls --json
+  ok "$ACME" worktree ls --json
   is "$(json '.[] | select(.branch == "cut") | .setup_finished')" false "ls names the unfinished setup"
-  ok "$ACME" new cut
+  ok "$ACME" worktree new cut
   case "$ERR" in *"was not finished"*) ;; *) die "the interrupted setup is not named" ;; esac
   is "$(hooks | cut -d '|' -f 1 | xargs)" "installed after acme" "the setup done again"
   session acme-cut || die "the finished worktree has no session"
   : > "$HOME/hooks.log"
-  ok "$ACME" new cut --from release
+  ok "$ACME" worktree new cut --from release
   is "$(hooks)" "" "the setup of a finished worktree"
   case "$ERR" in *"--from release does nothing"*) ;; *) die "an ignored --from is not named" ;; esac
   # A lost session comes back, one from before the marker counts as set up
   tmux kill-session -t =acme-cut
-  ok "$ACME" new cut
+  ok "$ACME" worktree new cut
   session acme-cut || die "a lost session did not come back"
   git -C "$ACME" worktree add -q "$HOME/by-hand" -b by-hand
-  ok "$ACME" new by-hand
+  ok "$ACME" worktree new by-hand
   is "$OUT" "$HOME/by-hand" "a worktree made by hand elsewhere"
   is "$(hooks)" "" "the setup of a worktree made by hand"
   pass "an interrupted setup is finished by the next call, a finished one is left alone"
@@ -507,47 +551,47 @@ part_repeat() {
 
 part_ls() {
   local odd="odd \"q' \$(touch ran) é"
-  ok "$ACME" new clean
-  ok "$ACME" new work
+  ok "$ACME" worktree new clean
+  ok "$ACME" worktree new work
   commit "$ACME.worktrees/work"
   touch "$ACME.worktrees/work/new-file"
   git -C "$ACME" worktree add -q --detach "$HOME/$odd"
   git -C "$ACME" worktree lock "$HOME/$odd"
   git -C "$ACME" worktree add -q "$HOME/lost" -b lost
   rm -rf "$HOME/lost"
-  ok "$ACME" ls
+  ok "$ACME" worktree ls
   is "$OUT" "lost	missing	$HOME/lost	-
 -	detached,locked	$HOME/$odd	-
 clean	clean	$ACME.worktrees/clean	acme-clean
 work	uncommitted,unpushed:1	$ACME.worktrees/work	acme-work" "ls" # git sorts by path
-  ok "$ACME" ls --json
+  ok "$ACME" worktree ls --json
   is "$(json length)" 4 "ls --json"
   is "$(json '.[1] | [.path, .branch, .locked] | tojson')" "$(jq -nc --arg p "$HOME/$odd" '[$p, null, true]')" "an odd path in JSON"
   [ ! -e "$HOME/ran" ] && [ ! -e "$ACME/ran" ] || die "a name ran as code"
   pass "states, a line each, and JSON with an odd path"
 
-  ok "$TOOL" new other
+  ok "$TOOL" worktree new other
   printf '%s\n' 'PROJECT_3_NAME=bad-a' 'PROJECT_3_DIR="$HOME/free"' 'PROJECT_4_NAME=bad-b' 'PROJECT_4_DIR="$HOME/free"' >> "$CONFIG"
-  run / ls --all --json
+  run / worktree ls --all --json
   is "$CODE" 1 "ls --all with a repository it cannot list"
   is "$(json 'map(select(.kind == "main") | "\(.repo) \(.settings)") | join(", ")')" "$ACME project acme, $TOOL folder of lab" "ls --all"
   is "$(json 'map(select(.kind != "main")) | length')" 5 "the worktrees of ls --all"
   case "$ERR" in *"$SOLO"*) ;; *) die "ls --all does not name the repository it cannot list" ;; esac
   sed -i.bak /bad-b/d "$CONFIG"
-  ok / ls --all
-  fails 2 "takes no --repo" / ls --all -R acme
+  mkdir "$HOME/free/zzz" # the last one looked at is no repository
+  ok / worktree ls --all
   is "$(cat "$GH_DATA/calls" 2> /dev/null)" "" "GitHub was asked by ls"
   pass "every known repository"
 }
 
 part_rm() {
   # Worktree, branch and sessions, whoever made them and wherever they are
-  ok "$ACME" new feature/a
+  ok "$ACME" worktree new feature/a
   tmux new-session -d -s acme-feature-a-2 -c "$TOOL"            # a longer name, elsewhere
   mkdir "$ACME.worktrees/feature-a/conf"
   tmux new-session -d -s mine -c "$ACME.worktrees/feature-a/conf" # another name, inside
   : > "$HOME/hooks.log"
-  ok "$TOOL" rm feature/a -R acme --json
+  ok "$TOOL" worktree rm feature/a -C "$ACME" --json
   is "$(json '.[0] | [.status, .branch, .path, (.sessions | sort | join("+"))] | join(" ")')" \
     "removed feature/a $ACME.worktrees/feature-a acme-feature-a+mine" "the result"
   gone "$ACME.worktrees/feature-a" "$ACME" feature/a "rm"
@@ -557,219 +601,219 @@ stop feature/a" "the hooks of rm"
   is "$(ls "$ACME/.git/dev")" "" "locks left"
   for where in "$TOOL" "$SOLO"; do
     git -C "$where" worktree add -q "$HOME/any where" -b topic
-    ok / rm "$HOME/any where"
+    fails 4 "not a worktree of the repository" "$ACME" worktree rm "$HOME/any where"
+    ok "$where" worktree rm "$HOME/any where"
     gone "$HOME/any where" "$where" topic "a worktree made by hand"
   done
   git -C "$TOOL" worktree add -q --detach "$HOME/detached"
-  fails 4 "it has: no branch" "$TOOL" rm detached
-  ok "$TOOL" rm "$HOME/detached"
+  fails 4 "it has: no branch" "$TOOL" worktree rm detached
+  ok "$TOOL" worktree rm "$HOME/detached"
   [ ! -e "$HOME/detached" ] || die "a detached worktree is left"
   pass "worktree, branch and its sessions, in any repository, by branch or path"
 
   # The name with dashes; a/b and a-b are told apart
-  ok "$TOOL" new a/b
-  ok "$TOOL" rm a-b
+  ok "$TOOL" worktree new a/b
+  ok "$TOOL" worktree rm a-b
   gone "$TOOL.worktrees/a-b" "$TOOL" a/b "the name with dashes"
   git -C "$TOOL" worktree add -q "$HOME/x1" -b p/q/r
   git -C "$TOOL" worktree add -q "$HOME/x2" -b p-q/r
-  fails 3 "fits several worktrees" "$TOOL" rm p-q-r
-  ok "$TOOL" rm p/q/r p-q/r
+  fails 3 "fits several worktrees" "$TOOL" worktree rm p-q-r
+  ok "$TOOL" worktree rm p/q/r p-q/r
   is "$(cut -f 1 <<< "$OUT" | xargs)" "removed removed" "two at once"
   # What is left when a part went another way
-  ok "$TOOL" new half
+  ok "$TOOL" worktree new half
   rm -rf "$TOOL.worktrees/half"
-  ok "$TOOL" rm half
+  ok "$TOOL" worktree rm half
   gone "$TOOL.worktrees/half" "$TOOL" half "a folder deleted by hand"
   ! session tool-half || die "the session of a missing worktree is left"
-  ok "$TOOL" new half
+  ok "$TOOL" worktree new half
   git -C "$TOOL" worktree remove --force "$TOOL.worktrees/half"
-  ok "$TOOL" rm half
+  ok "$TOOL" worktree rm half
   ! branch "$TOOL" half && ! session tool-half || die "a branch or session without its worktree is left"
-  fails 3 "there is no worktree, branch or session half" "$TOOL" rm half
+  fails 3 "there is no worktree, branch or session half" "$TOOL" worktree rm half
   is "$OUT" "not-found	half	Nothing to clean up: there is no worktree, branch or session half" "the line of what is not there"
   pass "names with dashes, and what is left of a worktree"
 
   # --dry-run changes nothing; one refusal does not stop the others
-  ok "$ACME" new one
-  ok "$ACME" new two
+  ok "$ACME" worktree new one
+  ok "$ACME" worktree new two
   : > "$HOME/hooks.log"
   touch "$ACME.worktrees/one/unsaved"
-  run "$ACME" rm one two --dry-run
+  run "$ACME" worktree rm one two --dry-run
   is "$CODE:$OUT" "4:refused	one	uncommitted or untracked files
 would-remove	two	$ACME.worktrees/two" "--dry-run"
   is "$(hooks)" "" "hooks of --dry-run"
   stays "$ACME.worktrees/two" "$ACME" two "--dry-run"
-  run "$ACME" rm nosuch one two --json
+  run "$ACME" worktree rm nosuch one two --json
   is "$CODE:$(json 'map(.status) | join(" ")')" "4:not-found refused removed" "several"
-  ok "$ACME" rm one --force
+  ok "$ACME" worktree rm one --force
   gone "$ACME.worktrees/one" "$ACME" one "--force"
   # The tmux server restarts during a hook, and gives the id of the worktree's
   # session to somebody else's
   tmux kill-server
-  ok "$ACME" new again
+  ok "$ACME" worktree new again
   where="$(tmux display-message -p -t =acme-again: '#{session_id}')"
   cat >> "$CONFIG" << 'CONFIG'
 PROJECT_1_WT_STOP='tmux kill-server; for n in 1 2 3 4 5 6 7 8 9; do tmux new-session -d -s precious -c ~ && break; sleep 0.2; done'
 CONFIG
-  ok "$ACME" rm again
+  ok "$ACME" worktree rm again
   session precious || die "rm closed the session of somebody else"
   is "$(tmux display-message -p -t =precious: '#{session_id}')" "$where" "the id given again, without which this proves nothing"
-  fails 2 "Give the branch" "$ACME" rm
-  fails 2 "--yes goes with --finished" "$ACME" rm x --yes
+  fails 2 "Give the branch" "$ACME" worktree rm
+  fails 2 "--yes goes with --finished" "$ACME" worktree rm x --yes
   pass "--dry-run, several at once, --force"
 }
 
 part_keeps() {
   local wt="$ACME.worktrees/keep" socket
-  ok "$ACME" new keep
+  ok "$ACME" worktree new keep
   echo work > "$wt/unsaved"
   : > "$HOME/hooks.log"
-  fails 4 "only the user decides" "$ACME" rm keep
+  fails 4 "only the user decides" "$ACME" worktree rm keep
   git -C "$ACME" config status.showUntrackedFiles no # hides it from a plain status
-  fails 4 "uncommitted or untracked files" "$ACME" rm keep
+  fails 4 "uncommitted or untracked files" "$ACME" worktree rm keep
   rm "$wt/unsaved"
   is "$(hooks)" "" "hooks of a refused rm"
   # What WT_BEFORE_DONE writes counts too, and its failure stops also --force
   touch "$HOME/before-writes"
-  fails 4 "uncommitted or untracked files" "$ACME" rm keep
+  fails 4 "uncommitted or untracked files" "$ACME" worktree rm keep
   rm "$HOME/before-writes" "$wt/late"
   touch "$HOME/before-fails"
-  fails 4 "WT_BEFORE_DONE failed" "$ACME" rm keep --force
+  fails 4 "WT_BEFORE_DONE failed" "$ACME" worktree rm keep --force
   if hooks | grep -q '^stop'; then die "WT_STOP ran although WT_BEFORE_DONE failed"; fi
   rm "$HOME/before-fails"
   touch "$HOME/stop-fails"
-  fails 4 "WT_STOP failed" "$ACME" rm keep --force
+  fails 4 "WT_STOP failed" "$ACME" worktree rm keep --force
   rm "$HOME/stop-fails"
   stays "$wt" "$ACME" keep "a failing hook"
   session acme-keep || die "a refused rm closed the session"
   pass "unsaved files, also those of WT_BEFORE_DONE; a failing hook, also with --force"
 
   git -C "$ACME" worktree lock "$wt"
-  fails 4 "worktree unlock" "$ACME" rm keep --force
+  fails 4 "worktree unlock" "$ACME" worktree rm keep --force
   git -C "$ACME" worktree unlock "$wt"
-  fails 4 "current folder is inside" "$wt" rm keep --force
-  case "$ERR" in *"dev rm 'keep' -R '$ACME'"*) ;; *) die "the command for another folder is not named" ;; esac
+  fails 4 "current folder is inside" "$wt" worktree rm keep --force
+  case "$ERR" in *"cd '$ACME' && dev worktree rm 'keep'"*) ;; *) die "the command for another folder is not named" ;; esac
   # In its session, as told by the pane; the one of the client, which looks at another, does not count
   tmux new-session -d -s looked-at -c "$HOME"
   socket="$(tmux display-message -p -t =looked-at: '#{socket_path},#{pid},#{session_id}' | tr -d '$')"
   export TMUX="$socket" TMUX_PANE
   TMUX_PANE="$(tmux display-message -p -t =acme-keep: '#{pane_id}')"
-  fails 4 "runs in the tmux session of the worktree" "$ACME" rm keep --force
+  fails 4 "runs in the tmux session of the worktree" "$ACME" worktree rm keep --force
   unset TMUX TMUX_PANE
   git -C "$ACME" worktree add -q "$wt/node_modules/inner" -b inner
-  fails 4 "Another worktree is inside" "$ACME" rm keep --force
-  ok "$ACME" rm inner
-  fails 4 "This is the main checkout" / rm "$ACME" --force
-  fails 4 "checked out in the main repo" "$ACME" rm main --force
+  fails 4 "Another worktree is inside" "$ACME" worktree rm keep --force
+  ok "$ACME" worktree rm inner
+  fails 4 "This is the main checkout" "$ACME" worktree rm "$ACME" --force
+  fails 4 "checked out in the main repo" "$ACME" worktree rm main --force
   git -C "$ACME" checkout -q -b elsewhere
-  fails 4 "is the base branch" "$ACME" rm main --force
+  fails 4 "is the base branch" "$ACME" worktree rm main --force
   stays "$wt" "$ACME" keep "the refusals"
   pass "locked, the current folder or session, a worktree inside, the main checkout, the base branch"
 
   # The folder says one branch, git another; plain folders; another repository there
   git -C "$wt" checkout -q -b switched
-  fails 4 "it has: switched" "$ACME" rm keep --force
+  fails 4 "it has: switched" "$ACME" worktree rm keep --force
   git -C "$wt" checkout -q --detach
-  fails 4 "it has: no branch" "$ACME" rm keep --force
+  fails 4 "it has: no branch" "$ACME" worktree rm keep --force
   git -C "$wt" checkout -q keep
   mkdir "$ACME.worktrees/plain" "$HOME/plain"
-  fails 4 "not a worktree of the repository" "$ACME" rm plain --force
-  fails 4 "not a worktree of the repository" "$ACME" rm "$HOME/plain" -R acme --force
-  fails 3 "No git repository at" / rm "$HOME/plain" --force
-  fails 4 "not a worktree of the repository" "$TOOL" rm "$wt" -R tool --force
-  fails 3 "has no worktree there" "$ACME" rm "$HOME/nothing" --force
+  fails 4 "not a worktree of the repository" "$ACME" worktree rm plain --force
+  fails 4 "not a worktree of the repository" "$TOOL" worktree rm "$HOME/plain" -C "$ACME" --force
+  fails 4 "not a worktree of the repository" "$TOOL" worktree rm "$wt" --force
+  fails 3 "has no worktree there" "$ACME" worktree rm "$HOME/nothing" --force
   mv "$wt" "$HOME/moved"
   git init -q "$wt"
-  fails 4 "no longer the worktree git knows" "$ACME" rm keep --force
+  fails 4 "no longer the worktree git knows" "$ACME" worktree rm keep --force
   rm -rf "$wt"
   mv "$HOME/moved" "$wt"
   # A branch that begins with the folder's name is not another's
-  ok "$ACME" new acme-shop
-  fails 3 "there is no worktree, branch or session shop" "$ACME" rm shop
+  ok "$ACME" worktree new acme-shop
+  fails 3 "there is no worktree, branch or session shop" "$ACME" worktree rm shop
   stays "$wt" "$ACME" keep "the mismatches"
   tmux kill-session -t =acme-keep
   tmux new-session -d -s acme-keep -c "$TOOL"
-  ok "$ACME" rm keep
+  ok "$ACME" worktree rm keep
   session acme-keep || die "the session of another repository was closed"
   case "$ERR" in *"acme-keep stays"*) ;; *) die "the session that stays is not named" ;; esac
   pass "another branch, a plain folder, another repository in its place, another's session"
 
   # .task/ outside every project, where no hook saves it
-  ok "$SOLO" new t
+  ok "$SOLO" worktree new t
   mkdir "$SOLO.worktrees/t/.task"
-  fails 4 "its .task/, which nothing saves" "$SOLO" rm t
-  ok "$SOLO" rm t --force
+  fails 4 "its .task/, which nothing saves" "$SOLO" worktree rm t
+  ok "$SOLO" worktree rm t --force
   gone "$SOLO.worktrees/t" "$SOLO" t "--force with .task/"
-  ok "$ACME" new with-task
+  ok "$ACME" worktree new with-task
   mkdir "$ACME.worktrees/with-task/.task"
-  ok "$ACME" rm with-task
+  ok "$ACME" worktree rm with-task
   pass "a .task/ that nothing saves"
 }
 
 part_commits() {
   local wt="$TOOL.worktrees" tip origin="$TMP/origins/jane/tool.git"
-  ok "$TOOL" new w
+  ok "$TOOL" worktree new w
   commit "$wt/w"
   tip="$(git -C "$wt/w" rev-parse HEAD)"
-  fails 4 "neither on origin nor in a merged PR" "$TOOL" rm w
+  fails 4 "neither on origin nor in a merged PR" "$TOOL" worktree rm w
   # Pushed; then deleted on origin, which the remote-tracking branch does not show
   git -C "$wt/w" push -q origin w
-  ok "$TOOL" rm w --dry-run
+  ok "$TOOL" worktree rm w --dry-run
   git -C "$origin" update-ref -d refs/heads/w
   git -C "$TOOL" show-ref --verify --quiet refs/remotes/origin/w || die "no stale branch, so this proves nothing"
-  fails 4 "neither on origin nor in a merged PR" "$TOOL" rm w
+  fails 4 "neither on origin nor in a merged PR" "$TOOL" worktree rm w
   # A merged PR has it, also a squashed one that got one more commit on GitHub
   git -C "$origin" update-ref refs/pull/7/head "$(git -C "$origin" commit-tree "main^{tree}" -p "$tip" -m more)"
   merged w 7 "$(git -C "$origin" rev-parse refs/pull/7/head)"
   touch "$GH_DATA/fail"
-  fails 4 "GitHub did not answer" "$TOOL" rm w
+  fails 4 "GitHub did not answer" "$TOOL" worktree rm w
   rm "$GH_DATA/fail"
-  ok "$TOOL" rm w --dry-run
+  ok "$TOOL" worktree rm w --dry-run
   commit "$wt/w" "after the merge"
-  fails 4 "neither on origin nor in a merged PR" "$TOOL" rm w
+  fails 4 "neither on origin nor in a merged PR" "$TOOL" worktree rm w
   # Merged into main by somebody else, which this clone has not fetched yet
   tip="$(git -C "$wt/w" rev-parse HEAD)"
   git -C "$wt/w" push -q origin HEAD:refs/tmp/x
   git -C "$origin" update-ref refs/heads/main "$(git -C "$origin" commit-tree "$tip^{tree}" -p main -p "$tip" -m merge)"
   git -C "$origin" update-ref -d refs/tmp/x
-  ok "$TOOL" rm w
+  ok "$TOOL" worktree rm w
   gone "$wt/w" "$TOOL" w "commits merged on origin"
   pass "commits on origin now, not once; in a merged PR; in a base not fetched yet"
 
-  ok "$TOOL" new q
+  ok "$TOOL" worktree new q
   commit "$wt/q"
   git -C "$TOOL" remote set-url origin https://github.com/no/where.git
-  fails 4 "origin did not answer" "$TOOL" rm q
+  fails 4 "origin did not answer" "$TOOL" worktree rm q
   git -C "$TOOL" remote set-url origin https://github.com/jane/tool.git
   # A review is the PR's own commits, also after more were pushed
   git -C "$origin" update-ref refs/pull/9/head "$(git -C "$origin" commit-tree "main^{tree}" -p main -m nine)"
   git -C "$TOOL" fetch -q origin refs/pull/9/head
   git -C "$TOOL" worktree add -q "$wt/review-9" -b review-9 FETCH_HEAD
   git -C "$origin" update-ref refs/pull/9/head "$(git -C "$origin" commit-tree "main^{tree}" -p refs/pull/9/head -m ten)"
-  ok "$TOOL" rm review-9 --dry-run
+  ok "$TOOL" worktree rm review-9 --dry-run
   commit "$wt/review-9" mine
-  fails 4 "neither on origin nor in a merged PR" "$TOOL" rm review-9
+  fails 4 "neither on origin nor in a merged PR" "$TOOL" worktree rm review-9
   # A commit made by WT_BEFORE_DONE while it runs
-  ok "$TOOL" new late
+  ok "$TOOL" worktree new late
   sed -i.bak "s/^WT_BEFORE_DONE=.*/WT_BEFORE_DONE='git commit -q --allow-empty -m late'/" "$CONFIG"
-  fails 4 "neither on origin nor in a merged PR" "$TOOL" rm late
+  fails 4 "neither on origin nor in a merged PR" "$TOOL" worktree rm late
   stays "$wt/late" "$TOOL" late "a commit during the hook"
   # Without a worktree the branch alone counts; without origin the base does
   git -C "$TOOL" branch alone "$(git -C "$TOOL" commit-tree "HEAD^{tree}" -p HEAD -m alone)"
-  fails 4 "neither on origin nor in a merged PR" "$TOOL" rm alone
+  fails 4 "neither on origin nor in a merged PR" "$TOOL" worktree rm alone
   git -C "$SOLO" remote remove origin
-  ok "$SOLO" new s
+  ok "$SOLO" worktree new s
   commit "$SOLO.worktrees/s"
-  fails 4 "not in main, and the repository has no origin" "$SOLO" rm s
+  fails 4 "not in main, and the repository has no origin" "$SOLO" worktree rm s
   git -C "$SOLO" merge -q s
-  ok "$SOLO" rm s
+  ok "$SOLO" worktree rm s
   pass "a silent origin, reviews, a commit during the hook, a branch alone, no origin"
 }
 
 part_finished() {
   local wt="$ACME.worktrees" n pane
   for n in 1 2 3 4; do
-    ok "$ACME" new "issue-$n"
+    ok "$ACME" worktree new "issue-$n"
     commit "$wt/issue-$n"
   done
   merged issue-1 11 "$(git -C "$ACME" rev-parse issue-1)"
@@ -779,13 +823,13 @@ part_finished() {
   commit "$wt/issue-4" "after the merge"
   git -C "$TMP/origins/Acme/core.git" update-ref refs/pull/14/head main
   for n in 5 6; do
-    ok "$ACME" new "review-$n"
+    ok "$ACME" worktree new "review-$n"
     commit "$wt/review-$n" "the PR's commit"
   done
   echo '{"state": "CLOSED"}' > "$GH_DATA/pr-5.json"
   echo '{"state": "OPEN"}' > "$GH_DATA/pr-6.json"
   # Merged, but no task, or not where dev puts one
-  ok "$ACME" new feature
+  ok "$ACME" worktree new feature
   merged feature 20 "$(git -C "$ACME" rev-parse feature)"
   git -C "$ACME" worktree add -q "$HOME/somewhere" -b issue-9
   merged issue-9 19 "$(git -C "$ACME" rev-parse issue-9)"
@@ -793,18 +837,18 @@ part_finished() {
 kept	issue-3	uncommitted or untracked files
 kept	issue-4	commits that are not in its merged PR
 kept	review-6	its PR is open"
-  ok "$ACME" rm --finished --dry-run
+  ok "$ACME" worktree rm --finished --dry-run
   is "$OUT" "$kept
 would-remove	issue-1	$wt/issue-1
 would-remove	review-5	$wt/review-5" "--finished --dry-run"
-  run / rm --finished -R acme
+  run / worktree rm --finished -C "$ACME"
   is "$CODE" 4 "--finished without --yes and a terminal"
   case "$OUT$ERR" in *would-remove*"needs --yes"*) ;; *) die "it does not name --yes and what it found" ;; esac
   touch "$GH_DATA/fail"
-  fails 1 "GitHub did not answer" "$ACME" rm --finished --yes
+  fails 1 "GitHub did not answer" "$ACME" worktree rm --finished --yes
   rm "$GH_DATA/fail"
-  fails 2 "takes no --force" "$ACME" rm --finished --yes --force
-  fails 2 "give no branch" "$ACME" rm --finished issue-1
+  fails 2 "takes no --force" "$ACME" worktree rm --finished --yes --force
+  fails 2 "give no branch" "$ACME" worktree rm --finished issue-1
   stays "$wt/issue-1" "$ACME" issue-1 "--finished that removes nothing"
   pass "what is finished and what is kept, with the reasons; nothing goes without a yes"
 
@@ -812,7 +856,7 @@ would-remove	review-5	$wt/review-5" "--finished --dry-run"
   answer() {
     rm -f "$HOME/code"
     pane="$(tmux new-session -d -P -F '#{pane_id}' -s asks -c "$ACME" -e "PATH=$PATH" -e "GH_DATA=$GH_DATA" \
-      'dev rm --finished; echo $? > ~/code')"
+      'dev worktree rm --finished; echo $? > ~/code')"
     for n in $(seq 50); do [[ "$(tmux capture-pane -p -t "$pane")" != *'[y/N]'* ]] || break; sleep 0.1; done
     tmux send-keys -t "$pane" "$1" Enter
     for n in $(seq 100); do [ ! -s "$HOME/code" ] || break; sleep 0.1; done
@@ -826,37 +870,37 @@ would-remove	review-5	$wt/review-5" "--finished --dry-run"
   gone "$wt/review-5" "$ACME" review-5 "the review of a closed PR"
   for n in issue-2 issue-3 issue-4 review-6 feature; do stays "$wt/$n" "$ACME" "$n" "--finished"; done
   stays "$HOME/somewhere" "$ACME" issue-9 "a worktree not named as a task"
-  ok "$ACME" rm --finished --yes --json
+  ok "$ACME" worktree rm --finished --yes --json
   is "$(json 'map(.status) | unique | join(" ")')" kept "nothing left to remove"
   rm "$wt/issue-3/unsaved"
   git -C "$ACME" worktree lock "$wt/issue-3"
-  fails 4 "locked" "$ACME" rm --finished --yes
+  fails 4 "locked" "$ACME" worktree rm --finished --yes
   git -C "$ACME" worktree unlock "$wt/issue-3"
-  ok "$ACME" rm --finished --yes
+  ok "$ACME" worktree rm --finished --yes
   gone "$wt/issue-3" "$ACME" issue-3 "--yes"
   # Also when only tasks are there to ask about
-  ok "$ACME" rm review-6 --force
+  ok "$ACME" worktree rm review-6 --force
   touch "$GH_DATA/fail"
-  fails 1 "GitHub did not answer about issue-2" "$ACME" rm --finished --yes
+  fails 1 "GitHub did not answer about issue-2" "$ACME" worktree rm --finished --yes
   pass "a yes in a terminal, or --yes, removes them and nothing else"
 }
 
 part_review() {
   local wt="$ACME.worktrees" origin="$TMP/origins/Acme/core.git" links="CLAUDE.md up dir"
   # A review of several PRs, marked in its worktree's own git config
-  ok "$ACME" new review-61
+  ok "$ACME" worktree new review-61
   git -C "$ACME" config extensions.worktreeConfig true
   git -C "$wt/review-61" config --worktree dev.reviewPrs "61 62"
   for n in 61 62; do echo '{"state": "MERGED"}' > "$GH_DATA/pr-$n.json"; done
   echo '{"state": "OPEN"}' > "$GH_DATA/pr-62.json"
-  ok "$ACME" ls
+  ok "$ACME" worktree ls
   is "$(cut -f 2 <<< "$OUT")" "prs:61+62" "the state of a review of several"
-  ok "$ACME" ls --json
+  ok "$ACME" worktree ls --json
   is "$(json '.[0].prs | tojson')" "[61,62]" "the PRs in ls --json"
-  ok "$ACME" rm --finished --yes
+  ok "$ACME" worktree rm --finished --yes
   is "$OUT" "kept	review-61	open PRs of its set: 62" "a review of which one PR is open"
   echo '{"state": "CLOSED"}' > "$GH_DATA/pr-62.json"
-  ok "$ACME" rm --finished --yes
+  ok "$ACME" worktree rm --finished --yes
   gone "$wt/review-61" "$ACME" review-61 "a review of which no PR is open"
   pass "a review of several PRs is finished when none is open"
 
@@ -990,7 +1034,7 @@ part_task() {
   fails 2 "Not the name of an agent" "$TOOL" task 42 --agent 'claude;x'
   fails 3 "No command claude-nosuch" "$TOOL" task 49 --agent claude-nosuch
   fails 3 "no issue or PR 99" "$TOOL" task 99
-  fails 3 "No known repository" / task https://github.com/no/where/issues/42
+  fails 3 "is of no/where" / task https://github.com/no/where/issues/42
   fails 4 "Issue 45 is closed" "$TOOL" task 45
   fails 4 "Only the user, who has read it, decides to take it: --any-author" "$TOOL" task 46
   fails 4 "https://comment-of-eve" "$TOOL" task 47
@@ -1009,6 +1053,21 @@ part_task() {
   touch "$GH_DATA/fail-graphql"
   ok "$TOOL" task 63
   case "$ERR" in *"could not tell whether open PRs of others"*) ;; *) die "a silent GitHub is not named" ;; esac
+  # An own PR: what outsiders wrote in it counts too; a fork's branch and the base are none of a task
+  pull jane/tool 64 jane OWNER with-review
+  git -C "$TMP/origins/jane/tool.git" branch with-review main
+  echo '[{"author_association": "NONE", "user": {"login": "eve", "type": "User"}, "html_url": "https://review-of-eve"}]' > "$GH_DATA/reviews-64.json"
+  fails 4 "https://review-of-eve" "$TOOL" task 64
+  mv "$GH_DATA/reviews-64.json" "$GH_DATA/pull-comments-64.json"
+  fails 4 "https://review-of-eve" "$TOOL" task 64
+  rm "$GH_DATA/pull-comments-64.json"
+  echo '{"state": "OPEN", "headRefName": "with-review", "isCrossRepository": true}' > "$GH_DATA/pr-64.json"
+  fails 4 "is in a fork, not on origin: with-review" "$TOOL" task 64
+  gone "$wt/with-review" "$TOOL" with-review "a refused own PR"
+  pull jane/tool 65 jane OWNER main
+  git -C "$TOOL" checkout -q -b elsewhere
+  fails 4 "the base branch of the repository" "$TOOL" task 65
+  git -C "$TOOL" checkout -q main
   # The user's own PR leads to the worktree of its branch
   ok "$TOOL" task https://github.com/jane/tool/pull/61/files --json
   is "$(json '[.branch, (.prs | tojson)] | join(" ")')" "by-hand [61]" "the task of an own PR"
@@ -1065,7 +1124,7 @@ TMUX
   is "$(agents)" 1 "agents of a task in words"
   is "$(agent_got | head -n 2 | xargs)" "claude-work $TOOL" "the agent of a task in words"
   case "$(agent_got)" in
-    *'my words: R&D \& {url} $(touch ~/words-ran). Write'*"dev task <number> -R '$TOOL'"*"Claude account: claude-work") ;;
+    *'my words: R&D \& {url} $(touch ~/words-ran). Write'*"dev task <number> -C '$TOOL'"*"Claude account: claude-work") ;;
     *) die "the agent got: $(agent_got)" ;;
   esac
   [ ! -e "$HOME/words-ran" ] || die "the words ran as shell code"
@@ -1098,7 +1157,17 @@ part_sets() {
   fails 2 "Give the number" "$ACME" review
   fails 2 "of two repositories" / review "$url/pull/61" https://github.com/jane/tool/pull/7
   gone "$wt/review-61" "$ACME" review-61 "a refused review"
-  pass "one PR: only its files, its agent without its settings; an own one is refused"
+  # New commits of the PR are named, with the command that takes them
+  ok "$ACME" review 60 --json
+  is "$(json .behind)" false "a review of the PR's last commit"
+  n="$(git -C "$TMP/origins/Acme/core.git" commit-tree 'main^{tree}' -p refs/pull/60/head -m more)"
+  git -C "$TMP/origins/Acme/core.git" update-ref refs/pull/60/head "$n"
+  ok "$ACME" review 60 --json
+  is "$(json .behind)" true "a review of an older commit"
+  case "$ERR" in *"has new commits"*) ;; *) die "the new commits are not named" ;; esac
+  sh -c "$(sed -n 's/.*To take them: //p' <<< "$ERR")" 2> /dev/null || die "the command that takes them fails"
+  is "$(git -C "$wt/review-60" rev-parse HEAD)" "$n" "the commit after that command"
+  pass "one PR: only its files, its agent without its settings, its new commits; an own one is refused"
 
   # Several PRs are one review, whatever the order; it is found again by any of them
   ok / review "$url/pull/62/files" "$url/pull/61" --json
@@ -1111,7 +1180,7 @@ part_sets() {
   ok "$ACME" review 61 62 63
   case "$ERR" in *"New in this review: $url/pull/63"*) ;; *) die "a new agent does not say what is new" ;; esac
   is "$(marks review-61)" "dev.reviewprs 61 62 63 dev.reviewtold 61 62 63" "what the new agent was given"
-  fails 4 "review-60: go on there with dev review 60, or remove it (with its .task/) by dev rm review-60" "$ACME" review 60 70
+  fails 4 "review-60: go on there with dev review 60, or remove it (with its .task/) by dev worktree rm review-60" "$ACME" review 60 70
   git -C "$ACME" worktree add -q "$wt/review-70" -b review-70
   git -C "$wt/review-70" config --worktree dev.reviewPrs "70 64"
   fails 4 "Two open reviews have these PRs" "$ACME" review 61 64
@@ -1156,9 +1225,9 @@ part_sets() {
   # A mark without its PRs may hide an open one
   echo '{"state": "MERGED"}' > "$GH_DATA/pr-64.json"
   git -C "$wt/review-64" config --worktree --unset dev.reviewPrs
-  ok "$ACME" rm --finished --yes
+  ok "$ACME" worktree rm --finished --yes
   case "$OUT" in *"kept	review-64	the PRs of its set are not recorded (dev.reviewPrs)"*) ;; *) die "a review with a damaged mark goes" ;; esac
-  ok "$ACME" ls
+  ok "$ACME" worktree ls
   case "$OUT" in *"review-64	"*prs-unknown*) ;; *) die "ls does not name a damaged mark" ;; esac
   pass "an issue: its PRs are one review, also for three calls at once; outsiders stop it, bots don't"
 }
@@ -1173,14 +1242,14 @@ part_plain() {
   ok "$SOLO" review 6 --json
   is "$(json '[.project, .branch, .path, .session, .agent] | map(tostring) | join(" ")')" "null review-6 $wt/review-6 solo-review-6 started" "its review"
   is "$(git -C "$wt/review-6" log -1 --format=%s)" "PR 6" "the commit of its review"
-  ok "$SOLO" ls --json
+  ok "$SOLO" worktree ls --json
   is "$(json 'map(.branch) | sort | join(" ")')" "issue-5 review-6" "its worktrees"
-  # The address of an issue finds it only from inside, as nothing else knows where it is
+  # The address of an issue finds it only from inside, as config.sh does not know where it is
   ok "$wt/review-6" task https://github.com/jane/solo/issues/5
-  fails 3 "Any other one goes by its path" / task https://github.com/jane/solo/issues/5
+  fails 3 "this folder is not in that repository" / task https://github.com/jane/solo/issues/5
   merged issue-5 5 "$(git -C "$SOLO" rev-parse issue-5)"
   echo '{"state": "CLOSED"}' > "$GH_DATA/pr-6.json"
-  ok "$SOLO" rm --finished --yes
+  ok "$SOLO" worktree rm --finished --yes
   gone "$wt/issue-5" "$SOLO" issue-5 "its merged task"
   gone "$wt/review-6" "$SOLO" review-6 "its closed review"
   is "$(hooks)" "" "the hooks of projects"
@@ -1202,130 +1271,128 @@ part_tab() {
   }
   echo 'CLAUDE_ACCOUNT_1_NAME=work' >> "$CONFIG"
   echo 'PROJECT_1_TEST=true' >> "$CONFIG"
-  ok "$ACME" new feature/a
-  ok "$TOOL" new other
-  offers "task review new ls rm run stop help" ""
-  offers "review rm run" r
-  offers "feature/a" rm ""
-  offers "other" rm -R tool ""
-  offers "acme core tool" new x -R ""
+  ok "$ACME" worktree new feature/a
+  ok "$TOOL" worktree new other
+  offers "task review worktree wt run stop help" ""
+  offers "review run" r
+  offers "worktree wt" w
+  offers "new ls rm" worktree ""
+  offers "rm" wt r
+  offers "feature/a" worktree rm ""
+  offers "feature/a" wt rm ""
+  offers "other" worktree rm -C "$TOOL" ""
+  offers "other" -C "$TOOL" worktree rm ""
+  offers "new ls rm" help worktree ""
+  offers "task review worktree run stop" help ""
   offers "claude claude-work" task 42 --agent c
-  offers "--lang --agent --any-author --new --repo --json --help" task --
-  offers "--finished --force" rm --f
+  offers "--lang --agent --any-author --new --json --help" task --
+  offers "-C" task -C
+  offers "--finished --force" worktree rm --f
   offers "test" run ""
-  offers "main" new x --from m
+  offers "main" worktree new x --from m
   offers "" task ""
   offers "" nosuch ""
-  offers "" rm -R nosuch ""
-  is "$(cd "$TMP" && mkdir -p one/two && cd one && DOTFILES_DIR="$REPO" "$BASH" -c 'source "$DOTFILES_DIR/shell/aliases/dev.sh"; COMP_WORDS=(dev ls -R ./t) COMP_CWORD=3; _dev_complete_bash; echo "${COMPREPLY[@]}"')" "./two" "folders after a dot"
-  pass "commands, options, projects, branches; nothing where nothing is known"
+  offers "" worktree rm -C nosuch ""
+  is "$(cd "$TMP" && mkdir -p one/two && cd one && DOTFILES_DIR="$REPO" "$BASH" -c 'source "$DOTFILES_DIR/shell/aliases/dev.sh"; COMP_WORDS=(dev worktree ls -C t) COMP_CWORD=4; _dev_complete_bash; echo "${COMPREPLY[@]}"')" "two" "folders after -C"
+  pass "commands, options, folders, branches; nothing where nothing is known"
 }
 
-# The words of the deprecated <project>-task; that its answers and those of the other
-# old names are right is shown by test/omarchy.sh
-part_old() {
-  local value url=https://github.com/Acme/core
+# What a task may be given: numbers and addresses, languages, agents, and words
+part_words() {
+  local value pane n url=https://github.com/Acme/core
   sed -i.bak '/^PROJECT_1_TMUX_WINDOWS=/d; /^PROJECT_1_WT_INSTALL=/d' "$CONFIG"
   echo "CLAUDE_TASK_PROMPT='Plan {url} {lang}'" >> "$CONFIG"
   ln -s claude "$HOME/bin/claude-dated"
   touch "$HOME/agent-ends"
   issue Acme/core 42
-  # starts <agent> <language> <words>... — the command it prints starts that agent in that language
+  # starts <agent> <language> <args>... — the command it prints starts that agent in that language
   starts() {
     local agent="$1" lang="$2"
     shift 2
-    ok "$ACME" old acme task "$@"
-    case "$ERR" in *"cd '$ACME.worktrees/issue-42' && $agent 'Plan $url/issues/42 $lang'") ;; *) die "$* does not start $agent in '$lang'" ;; esac
+    ok "$ACME" task "$@"
+    case "$ERR" in *"cd '$ACME.worktrees/issue-42' && $agent 'Plan $url/issues/42 $lang'"*) ;; *) die "$* does not start $agent in '$lang'" ;; esac
   }
-  # refuses <text> <words>... — before gh is asked, or an agent starts
+  # refuses <text> <args>... — before gh is asked, or an agent starts
   refuses() {
     local text="$1"
     shift
     : > "$GH_DATA/calls"
-    run "$ACME" old acme task "$@"
-    [ "$CODE" != 0 ] || die "$* went on"
-    case "$ERR" in *"$text"*) ;; *) die "$* does not say: $text" ;; esac
+    fails 2 "$text" "$ACME" task "$@"
     [ ! -s "$GH_DATA/calls" ] || die "$* went as far as gh"
   }
   starts claude "" 42
-  # The form of each word decides, in any order after the number
-  starts claude-work ru 42 ru claude-work
-  starts claude-work ua claude-work 42 ua
-  starts claude pt-BR "$url/issues/42" pt-BR
-  starts claude-dated zh --any-author 42 zh claude-dated
+  starts claude-work ru 42 --lang ru --agent claude-work
+  starts claude-work ua --agent=claude-work 42 --lang=ua
+  starts claude pt-BR "$url/issues/42" --lang pt-BR
+  starts claude-dated zh --any-author --lang zh 42 --agent claude-dated
   for value in '#42' "$url/issues/42/" "https://www.github.com/acme/Core/issues/42?w=1#issuecomment-1" github.com/acme/core/issues/42; do
-    starts claude ru "$value" ru
+    starts claude ru "$value" --lang ru
   done
   : > "$GH_DATA/calls"
-  starts claude-work "" 42 --any-author claude-work
+  starts claude-work "" 42 --any-author --agent claude-work
   if grep /comments "$GH_DATA/calls"; then die "--any-author has no effect"; fi
-  starts claude-work "" 42 claude-work
+  starts claude-work "" 42 --agent claude-work
   grep -q /comments "$GH_DATA/calls" || die "an account turned the check of the comments off"
-  # A wrong language word: English, with a warning
-  for value in RU r russ ru-br ru-B ru-BRA "ru x" "ru;x" 'ru$(x)' $'ru\nx' work claude "" 42x; do
-    starts claude "" 42 "$value"
-    case "$ERR" in *"Not a language code"*English*) ;; *) die "42 '$value' gives no warning" ;; esac
+  for value in RU r russ ru-br ru-B ru-BRA "ru x" "ru;x" 'ru$(x)' $'ru\nx' 42x; do
+    refuses "Not a language code" 42 --lang "$value"
   done
-  for value in claude- "claude-work x" "claude-work;x" 'claude-$(x)' 'claude-`x`' "claude-'x'" claude-work/x $'claude-work\nx'; do
-    refuses "letters, digits, _ and -" 42 "$value"
+  for value in "claude-work x" "claude-work;x" 'claude-$(x)' 'claude-`x`' "claude-'x'" claude-work/x $'claude-work\nx'; do
+    refuses "letters, digits, _ and -" 42 --agent="$value"
   done
-  refuses "No command claude-nosuch" 42 claude-nosuch
   # A prompt without {lang} gets the language on a line of its own, and a slash
   # command as its argument
   for value in 'Plan {url}|Plan %s\nChat language: ru' '/plan {url}|/plan %s ru'; do
     echo "CLAUDE_TASK_PROMPT='${value%|*}'" >> "$CONFIG"
-    ok "$ACME" old acme task 42 ru
+    ok "$ACME" task 42 --lang ru
     # shellcheck disable=SC2059  # the format of the table above
-    case "$ERR" in *"claude '$(printf "${value#*|}" "$url/issues/42")'") ;; *) die "the prompt ${value%|*} does not get the language" ;; esac
+    case "$ERR" in *"claude '$(printf "${value#*|}" "$url/issues/42")'"*) ;; *) die "the prompt ${value%|*} does not get the language" ;; esac
   done
-  echo "CLAUDE_TASK_PROMPT='Plan {url} {lang}'" >> "$CONFIG"
-  # A second word of one kind creates nothing
-  refuses "Only one claude-<account>: claude-work, claude-dated" 42 claude-work claude-dated
-  refuses "Only one <language>: ru, ua" 42 ru ua
-  refuses "Only one <issue>: 42, 43" 42 43
-  refuses "Only one <issue>: 42, 43" 42 "$url/pull/43/files"
-  refuses "Only one --any-author" --any-author 42 --any-author
-  refuses "Only one of --review and --own" --own 42 ru --own
-  for value in --reviews -42 --help; do refuses "Unknown option: $value" 42 "$value"; done
-  for value in "$url/pull/new/x" github.com/acme/core/pulls https://GitHub.com/acme/core/pull/42x; do
-    refuses "Not the address of an issue or PR: $value" "$value" ru
+  # A second one of a kind creates nothing
+  refuses "Only one --agent" 42 --agent claude-work --agent claude-dated
+  refuses "Only one --lang" 42 --lang ru --lang ua
+  refuses "one issue" 42 "$url/pull/43/files"
+  refuses "Unknown option: --own" 42 --own
+  for value in "$url/pull/new/x" github.com/acme/core/pulls https://GitHub.com/acme/core/pull/42x -42; do
+    refuses "Not the number or address of an issue or PR: $value" -- "$value"
   done
-  refuses "--review goes with the number or URL of an issue" --review add an export
-  refuses "Usage: acme-task <issue>"
-  refuses "Usage: acme-task <issue>" claude-work --any-author
-  for value in https://github.com/other/core/pull/42/files https://ghe.example/acme/core/issues/42/; do
-    fails 4 "Not an issue or PR of this project's repo" "$ACME" old acme task "$value"
-  done
-  pass "the number, the language and the account in any order; a second word of a kind, or a wrong one, stops before gh"
+  pass "each form of a number, a language and an agent; a wrong or second one stops before gh"
 
-  # Words that are no number start the agent here, to write the issue first
-  # words <what the agent gets for them> <words>...
-  words() {
-    local want="$1"
-    shift
-    rm "$HOME"/agents/* 2> /dev/null || true
+  # in_window <args of dev> — in a tmux window, which is a terminal
+  tmux new-session -d -s user -c "$ACME"
+  in_window() {
+    local line="" arg
+    for arg; do line="$line $(printf %q "$arg")"; done
+    rm -f "$HOME/code" "$HOME"/agents/*
     : > "$GH_DATA/calls"
-    ok "$ACME" old acme task "$@"
-    case "$(agent_got | tail -n +2)" in "$ACME"$'\n'"This is a task in my words: $want. Write a short"*) ;; *) die "$* gave the agent: $(agent_got)" ;; esac
+    printf 'export PATH=%q GH_DATA=%q SHELL=%q\n%q%s\necho $? > ~/code\nsleep 30\n' "$PATH" "$GH_DATA" "$BASH" "${DEV:-dev}" "$line" > "$TMP/window.sh"
+    pane="$(tmux new-window -d -P -F '#{pane_id}' -t =user: -c "$ACME" "$BASH" "$TMP/window.sh")"
+    for n in $(seq 100); do [ ! -s "$HOME/code" ] || break; sleep 0.1; done
+    CODE="$(cat "$HOME/code")" OUT="$(tmux capture-pane -p -t "$pane")" ERR=""
+    is "$CODE:$(agents)" 0:1 "$* in a terminal"
+  }
+  # words <words> — reach the agent as they are, as one argument
+  words() {
+    in_window task --new --agent claude-work -- "$1"
+    case "$(agent_got | tail -n +2)" in "$ACME"$'\n'"This is a task in my words: $1. Write a short"*) ;; *) die "$1 gave the agent: $(agent_got)" ;; esac
     [ ! -s "$GH_DATA/calls" ] || die "a task in words went as far as gh"
   }
-  words 'implement CSV $(touch pwned) it'\''s `x` export' implement 'CSV $(touch pwned)' "it's \`x\`" export claude-work
+  sed -i.bak '/^CLAUDE_TASK_PROMPT=/d' "$CONFIG"
+  words 'implement CSV $(touch pwned) it'\''s `x` export'
   is "$(agent_got | sed -n '1p;$p' | xargs)" "claude-work Claude account: claude-work" "the account of a task in words"
-  words 'export R&D \& {url} {lang}' export 'R&D' '\&' '{url}' '{lang}'
-  words "add an option --own to 42" add an option --own to 42
-  words "- a dash first" "- a dash first"
-  words "$url/pull/42 breaks it" "$url/pull/42 breaks it"
-  [ -z "$(find "$HOME" -name pwned)" ] || die "the words ran as shell code"
+  words 'export R&D \& {url} {lang}'
+  words "add an option --own to 42"
+  words "- a dash first"
+  words "$url/pull/42 breaks it"
+  [ -z "$(find "$HOME" "$ACME" -name pwned)" ] || die "the words ran as shell code"
   is "$(git -C "$ACME" status --porcelain --ignored)" "" "the main repo after a task in words"
+  # Before install.sh has made the link of dev, its agent still finds it
+  rm "$HOME/bin/dev"
+  DEV="$REPO/tools/dev" words "add an export"
+  case "$(agent_got)" in *"start it: '$REPO/tools/dev' task <number> -C '$ACME'"*) ;; *) die "the agent got: $(agent_got)" ;; esac
   # A slash command serves them too: the account is one more argument
   echo "CLAUDE_TASK_PROMPT='/flow {url} {lang}'" >> "$CONFIG"
-  ok "$ACME" old acme task claude-work add an export
+  DEV="$REPO/tools/dev" in_window task --new "add an export" --agent claude-work
   is "$(agent_got | sed -n 3p)" "/flow add an export  claude-work" "the words of a slash command"
-  # Before install.sh has made the link of dev, its agent still finds it
-  sed -i.bak '/^CLAUDE_TASK_PROMPT=/d' "$CONFIG"
-  rm "$HOME"/agents/* "$HOME/bin/dev"
-  (cd "$ACME" && "$REPO/tools/dev" old acme task add an export < /dev/null > /dev/null 2>&1) || die "a task in words fails without the link of dev"
-  case "$(agent_got)" in *"start it: '$REPO/tools/dev' task <number> -R"*) ;; *) die "the agent got: $(agent_got)" ;; esac
   pass "a task in words: unchanged, one argument, nothing made"
 }
 
@@ -1343,23 +1410,23 @@ part_bare() {
     env -i HOME="$HOME" PATH="$bare_path" TMUX_TMPDIR="$TMUX_TMPDIR" "$shell" "$HOME/bin/dev" "$@" > "$TMP/out" 2> "$TMP/err" || CODE=$?
     OUT="$(cat "$TMP/out")" ERR="$(cat "$TMP/err")"
   }
-  bare new cron -R acme --json
-  is "$CODE" 0 "dev new from a bare environment"
+  bare worktree new cron -C "$ACME" --json
+  is "$CODE" 0 "dev worktree new from a bare environment"
   is "$(json .session)" acme-cron "its session"
-  is "$(cat "$HOME/env.log")" "from-secrets 0 ssh -o BatchMode=yes
+  is "$(cat "$HOME/env.log")" "from-secrets 0 ssh -o BatchMode=yes -o ConnectTimeout=20 -o ServerAliveInterval=20 -o ServerAliveCountMax=3
 no-input" "what a hook gets"
   # The tmux server it started hands its environment to every later session
-  for n in GIT_TERMINAL_PROMPT GH_PROMPT_DISABLED GIT_SSH_COMMAND; do
+  for n in GIT_TERMINAL_PROMPT GH_PROMPT_DISABLED GIT_SSH_COMMAND GIT_ASKPASS SSH_ASKPASS_REQUIRE GCM_INTERACTIVE; do
     if tmux show-environment -g "$n" 2> /dev/null; then die "the tmux server got $n"; fi
   done
   [ -n "$(tmux show-environment -g HOME)" ] || die "the environment of the tmux server cannot be read, so this proves nothing"
-  bare ls -R acme --json
+  bare worktree ls -C "$ACME" --json
   is "$(json length)" 1 "ls from a bare environment"
-  bare rm cron -R acme --json
+  bare worktree rm cron -C "$ACME" --json
   is "$CODE:$(json '.[0].status')" "0:removed" "rm from a bare environment"
   case "$OUT$ERR" in *$'\033'*) die "colour without a terminal" ;; esac
   # In a git hook, whose environment names another repository
-  GIT_DIR="$TOOL/.git" GIT_WORK_TREE="$TOOL" run "$ACME" new hooked
+  GIT_DIR="$TOOL/.git" GIT_WORK_TREE="$TOOL" run "$ACME" worktree new hooked
   is "$OUT" "$ACME.worktrees/hooked" "dev in a git hook of another repository"
   # The caller's tmux client stays where it is
   tmux new-session -d -s caller -c "$HOME"
@@ -1371,8 +1438,8 @@ case "\$1" in switch-client | attach*) touch "$TMP/switched" ;; esac
 exec "$TMP/tools/tmux" "\$@"
 TMUX
   chmod +x "$TMP/gh/tmux"
-  ok "$ACME" new quiet
-  [ ! -e "$TMP/switched" ] || die "dev new moved the tmux client"
+  ok "$ACME" worktree new quiet
+  [ ! -e "$TMP/switched" ] || die "dev worktree new moved the tmux client"
   pass "from launchd or cron, in a git hook, inside tmux"
 }
 
@@ -1394,31 +1461,29 @@ CONFIG
   printf '%s\n' '#!/bin/sh' 'printf "<%s>" "$@"' 'echo " $PWD ${LEVEL:-none} ${CI_TOKEN:-unexported}"' \
     'test ! -e "$HOME/code" || exit "$(cat "$HOME/code")"' > "$HOME/bin/show"
   chmod +x "$HOME/bin/show"
-  ok "$ACME" new w
+  ok "$ACME" worktree new w
   mkdir "$wt/sub" "$ACME/sub"
 
   ok "$wt" run
   is "$OUT" "$(printf '%s\t%s\t%s\n' app - 'show app' api 1 'show api' test - 'show test "$CI_TOKEN" $MODE' e2e - 'show e2e' \
     storybook - 'show storybook' install - 'show install' reinstall - 'show clean && show reinstall')" "the list"
-  ok / run -R acme --json
+  ok / run -C "$ACME" --json
   is "$(json '.[1] | [.name, .command, .port, .env, .path] | map(tostring) | join("|")')" "api|show api|1|MODE=ci LEVEL=2|$ACME" "one of the list"
   is "$(json 'map(select(.pretest == null).name) | join(" ")')" e2e "what has no PRETEST"
   is "$(json 'map(select(.env == null).name) | join(" ")')" "install reinstall" "what has no ENV"
   pass "the list of commands"
 
-  # The folder: the top of the worktree one is in, or of the one -R names
+  # The folder: the top of the worktree one is in, or of the one -C names
   ok "$wt/sub" run app
   is "$OUT" "<app> $wt 2 unexported" "from a worktree"
-  ok "$wt" run app -R acme
-  is "$OUT" "<app> $wt 2 unexported" "from a worktree, by the project's name"
-  ok "$ACME" run app --repo "$wt/sub"
+  ok "$ACME" run app -C "$wt/sub"
   is "$OUT" "<app> $wt 2 unexported" "by the path of a worktree"
   ok "$ACME/sub" run app
   is "$OUT" "<app> $ACME 2 unexported" "from the main checkout"
-  ok "$TOOL" run app -R acme
+  ok "$TOOL" run app -C "$ACME"
   is "$OUT" "<app> $ACME 2 unexported" "from another repository"
-  ok "$ACME" run test -- --json 'a  b' -R x '$HOME;'
-  is "$OUT" "<test><from secrets><--json><a  b><-R><x><\$HOME;> $ACME 2 unexported" "arguments, and a secret that is not exported"
+  ok "$ACME" run test -- --json 'a  b' -C x '$HOME;'
+  is "$OUT" "<test><from secrets><--json><a  b><-C><x><\$HOME;> $ACME 2 unexported" "arguments, and a secret that is not exported"
   ok "$ACME" run reinstall -- last
   is "$OUT" "<clean> $ACME none unexported
 <reinstall><last> $ACME none unexported" "a command of two"
@@ -1505,8 +1570,8 @@ FOLLOWER
   [ "$port" != "$api" ] || api="$(serve 0)"
   api_is() { sed -i.bak "s/^PROJECT_1_API=.*/PROJECT_1_API='$1 $api'/" "$CONFIG"; }
   printf '%s\n' "PROJECT_1_APP='family $port'" "PROJECT_1_APP_PORT=$port" "PROJECT_1_API='serve $api'" "PROJECT_1_API_PORT=$api" >> "$CONFIG"
-  ok "$ACME" new a
-  ok "$ACME" new b
+  ok "$ACME" worktree new a
+  ok "$ACME" worktree new b
   listener() { lsof -nP -t -i "TCP:$1" -sTCP:LISTEN 2> /dev/null || true; }
   up() { # <port> [<not this pid>] — wait for a listener
     for n in $(seq 50); do
@@ -1584,6 +1649,37 @@ failed" "a group that is no longer proven"
   down "$pid" "the server of this test"
   pass "what would be ended: the group of the server and nobody else"
 
+  # A note without a start time, as of a server that failed at once, is nobody's: its
+  # number may lead a group again whose first process has ended
+  apart sh -c 'sleep 60 & echo $! > ~/left' &
+  other=$!
+  wait "$other"
+  in_lib "dev_process $other || echo none"
+  is "$OUT" none "the start time of a process that has ended"
+  in_lib "dev_group $other."
+  is "$OUT" "" "the group of a note without a start time"
+  lives "$(cat "$HOME/left")" "a process in the group of an old number"
+  kill "$(cat "$HOME/left")"
+  api_is false
+  run "$b" run api
+  is "$CODE" 1 "a server that fails at once"
+  if grep -qE '[.]$' "$ACME"/.git/worktrees/b/dev/run-*; then die "its note has no start time"; fi
+  api_is serve
+  # The first process of a server is killed: what is left of its group is named, not ended
+  dev_in "$b" run app
+  dev=$!
+  up "$port"
+  other="$(cut -d . -f 1 "$ACME/.git/worktrees/b/dev/run-acme-app")"
+  kill -9 "$other"
+  wait "$dev" || true
+  helper="$(cat "$HOME/helper")"
+  ok "$b" stop
+  case "$ERR" in *"others are in the group it had: process"*"$helper"*) ;; *) die "what is left of the server is not named" ;; esac
+  lives "$helper" "what is left of a server"
+  kill "$helper" "$pid"
+  down "$pid" "the listener of this test"
+  pass "a note without a start time is nobody's; what is left of a killed server is named"
+
   # What dev run started goes with its parent and its helper; other checkouts leave it alone
   dev_in "$a" run app
   dev=$!
@@ -1599,7 +1695,7 @@ failed" "a group that is no longer proven"
   is "$(listener "$port")" "$other" "the server of another checkout"
   ok "$b" stop --json
   is "$(json '.[0] | [.status, (.pids | length), (.others | length)] | map(tostring) | join(" ")')" "not-running 0 1" "dev stop --json"
-  TZ=XXX-9 ok / stop -R "$a" --json # the time zone of the caller is no matter
+  TZ=XXX-9 ok / stop -C "$a" --json # the time zone of the caller is no matter
   is "$(json '.[0].status')" stopped "dev stop by the path"
   is "$(json '.[0].pids | length')" 3 "the processes of the server"
   down "$other" "the server"
@@ -1771,6 +1867,414 @@ failed" "a group that is no longer proven"
   kill "$other"
   bystanders
   pass "an old note, dev stop inside the server, one that leaves, one that comes back, one that cannot be seen"
+}
+
+# A server that is started at a prompt gets the keys of that terminal
+part_keyboard() {
+  local pane shell n
+  printf '%s\n' '#!/bin/sh' 'echo $$ > ~/server' 'while read -r line; do echo "$line" >> ~/keys; done' > "$HOME/bin/reader"
+  chmod +x "$HOME/bin/reader"
+  echo 'PROJECT_1_APP=reader' >> "$CONFIG"
+  tmux new-session -d -s user -c "$ACME" "PATH='$PATH' $BASH --norc -i"
+  pane="$(tmux display-message -p -t =user: '#{pane_id}')"
+  shell="$(tmux display-message -p -t "$pane" '#{pane_pid}')"
+  await() { # <file> <what>
+    for n in $(seq 50); do [ ! -s "$1" ] || return 0; sleep 0.1; done
+    die "$2: $(tmux capture-pane -p -t "$pane")"
+  }
+  tmux send-keys -t "$pane" 'dev run app' Enter
+  await "$HOME/server" "the server did not start at the prompt"
+  tmux send-keys -t "$pane" 'r' Enter
+  await "$HOME/keys" "the server got no keys"
+  is "$(cat "$HOME/keys")" r "what the server got"
+  # dev stop ends that group from elsewhere, and only that
+  ok "$ACME" stop
+  is "$(cut -f 2 <<< "$OUT")" stopped "dev stop of a server with the keyboard"
+  kill -0 "$shell" 2> /dev/null || die "dev stop ended the shell the server was started from"
+  if kill -0 "$(cat "$HOME/server")" 2> /dev/null; then die "the server is left"; fi
+  # The prompt has the terminal again, and so has the next server, which another call replaces
+  rm "$HOME/server" "$HOME/keys"
+  tmux send-keys -t "$pane" 'dev run app' Enter
+  await "$HOME/server" "the prompt is not back"
+  n="$(cat "$HOME/server")"
+  ok "$ACME" run app
+  if kill -0 "$n" 2> /dev/null; then die "a second dev run left the server with the keyboard"; fi
+  kill -0 "$shell" 2> /dev/null || die "a second dev run ended the shell"
+  # Ctrl-C ends it as it would without dev
+  rm "$HOME/server"
+  tmux send-keys -t "$pane" 'dev run app' Enter
+  await "$HOME/server" "the server did not start again"
+  tmux send-keys -t "$pane" C-c
+  for n in $(seq 50); do kill -0 "$(cat "$HOME/server")" 2> /dev/null || break; sleep 0.1; done
+  if kill -0 "$(cat "$HOME/server")" 2> /dev/null; then die "Ctrl-C does not reach the server"; fi
+  pass "keys and Ctrl-C reach it; dev stop and a second dev run end it, not the shell"
+}
+
+# What a removal without --force may not lose
+part_losses() {
+  local wt="$ACME.worktrees" tip
+  # A .task/ that WT_BEFORE_DONE cannot save, for whatever reason
+  ok "$ACME" worktree new detached
+  mkdir "$wt/detached/.task"
+  git -C "$wt/detached" checkout -q --detach
+  fails 4 "its .task/, which WT_BEFORE_DONE cannot save" "$ACME" worktree rm "$wt/detached"
+  fails 4 "its .task/, which WT_BEFORE_DONE cannot save" "$ACME" worktree rm "$wt/detached" --dry-run
+  [ -d "$wt/detached/.task" ] || die "the .task/ of a detached worktree is gone"
+  ok "$ACME" worktree new issue-1
+  mkdir "$wt/issue-1/.task"
+  merged issue-1 1 "$(git -C "$ACME" rev-parse issue-1)"
+  cp "$CONFIG" "$TMP/config"
+  sed -i.bak '/^WT_BEFORE_DONE=/d' "$CONFIG"
+  fails 4 "which nothing saves without WT_BEFORE_DONE" "$ACME" worktree rm issue-1
+  fails 4 "which nothing saves without WT_BEFORE_DONE" "$ACME" worktree rm issue-1 --dry-run
+  ok "$ACME" worktree rm --finished --yes
+  case "$OUT" in *"kept	issue-1	its .task/, which nothing saves"*) ;; *) die "--finished takes a .task/ that nothing saves" ;; esac
+  # A fault in config.sh, above the hook: nothing goes on with half the settings
+  { echo 'if true; then echo "'; cat "$TMP/config"; } > "$CONFIG"
+  fails 1 "The settings have an error, so nothing was done" "$ACME" worktree rm issue-1
+  case "$ERR" in *"config.sh: line "[0-9]*) ;; *) die "the line of the error is not named" ;; esac
+  for n in "worktree ls" "worktree new x" "task 1" "run" "stop"; do fails 1 "The settings have an error" "$ACME" $n; done
+  # shellcheck disable=SC2016  # the text of a file
+  { cat "$TMP/config"; } > "$CONFIG"
+  echo 'CI_TOKEN=(very-secret))' > "$HOME/.config/dotfiles/.secrets"
+  fails 1 "The settings have an error" "$ACME" worktree rm issue-1
+  case "$ERR" in *very-secret*) die "a line of .secrets is printed" ;; *".secrets: line "[0-9]*) ;; *) die "the line in .secrets is not named" ;; esac
+  rm "$HOME/.config/dotfiles/.secrets"
+  mv "$CONFIG" "$CONFIG.away"
+  ln -s "$HOME/nowhere" "$CONFIG"
+  fails 1 "a link to a file that is not there" "$ACME" worktree rm issue-1
+  rm "$CONFIG"
+  mv "$CONFIG.away" "$CONFIG"
+  [ -d "$wt/issue-1/.task" ] || die "a .task/ is gone"
+  pass "a .task/ without a hook, detached, in --finished; settings that cannot be read"
+
+  # Written while the hooks run: saved again, or kept
+  echo 'PROJECT_1_WT_STOP="echo late > .task/late"' >> "$CONFIG"
+  : > "$HOME/hooks.log"
+  ok "$ACME" worktree rm issue-1
+  is "$(hooks | cut -d ' ' -f 1 | xargs)" "before before" "WT_BEFORE_DONE after .task/ has changed"
+  echo 'PROJECT_1_WT_STOP="echo late > late"' >> "$CONFIG"
+  ok "$ACME" worktree new stopped
+  fails 4 "uncommitted or untracked files" "$ACME" worktree rm stopped
+  stays "$wt/stopped" "$ACME" stopped "a file that WT_STOP wrote"
+  session acme-stopped || die "the session was closed"
+  rm "$wt/stopped/late"
+  echo 'PROJECT_1_WT_STOP=""' >> "$CONFIG"
+  printf '#!/bin/sh\ntrap "echo late > late; exit" HUP\ntouch ~/waits\nwhile :; do sleep 0.1; done\n' > "$HOME/bin/writer"
+  chmod +x "$HOME/bin/writer"
+  tmux respawn-pane -k -t =acme-stopped:=agent "cd '$wt/stopped' && exec '$HOME/bin/writer'"
+  for n in $(seq 50); do [ ! -e "$HOME/waits" ] || break; sleep 0.1; done
+  # The end of the session is not awaited by tmux, so rm of the worktree is held until it came
+  printf '#!/bin/sh\n"%s" "$@"; code=$?\ncase "$1" in kill-session) for n in 1 2 3 4 5 6 7 8 9; do [ -e "%s" ] || sleep 0.1; done ;; esac\nexit $code\n' \
+    "$(command -v tmux)" "$wt/stopped/late" > "$TMP/gh/tmux"
+  chmod +x "$TMP/gh/tmux"
+  fails 1 "It came while the worktree was being removed" "$ACME" worktree rm stopped
+  rm "$TMP/gh/tmux"
+  stays "$wt/stopped" "$ACME" stopped "a file that a program wrote at its end"
+  pass "what the hooks and the last program write"
+
+  # Edits git was told not to show
+  ok "$TOOL" worktree new hidden
+  for n in assume-unchanged skip-worktree; do
+    git -C "$TOOL.worktrees/hidden" update-index "--$n" README
+    ok "$TOOL" worktree rm hidden --dry-run
+    echo edited > "$TOOL.worktrees/hidden/README"
+    fails 4 "edits that git hides" "$TOOL" worktree rm hidden
+    git -C "$TOOL.worktrees/hidden" update-index "--no-$n" README
+    git -C "$TOOL.worktrees/hidden" checkout -q README
+  done
+  # A file that a sparse checkout left out is no edit
+  git -C "$TOOL.worktrees/hidden" update-index --skip-worktree README
+  rm "$TOOL.worktrees/hidden/README"
+  ok "$TOOL" worktree rm hidden
+  # The commit of a detached worktree whose folder was deleted by hand
+  git -C "$TOOL" worktree add -q --detach "$HOME/off"
+  commit "$HOME/off"
+  tip="$(git -C "$HOME/off" rev-parse HEAD)"
+  rm -rf "$HOME/off"
+  fails 4 "$tip" "$TOOL" worktree rm "$HOME/off"
+  ok "$TOOL" worktree rm "$HOME/off" --force
+  case "$ERR" in *"branch 'back' $tip"*) ;; *) die "--force does not say how to have the commit back" ;; esac
+  git -C "$TOOL" worktree add -q --detach "$HOME/off"
+  rm -rf "$HOME/off"
+  ok "$TOOL" worktree rm "$HOME/off"
+  pass "edits that git hides, and the commit of a detached worktree that is gone"
+}
+
+# Which sessions go with a worktree, and names that tmux must not expand
+part_panes() {
+  local wt="$ACME.worktrees" n
+  # The server of tmux starts here, from a worktree that goes: it is not to stay in that folder
+  git -C "$ACME" worktree add -q "$HOME/soon-gone" -b soon-gone
+  ok "$HOME/soon-gone" worktree new one
+  ok "$ACME" worktree rm soon-gone
+  # A general session that was opened there and has a window for other work
+  tmux new-session -d -s general -c "$wt/one"
+  tmux new-window -d -t =general: -c "$TOOL"
+  tmux respawn-pane -k -t =acme-one:=agent 'exec sleep 60'
+  sleep 0.3
+  ok "$ACME" worktree rm one --dry-run --json
+  is "$(json '.[0] | [.sessions, .others] | tojson')" '[["acme-one"],["general"]]' "what goes and what stays"
+  case "$ERR" in *"Would close the tmux session acme-one, in which there runs: sleep"*"staying: tmux session general"*) ;; *) die "the sessions are not named" ;; esac
+  session acme-one || die "--dry-run closed a session"
+  # A program of somebody else in the folder
+  tmux respawn-pane -k -t =general:0 "cd '$wt/one' && exec sleep 60"
+  sleep 0.3
+  fails 4 "not the worktree's own: sleep in general" "$ACME" worktree rm one
+  stays "$wt/one" "$ACME" one "a program in another session"
+  session acme-one || die "a refused removal closed a session"
+  ok "$ACME" worktree rm one --force
+  gone "$wt/one" "$ACME" one "--force"
+  session general || die "the general session was closed"
+  if session acme-one; then die "its own session is left"; fi
+  tmux list-panes -s -t =general -F '#{pane_current_command}' | grep -q sleep || die "the program in the general session was ended"
+  # An idle shell of another session is only named
+  ok "$ACME" worktree new two
+  tmux new-window -d -t =general: -c "$wt/two"
+  sleep 0.5
+  ok "$ACME" worktree rm two --json
+  is "$(json '.[0].others | tojson')" '["general"]' "a shell of another session"
+  # A script is a program too, though its name is sh
+  printf '#!/bin/sh\nread -r line\n' > "$HOME/bin/asker"
+  chmod +x "$HOME/bin/asker"
+  ok "$ACME" worktree new three
+  tmux new-window -d -t =general: -c "$wt/three" /bin/sh "$HOME/bin/asker"
+  sleep 0.5
+  fails 4 "in general" "$ACME" worktree rm three
+  pass "its own sessions go and are named; others stay, and a program in them stops the removal"
+
+  # Names that are formats of tmux: #( ) would run a command
+  for n in 'fix#(touch${IFS}PWNED)' 'feat/#Search' 'x#{pid}' 'z"$HOME"'; do
+    git -C "$TOOL" branch "$n"
+    ok "$TOOL" worktree new "$n" --json
+    is "$(json .session)" "$(tmux list-sessions -F '#{session_name}' | grep -x 'tool-.*')" "the session of $n"
+    is "$(tmux display-message -p -t "=$(json .session):" '#{pane_current_path}' | sed 's/\\\$/$/g')" "$(json .path)" "the folder of the session of $n"
+    sleep 0.3
+    ok "$TOOL" worktree rm "$n"
+    if tmux list-sessions -F '#{session_name}' | grep -q '^tool-'; then die "the session of $n is left"; fi
+    gone "$TOOL.worktrees/$n" "$TOOL" "$n" "$n"
+  done
+  [ -z "$(find "$TMP" -name 'PWNED*' 2> /dev/null)" ] || die "a branch name ran as a command"
+  pass "names with # are names"
+}
+
+# What is stopped before a removal
+part_stops() {
+  local wt="$ACME.worktrees" port pid n
+  # WT_STOP is mostly a script of the checkout, and that of a review is the PR's
+  pull Acme/core 5
+  ok "$ACME" review 5
+  ok "$ACME" worktree new review-notes
+  : > "$HOME/hooks.log"
+  ok "$ACME" worktree rm review-5 review-notes
+  is "$(hooks | cut -d ' ' -f 1,2 | cut -d '|' -f 1 | xargs)" "before acme before acme stop review-notes" "the hooks of a review"
+  gone "$wt/review-5" "$ACME" review-5 "a review"
+  pass "a review runs no WT_STOP"
+
+  printf '%s\n' '#!/usr/bin/env perl' 'use IO::Socket::INET;' \
+    'my $s = IO::Socket::INET->new(Listen => 5, LocalAddr => "127.0.0.1", LocalPort => 0) or die;' \
+    'open(my $f, ">", "$ENV{HOME}/port.new"); print $f $s->sockport, " $$\n"; close $f; rename "$ENV{HOME}/port.new", "$ENV{HOME}/port";' \
+    'alarm 60; while (1) { my $c = $s->accept }' > "$HOME/bin/server"
+  chmod +x "$HOME/bin/server"
+  echo 'PROJECT_1_APP=server' >> "$CONFIG"
+  ok "$ACME" worktree new app
+  (cd "$wt/app" && exec dev run app > /dev/null 2>&1 < /dev/null) &
+  for n in $(seq 50); do [ ! -e "$HOME/port" ] || break; sleep 0.1; done
+  read -r port pid < "$HOME/port"
+  ok "$ACME" worktree rm app --dry-run
+  case "$ERR" in *"app that dev run started runs there"*"$pid"*) ;; *) die "--dry-run does not name the server" ;; esac
+  kill -0 "$pid" || die "--dry-run ended the server"
+  # It is not ended when dev cannot tell that it is its own
+  n="$ACME/.git/worktrees/app/dev/run-acme-app"
+  ok "$ACME" worktree rm app
+  case "$ERR" in *"Stopping the app of this worktree"*"$pid"*) ;; *) die "the server is not named" ;; esac
+  if kill -0 "$pid" 2> /dev/null; then die "the server on port $port still runs"; fi
+  gone "$wt/app" "$ACME" app "a worktree with a server"
+  pass "the server of dev run goes with its worktree"
+}
+
+# A removal that is cut off
+part_cutoff() {
+  local wt="$TOOL.worktrees" real n where
+  # cut <tool> <pattern of its arguments> — kill dev when it calls the tool with them
+  cut_at() {
+    real="$(command -v "$1")"
+    printf '#!/bin/sh\ncase "$*" in %s) kill -9 $PPID; exit 1 ;; esac\nexec "%s" "$@"\n' "$2" "$real" > "$TMP/gh/$1"
+    chmod +x "$TMP/gh/$1"
+  }
+  for where in "rm *.removing.*" "git *worktree\ remove*" "git *branch\ -q\ -D*"; do
+    ok "$TOOL" worktree new cut
+    cut_at "${where%% *}" "${where#* }"
+    run "$TOOL" worktree rm cut
+    /bin/rm "$TMP/gh/${where%% *}" # not the one it may be itself
+    hash -r
+    [ "$CODE" != 0 ] || die "the removal was not cut off at $where, so this proves nothing"
+    # Never a half worktree in its place
+    [ ! -e "$wt/cut" ] || [ -e "$wt/cut/.git" ] || die "a folder without its .git is left at $where"
+    n="$(ls "$wt")"
+    ok "$TOOL" worktree rm cut --dry-run
+    is "$(cut -f 1 <<< "$OUT"):$(ls "$wt")" "would-remove:$n" "a dry run after $where"
+    ok "$TOOL" worktree rm cut
+    is "$(cut -f 1 <<< "$OUT")" removed "the next call after $where"
+    gone "$wt/cut" "$TOOL" cut "the next call after $where"
+    is "$(ls "$wt")" "" "what is left after $where"
+    is "$(find "$TOOL/.git/dev" -name 'removing*')" "" "the note after $where"
+    if session tool-cut; then die "its session is left after $where"; fi
+  done
+  # The name is free for a new one meanwhile
+  ok "$TOOL" worktree new cut
+  cut_at rm "*.removing.*"
+  run "$TOOL" worktree rm cut
+  /bin/rm "$TMP/gh/rm"
+  hash -r
+  ok "$TOOL" worktree new cut
+  ok "$TOOL" worktree rm cut
+  gone "$wt/cut" "$TOOL" cut "a new worktree after a cut removal"
+  is "$(ls "$wt")" "" "what is left of both"
+  pass "the next call finishes it, wherever it was cut"
+
+  # As git's own removal leaves it: a folder without .git
+  issue jane/tool 5
+  ok "$TOOL" task 5
+  rm "$wt/issue-5/.git"
+  echo mine > "$wt/issue-5/notes"
+  rm "$HOME"/agents/*
+  for n in "worktree new issue-5" "task 5"; do
+    fails 4 "is no longer a worktree" "$TOOL" $n
+    case "$ERR" in *"dev worktree rm 'issue-5'"*) ;; *) die "dev $n names no next step" ;; esac
+  done
+  is "$(agents)" 0 "agents in a folder that is no worktree"
+  fails 4 "cannot be checked" "$TOOL" worktree rm issue-5
+  [ -e "$wt/issue-5/notes" ] || die "a refused removal deleted a file"
+  ok "$TOOL" worktree rm issue-5 --force
+  gone "$wt/issue-5" "$TOOL" issue-5 "--force on what git left"
+  pass "a folder without .git is refused with the next step, and goes with --force"
+}
+
+# Nothing is typed into a shell
+part_typed() {
+  local pane job n wt="$TOOL.worktrees/issue-8"
+  issue jane/tool 8
+  ok "$TOOL" task 8
+  end_agent tool-issue-8
+  pane="$(tmux display-message -p -t =tool-issue-8:=agent '#{pane_id}')"
+  sleep 0.5
+  tmux send-keys -t "$pane" 'touch ~/left-ran '
+  sleep 0.3
+  ok "$TOOL" task 8 --json
+  is "$(json .agent):$(agents)" started:2 "the agent next to text at the prompt"
+  [ ! -e "$HOME/left-ran" ] || die "the text left at the prompt was run"
+  is "$(agent_got | sed -n 2p)" "$wt" "the folder of the agent"
+  # The shell after an agent is one at its prompt, in the worktree
+  end_agent tool-issue-8
+  sleep 0.5
+  tmux send-keys -t "=tool-issue-8:=agent" 'pwd > ~/where' Enter
+  for n in $(seq 30); do [ ! -s "$HOME/where" ] || break; sleep 0.1; done
+  is "$(cat "$HOME/where" 2> /dev/null)" "$wt" "the shell after the agent"
+  # One with a job behind it is kept, as another window
+  tmux send-keys -t "=tool-issue-8:=agent" 'sleep 50 & echo $! > ~/job' Enter
+  for n in $(seq 30); do [ ! -s "$HOME/job" ] || break; sleep 0.1; done
+  job="$(cat "$HOME/job")"
+  ok "$TOOL" task 8 --json
+  is "$(json .agent):$(agents)" started:3 "the agent next to a shell with a job"
+  kill -0 "$job" 2> /dev/null || die "a job behind the prompt was ended"
+  is "$(tmux list-windows -t =tool-issue-8 -F '#{window_name}' | grep agent | sort | xargs)" "agent agent-old" "the windows"
+  # A running agent gets nothing, and the prompt of no agent is left behind
+  ok "$TOOL" task 8 --json
+  is "$(json .agent):$(agents)" running:3 "a running agent"
+  is "$(find "$TMPDIR" -maxdepth 2 -name prompt | wc -l | xargs)" 0 "prompt files left"
+  pass "text at a prompt is not run, a job is kept, an agent is left alone"
+}
+
+# Without a terminal nothing waits for somebody
+part_silent() {
+  local port began pid
+  # server <what it answers> — one that says 401, or nothing
+  printf '%s\n' '#!/usr/bin/env perl' 'use IO::Socket::INET;' '$SIG{PIPE} = "IGNORE";' \
+    'my $s = IO::Socket::INET->new(Listen => 5, LocalAddr => "127.0.0.1", LocalPort => 0) or die;' \
+    'open(my $f, ">", "$ENV{HOME}/port.new"); print $f $s->sockport, "\n"; close $f; rename "$ENV{HOME}/port.new", "$ENV{HOME}/port";' \
+    'alarm 120; my @open; while (my $c = $s->accept) { push @open, $c; next if $ARGV[0] eq "silent";' \
+    'while (my $l = <$c>) { last if $l eq "\r\n" }' \
+    'print $c "HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"x\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"; close pop @open }' > "$HOME/bin/httpd"
+  printf '#!/bin/sh\necho "$0 $*" >> ~/asked\necho x\n' > "$HOME/bin/ask"
+  chmod +x "$HOME/bin/httpd" "$HOME/bin/ask"
+  origin_is() {
+    rm -f "$HOME/port"
+    httpd "$1" &
+    for _ in $(seq 50); do [ ! -s "$HOME/port" ] || break; sleep 0.1; done
+    port="$(cat "$HOME/port")"
+    git -C "$TOOL" remote set-url origin "http://127.0.0.1:$port/tool.git"
+  }
+  origin_is refuses
+  git -C "$TOOL" config core.askPass "$HOME/bin/ask"
+  SSH_ASKPASS="$HOME/bin/ask" GIT_ASKPASS="$HOME/bin/ask" ok "$TOOL" worktree new one --from main
+  [ ! -e "$HOME/asked" ] || die "an askpass program ran: $(cat "$HOME/asked")"
+  GIT_TERMINAL_PROMPT=0 GIT_ASKPASS="$HOME/bin/ask" git -C "$TOOL" ls-remote origin > /dev/null 2>&1 || true
+  [ -e "$HOME/asked" ] || die "git asks nobody here, so this proves nothing"
+  pass "no askpass program"
+
+  origin_is silent
+  began="$(date +%s)"
+  DEV_LIMIT=2 ok "$TOOL" worktree new two --from main
+  case "$ERR" in *"no answer within 2 seconds"*) ;; *) die "a silent origin is not named" ;; esac
+  [ $(($(date +%s) - began)) -lt 20 ] || die "a silent origin held dev for $(($(date +%s) - began)) seconds"
+  if pgrep -f "127.0.0.1:$port" > /dev/null; then die "a git that asks is left"; fi
+  touch "$GH_DATA/hang"
+  git -C "$TOOL" remote set-url origin https://github.com/jane/tool.git
+  DEV_LIMIT=1 fails 1 "no answer within 1 seconds" "$TOOL" task 9
+  if pgrep -f "^sleep 97" > /dev/null; then die "a gh that hangs is left"; fi
+  # A signal to dev reaches what it waits for
+  (cd "$TOOL" && exec dev task 9 > /dev/null 2>&1 < /dev/null) &
+  for _ in $(seq 50); do ! pgrep -f "^sleep 97" > /dev/null || break; sleep 0.1; done
+  pid="$(pgrep -f '^perl .*gh api' | head -n 1)"
+  [ -n "$pid" ] || die "dev does not wait for gh here, so this proves nothing"
+  kill "$pid"
+  sleep 0.5
+  if pgrep -f "^sleep 97" > /dev/null; then die "gh is left after a signal"; fi
+  pass "a server or a gh that says nothing is given up"
+}
+
+# --json has one document on stdout, whatever happens
+part_json() {
+  # one <exit code> <kind> <folder> <args> — the error document
+  one() {
+    local code="$1" kind="$2"
+    shift 2
+    run "$@"
+    is "$CODE" "$code" "dev ${*:2}"
+    is "$(printf '%s' "$OUT" | jq -s 'length' 2> /dev/null)" 1 "documents of dev ${*:2}"
+    is "$(json '.error | [.code, .kind, (.message | length > 0), (.details | type)] | map(tostring) | join(" ")')" "$code $kind true array" "the error of dev ${*:2}"
+    [ -n "$ERR" ] || die "dev ${*:2} says nothing on stderr"
+  }
+  issue jane/tool 45 jane OWNER closed
+  one 2 usage "$TOOL" nosuch --json
+  one 2 usage "$TOOL" --json rm x
+  one 2 usage "$TOOL" worktree ls --json --nosuch
+  one 2 usage "$TOOL" worktree rm --json
+  one 2 usage "$TOOL" worktree new --json 'a..b'
+  one 2 usage "$TOOL" task --json --lang
+  one 3 not-found / worktree ls --json
+  one 3 not-found "$TOOL" worktree ls -C nosuch --json
+  one 3 not-found "$TOOL" task 99 --json
+  one 3 not-found / task --json https://github.com/no/where/issues/1
+  one 4 refused "$TOOL" task 45 --json
+  one 4 refused "$TOOL" review 45 --json
+  one 4 refused "$TOOL" worktree new main --json
+  ok "$TOOL" worktree new issue-7
+  touch "$GH_DATA/fail"
+  one 1 failed "$TOOL" task 45 --json
+  one 1 failed "$TOOL" worktree rm --finished --yes --json
+  rm "$GH_DATA/fail"
+  # The lists stay lists, also with a refusal in them; --json after -- is an argument
+  ok "$TOOL" worktree new kept
+  touch "$TOOL.worktrees/kept/unsaved"
+  run "$TOOL" worktree rm kept nosuch --json
+  is "$CODE:$(json 'map(.status) | join(" ")')" "4:refused not-found" "a list with refusals"
+  is "$(printf '%s' "$OUT" | jq -s length)" 1 "documents of a list"
+  echo 'if' >> "$CONFIG"
+  one 1 failed "$TOOL" worktree ls --json
+  is "$(find "$TMPDIR" -maxdepth 1 -name 'tmp.*' -type f 2> /dev/null | wc -l | xargs)" 0 "files left in the temporary folder"
+  pass "an error is a document too"
 }
 
 "part_$PART"

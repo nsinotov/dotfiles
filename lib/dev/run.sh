@@ -12,7 +12,6 @@ dev_run_key() { printf '%s\n' "$1" | LC_ALL=C tr '[:lower:]' '[:upper:]'; }
 # dev_run_set <name> — set RUN_CMD, RUN_PORTS, RUN_PRE and RUN_ENV from the
 # project's settings; status 1 when it has no such command. PRETEST goes before
 # whatever runs code of the branch, but not before e2e; ENV is not for installs.
-# The generated <project>-<name> commands follow the same rules
 dev_run_set() {
   RUN_CMD="" RUN_PORTS="" RUN_PRE="" RUN_ENV=""
   [ -n "$S_COMMANDS" ] || return 1
@@ -25,10 +24,9 @@ dev_run_set() {
 
 # ----
 # dev_run_place — set RUN_DIR, the top of the checkout to work in: the worktree of
-# the current folder, or of the path given with -R; else the main checkout
+# the current folder, or the main checkout
 dev_run_place() {
-  RUN_DIR="$(git -C "$DEV_HERE" rev-parse --show-toplevel 2> /dev/null)"
-  [ -n "$RUN_DIR" ] && [ "$(dev_main_of "$RUN_DIR")" -ef "$DEV_MAIN" ] || RUN_DIR="$DEV_MAIN"
+  RUN_DIR="$(git rev-parse --show-toplevel)" || dev_die 1 "git cannot read the checkout" "$(pwd)"
   # git's own folder of this checkout: what is noted there goes with the worktree
   RUN_GIT="$(git -C "$RUN_DIR" rev-parse --absolute-git-dir)" || dev_die 1 "git cannot read the checkout" "$RUN_DIR"
 }
@@ -71,9 +69,11 @@ dev_ps() {
 }
 
 # dev_group <note> — the processes in the group of the server that dev run noted;
-# none when its first process has ended, as nothing else proves whose a group is
+# none when its first process has ended, as nothing else proves whose a group is, and
+# none for a note without the time that process started
 dev_group() {
-  [ -n "$1" ] && [ "$1" = "$(dev_process "${1%%.*}")" ] || return 0
+  case "$1" in [1-9]*.*[0-9]*) ;; *) return 0 ;; esac
+  [ "$1" = "$(dev_process "${1%%.*}")" ] || return 0
   dev_ps | awk -v group="${1%%.*}" '$3 == group { print $1 }'
 }
 
@@ -211,6 +211,34 @@ dev_run_unsure() {
 dev_run_lock() { dev_lock "run:${RUN_GIT##*/}"; }
 
 # ----
+# dev_run_left <worktree> [end] — before a worktree is removed: the servers dev run has
+# started there, which would go on in a folder that is gone and keep their ports. Names
+# them, and refuses when one may not be ended; with "end" it ends them
+dev_run_left() {
+  local file
+  [ -d "$1" ] || return 0
+  RUN_GIT="$(git -C "$1" rev-parse --absolute-git-dir)" || return 0
+  for file in "$RUN_GIT"/dev/run-*; do
+    [ -f "$file" ] || continue
+    [ -z "${2:-}" ] || dev_run_lock
+    RUN_NOTE="$(cat "$file")"
+    RUN_OWN="$(dev_group "$RUN_NOTE" | xargs)"
+    [ -n "$RUN_OWN" ] || continue
+    if ! dev_may_end "$RUN_OWN" "${RUN_NOTE%%.*}"; then
+      RUN_UNSURE="$RUN_OWN"
+      dev_run_unsure "${file##*-}"
+      dev_die 4 "The ${file##*-} that dev run started in this worktree still runs" "$1" "Nothing was removed"
+    fi
+    if [ -z "${2:-}" ]; then
+      dev_say "The ${file##*-} that dev run started runs there, and is stopped by a removal (process $RUN_OWN)"
+    else
+      dev_say "Stopping the ${file##*-} of this worktree (process $RUN_OWN)"
+      dev_end_group || dev_die 1 "The ${file##*-} of this worktree could not be stopped" "$1" "Nothing was removed"
+    fi
+  done
+}
+
+# ----
 # dev_run_claim <name> — before the start of a server: stop the one that dev run
 # started in this checkout, and refuse when somebody else has the port
 dev_run_claim() {
@@ -250,15 +278,23 @@ dev_run_pass() {
 
 # ----
 # dev_run_server <name> <args> — start it in a process group of its own, note the
-# group under the lock, and wait for its end. bash makes such a group for a
-# background job while job control (set -m) is on; the shell of an agent has it
+# group under the lock, and wait for its end. At a prompt the user's shell has made
+# such a group for this dev already, and given it the terminal: then the server takes
+# the place of dev, and has the keyboard. Elsewhere bash makes the group, as it does for
+# a background job while job control (set -m) is on; the shell of an agent has it
 # off, so without this the group would be that of the agent. A background job
-# may not read from the terminal, so the server gets no input
+# may not read from the terminal, so that server gets no input
 dev_run_server() {
   local file code signal
   file="$(dev_run_file "$1")"
   shift
   mkdir -p "${file%/*}" && : > "$file" || dev_die 1 "Cannot write $file" "Nothing was started"
+  if [ "$DEV_TTY" = true ] && [ "$(ps -o pgid= -o tpgid= -p $$ | xargs)" = "$$ $$" ]; then
+    dev_process $$ > "$file"
+    dev_end
+    trap - EXIT
+    dev_run_start "$@"
+  fi
   RUN_GROUP="" RUN_SIGNAL=""
   # shellcheck disable=SC2064  # the name of the signal is meant now
   for signal in INT TERM HUP; do trap "dev_run_pass $signal" "$signal"; done
@@ -271,8 +307,8 @@ dev_run_server() {
   RUN_GROUP=$!
   set +m
   [ -z "$RUN_SIGNAL" ] || dev_run_pass "$RUN_SIGNAL"
-  dev_process "$RUN_GROUP" > "$file"
-  rm -f "${DEV_LOCKS[@]}"
+  dev_process "$RUN_GROUP" > "$file" || rm -f "$file" # it has ended already
+  dev_end
   trap - EXIT
   # A signal ends the wait, not yet the server
   while :; do
@@ -346,7 +382,7 @@ dev_cmd_run() {
   elif [ "$OPT_json" = true ]; then
     dev_usage "--json is for the list, without a name; stdout is that of the command"
   fi
-  dev_repo "$OPT_repo"
+  dev_repo
   dev_run_place
   if [ -z "$name" ]; then
     dev_run_list
@@ -368,6 +404,16 @@ dev_cmd_run() {
   dev_run_start "$@"
 }
 
+# dev_run_orphans <name> — name what may be left of a server whose first process has ended
+dev_run_orphans() {
+  local group="${RUN_NOTE%%.*}" pids
+  case "$group" in '' | *[!0-9]*) return 0 ;; esac
+  ! dev_alive "$group" || return 0
+  pids="$(dev_ps | awk -v group="$group" '$3 == group { print $1 }' | xargs)"
+  [ -z "$pids" ] || dev_say "The first process of $1 has ended, and others are in the group it had: process $pids" \
+    "dev cannot prove that they belong to it, so they stay. Look at them: ps -p ${pids// /,}"
+}
+
 # ----
 # dev stop [--force] — a line for app and api each: name, status, processes, tabs
 # between. A port that others hold is no failure: nothing of this checkout runs
@@ -375,7 +421,7 @@ dev_cmd_stop() {
   local name status pids line code=0 out="" found=false
   dev_options force "" "$@"
   [ ${#ARGS[@]} -eq 0 ] || dev_usage "stop takes no arguments; it stops app and api"
-  dev_repo "$OPT_repo"
+  dev_repo
   dev_run_place
   for name in app api; do
     dev_run_set "$name" || continue
@@ -383,6 +429,7 @@ dev_cmd_stop() {
     found=true
     dev_servers "$name" "$RUN_PORTS"
     pids="$RUN_OWN" status=not-running
+    [ -n "$RUN_OWN$RUN_UNSURE" ] || dev_run_orphans "$name"
     if [ -n "$RUN_OWN" ]; then
       status=stopped
       dev_end_group || status=failed

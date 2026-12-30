@@ -5,7 +5,7 @@
 # ----
 # dev_gh <args> — gh in the main checkout, whose origin tells it the repository;
 # GH_REPO of the caller would name another one
-dev_gh() { (cd "$DEV_MAIN" && unset GH_REPO && gh "$@" < /dev/null); }
+dev_gh() { (cd "$DEV_MAIN" && unset GH_REPO && dev_limit 60 gh "$@" < /dev/null); }
 
 # ----
 # dev_in_merged_pr <branch> <commit> — whether the commit is in a merged PR of the
@@ -21,7 +21,7 @@ dev_in_merged_pr() {
     # That commit may exist only on GitHub (made on the PR's page, its branch
     # deleted after a squash merge), but the PR's own ref keeps it
     if ! git -C "$DEV_MAIN" cat-file -e "$head^{commit}" 2> /dev/null &&
-      ! git -C "$DEV_MAIN" fetch -q origin "refs/pull/$number/head" < /dev/null; then
+      ! dev_origin fetch -q origin "refs/pull/$number/head" < /dev/null; then
       unfetched=true
       continue
     fi
@@ -148,13 +148,14 @@ dev_issue() {
 }
 
 # ----
-# dev_pull — after dev_issue for a PR: set PR_BRANCH and PR_OWN, whether it is the
-# user's own. One that is merged or closed is refused
+# dev_pull — after dev_issue for a PR: set PR_BRANCH, PR_FORK, whether that branch is in
+# a fork, and PR_OWN, whether it is the user's own. One that is merged or closed is refused
 dev_pull() {
   local info state n="${IS_URL##*/}"
-  info="$(dev_gh pr view "$n" --json state,headRefName --jq '[.state, .headRefName] | join(" ")')" ||
+  info="$(dev_gh pr view "$n" --json state,headRefName,isCrossRepository \
+    --jq '[.state, (.isCrossRepository == true | tostring), .headRefName] | join(" ")')" ||
     dev_gh_failed "read pull request $n"
-  read -r state PR_BRANCH <<< "$info"
+  read -r state PR_FORK PR_BRANCH <<< "$info"
   [ "$state" = OPEN ] ||
     dev_die 4 "$IS_WHAT is $(printf '%s' "$state" | tr '[:upper:]' '[:lower:]')" "$IS_URL" "It is not opened again"
   dev_me || dev_gh_failed "tell who you are"

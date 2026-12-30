@@ -8,8 +8,8 @@
 _dev_complete_zsh() {
   local line
   # shellcheck disable=SC2154  # words and CURRENT are zsh's
-  case "${words[CURRENT]}" in
-    /* | .* | '~'*) _files -/ ;;
+  case "${words[CURRENT - 1]}:${words[CURRENT]}" in
+    -C:* | *:/* | *:.* | *:'~'*) _files -/ ;;
     *)
       "$DOTFILES_DIR/tools/dev" complete "${words[@]:1:$((CURRENT - 1))}" 2> /dev/null |
         while IFS= read -r line; do compadd -- "$line"; done
@@ -21,9 +21,10 @@ _dev_complete_bash() {
   local line
   COMPREPLY=()
   while IFS= read -r line; do COMPREPLY+=("$line"); done < <(
-    case "${COMP_WORDS[COMP_CWORD]}" in
-      /* | .* | '~'*) compgen -d -- "${COMP_WORDS[COMP_CWORD]}" ;;
-      *) "$DOTFILES_DIR/tools/dev" complete "${COMP_WORDS[@]:1:$COMP_CWORD}" 2> /dev/null ;;
+    # Each pattern has its first bracket too: without it bash 3.2 ends the <( ) there
+    case "${COMP_WORDS[COMP_CWORD - 1]}:${COMP_WORDS[COMP_CWORD]}" in
+      (-C:* | *:/* | *:.* | *:'~'*) compgen -d -- "${COMP_WORDS[COMP_CWORD]}" ;;
+      (*) "$DOTFILES_DIR/tools/dev" complete "${COMP_WORDS[@]:1:$COMP_CWORD}" 2> /dev/null ;;
     esac
   )
 }

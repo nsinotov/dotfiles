@@ -13,7 +13,8 @@ dev_say() {
 # ----
 # dev_die <exit code> <line>... — say it and stop. Exit codes: 1 failed, 2 wrong
 # usage, 3 not found or ambiguous, 4 refused (nothing was changed). Where a
-# command goes on with its other arguments, dev_rm_result adds the line of this one
+# command goes on with its other arguments, dev_rm_result adds the line of this one;
+# else with --json the error is the result (dev_end prints it)
 dev_die() {
   local code="$1"
   shift
@@ -24,21 +25,36 @@ dev_die() {
       4) dev_rm_result refused "$1" ;;
       *) dev_rm_result failed "$1" ;;
     esac
+  elif [ -n "$DEV_ERROR" ]; then
+    printf '%s\n' "$@" | jq -R -s --argjson code "$code" '
+      split("\n") | map(select(. != "")) |
+      {error: {code: $code, kind: ["failed", "usage", "not-found", "refused"][$code - 1], message: .[0], details: .[1:]}}' \
+      > "$DEV_ERROR" 2> /dev/null ||
+      printf '{"error": {"code": %s, "kind": null, "message": "see stderr; jq is needed for more", "details": []}}\n' "$code" > "$DEV_ERROR"
   fi
   exit "$code"
 }
-dev_usage() {
-  if [ -n "${DEV_OLD:-}" ]; then dev_die 2 "$@"; fi
-  dev_die 2 "$@" "See: dev help${DEV_COMMAND:+ $DEV_COMMAND}"
+dev_usage() { dev_die 2 "$@" "See: dev help${DEV_COMMAND:+ $DEV_COMMAND}"; }
+
+# ----
+# dev_end — at the exit of dev, and of a part of it that has a lock of its own: give the
+# locks back, drop the prompt that no agent got, and print the error of --json. That
+# comes through the file DEV_ERROR, as it may be found where stdout is not that of dev
+dev_end() {
+  rm -f ${DEV_LOCKS[@]+"${DEV_LOCKS[@]}"}
+  [ "$BASH_SUBSHELL" = 0 ] || return 0
+  [ -z "${T_PROMPT:-}" ] || rm -rf "$T_PROMPT"
+  [ -z "$DEV_ERROR" ] || cat "$DEV_ERROR"
+  [ -z "$DEV_ERROR" ] || rm -f "$DEV_ERROR"
 }
 
 # ----
 # dev_options <flags> <options with a value> [args...] — sort the arguments:
-# --dry-run sets OPT_dry_run to true, --from x sets OPT_from, -R is --repo, the
-# rest goes to ARGS. Every command takes --repo and --json. Unknown or repeated
-# options are errors: an agent that mistypes one must not get something else
+# --dry-run sets OPT_dry_run to true, --from x sets OPT_from, the rest goes to ARGS.
+# Every command takes --json. Unknown or repeated options are errors: an agent that
+# mistypes one must not get something else
 dev_options() {
-  local flags=" json $1 " values=" repo $2 " word name value given=" "
+  local flags=" json $1 " values=" $2 " word name value given=" "
   shift 2
   ARGS=()
   for name in $flags $values; do printf -v "OPT_${name//-/_}" '%s' ""; done
@@ -50,8 +66,6 @@ dev_options() {
         ARGS+=("$@")
         break
         ;;
-      -R) word=--repo ;;
-      -R?*) word="--repo=${word#-R}" ;;
       --?*) ;;
       -?*) dev_usage "Unknown option: $word" ;;
       *)
@@ -115,8 +129,14 @@ dev_quote() {
 dev_state() { printf '%s\n' "$DEV_COMMON/dev/$1-${2//\//%}"; }
 
 # dev_process <pid> — the pid with the time it started, which tells a process
-# from a later one that got the same number; in UTC, as callers may differ in TZ
-dev_process() { printf '%s.%s' "$1" "$(LC_ALL=C TZ=UTC0 ps -o lstart= -p "$1" 2> /dev/null | LC_ALL=C tr -cs 'A-Za-z0-9' -)"; }
+# from a later one that got the same number; in UTC, as callers may differ in TZ.
+# Nothing, with status 1, when there is no such process: a number without its time
+# would be equal to that of any other process that has ended
+dev_process() {
+  local start
+  start="$(LC_ALL=C TZ=UTC0 ps -o lstart= -p "$1" 2> /dev/null | LC_ALL=C tr -cs 'A-Za-z0-9' -)"
+  case "$start" in *[0-9]*) printf '%s.%s' "$1" "$start" ;; *) return 1 ;; esac
+}
 
 # ----
 # dev_lock <branch> — one dev at a time works on a branch of a repository: two
@@ -131,7 +151,7 @@ dev_lock() {
   for holder in ${DEV_LOCKS[@]+"${DEV_LOCKS[@]}"}; do [ "$holder" != "$lock" ] || return 0; done
   mkdir -p "${lock%/*}" 2> /dev/null
   [ -w "${lock%/*}" ] || dev_die 1 "Cannot write to ${lock%/*}"
-  me="$(dev_process $$)"
+  me="$(dev_process $$)" || dev_die 1 "ps does not show this process, so no lock can be taken"
   while ! ln -s "$me" "$lock" 2> /dev/null; do
     holder="$(readlink "$lock")"
     if [ -n "$holder" ] && [ "$holder" != "$(dev_process "${holder%%.*}")" ]; then
@@ -149,14 +169,34 @@ dev_lock() {
     sleep 0.2
   done
   DEV_LOCKS+=("$lock")
-  trap 'rm -f ${DEV_LOCKS[@]+"${DEV_LOCKS[@]}"}' EXIT
+  trap dev_end EXIT # a subshell has no trap of its own yet
 }
 
-# dev_unlock <branch> — give one lock back before the end
-dev_unlock() {
-  local lock held=()
-  for lock in "${DEV_LOCKS[@]}"; do
-    if [ "$lock" = "$(dev_state lock "$1")" ]; then rm -f "$lock"; else held+=("$lock"); fi
-  done
-  DEV_LOCKS=(${held[@]+"${held[@]}"})
+# ----
+# dev_limit <seconds> <command> — run a command that asks a server. Without a terminal
+# nobody is there to end one that gets no answer, so after the time it is ended, with
+# what it started: perl puts it in a process group of its own, and signals that group
+# only while the command is its child. DEV_LIMIT sets other seconds
+dev_limit() {
+  local seconds="${DEV_LIMIT:-$1}"
+  shift
+  if [ "$DEV_TTY" = true ] || ! command -v perl > /dev/null 2>&1; then
+    "$@"
+    return
+  fi
+  PERL_BADLANG=0 perl -e '
+    my ($limit, $late) = (shift, 0);
+    my $pid = fork;
+    defined $pid or exit 1;
+    if (!$pid) { setpgrp(0, 0); exec { $ARGV[0] } @ARGV; exit 127 }
+    setpgrp($pid, $pid);
+    $SIG{ALRM} = sub {
+      print STDERR "dev: no answer within $limit seconds: @ARGV\n" if !$late;
+      kill($late++ ? "KILL" : "TERM", -$pid);
+      alarm 2;
+    };
+    $SIG{$_} = sub { kill "TERM", -$pid } for qw(TERM INT HUP);
+    alarm $limit;
+    while ((my $got = waitpid($pid, 0)) != $pid) { exit 1 if $got < 0 && $! != 4 } # 4: a signal came
+    exit($? & 127 ? 124 : $? >> 8)' "$seconds" "$@"
 }

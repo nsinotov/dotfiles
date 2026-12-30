@@ -11,22 +11,25 @@
 # Doc markers for the `dotfiles` command:
 # section: Scripts
 # desc: Tasks, reviews and worktrees of any repository; its app and tests
-# usage: <command> [-R <repo>] [--json] [args]
-# arg: task <issue>   Start the task of a GitHub issue or of your own PR, or open it again
-# arg: review <PR>    Start the review of a PR, or of the PRs of an issue
-# arg: new <branch>   Make a worktree with its branch and tmux session
-# arg: ls             List the worktrees; --all for every known repository
-# arg: rm <branch>    Remove a worktree, its branch and its tmux session; --finished for merged tasks and reviews
-# arg: run <name>     Run app, api, test, e2e, storybook, install or reinstall of the project
-# arg: stop           Stop the app and the api of this checkout
-# arg: help           The commands, the options and the exit codes
-# detail: The repository is the one of the current folder; -R names another one.
+# usage: <command> [-C <path>] [--json] [args]
+# arg: task <issue>           Start the task of a GitHub issue or of your own PR, or open it again
+# arg: review <PR>            Start the review of a PR, or of the PRs of an issue
+# arg: worktree new <branch>  Make a worktree with its branch and tmux session
+# arg: worktree ls            List the worktrees; --all for every known repository
+# arg: worktree rm <branch>   Remove a worktree, its branch and its tmux session; --finished for merged tasks and reviews
+# arg: run <name>             Run app, api, test, e2e, storybook, install or reinstall of the project
+# arg: stop                   Stop the app and the api of this checkout
+# arg: help                   The commands, the options and the exit codes
+# detail: It works in the repository of the current folder, or of the one that -C names by its path.
+# detail: dev wt is short for dev worktree.
 # example: dev task 42
-# example: dev new feature/login
-# example: dev ls --all
-# example: dev rm feature/login -R acme
+# example: dev worktree new feature/login
+# example: dev worktree ls --all
+# example: dev worktree rm feature/login -C ~/projects/acme
 # help
 # command: dev
+
+unset CDPATH # else "cd lib" may go somewhere else, and print where
 
 # Follow the link in ~/bin to the repo (macOS had no readlink -f for long)
 DEV_SELF="${BASH_SOURCE[0]}"
@@ -59,8 +62,6 @@ source "$DEV_ROOT/lib/dev/remove.sh"
 source "$DEV_ROOT/lib/dev/agent.sh"
 # shellcheck source=lib/dev/task.sh
 source "$DEV_ROOT/lib/dev/task.sh"
-# shellcheck source=lib/dev/old.sh
-source "$DEV_ROOT/lib/dev/old.sh"
 # shellcheck source=lib/dev/run.sh
 source "$DEV_ROOT/lib/dev/run.sh"
 # shellcheck source=lib/dev/complete.sh
@@ -68,17 +69,75 @@ source "$DEV_ROOT/lib/dev/complete.sh"
 # shellcheck source=lib/dev/help.sh
 source "$DEV_ROOT/lib/dev/help.sh"
 
+DEV_CALLER="$(pwd -P 2> /dev/null)" DEV_COMMAND="" DEV_ERROR=""
+trap dev_end EXIT
+
+# ----
+# -C <path>, as git and make have it: everything happens as if dev had been called in
+# that folder. It may stand anywhere before --, and a second one starts from the first
+if [ "${1:-}" != complete ]; then # its words may be anything
+  for dev_arg in "$@"; do # an error of any other word is JSON too
+    case "$dev_arg" in
+      --) break ;;
+      --json) [ -n "$DEV_ERROR" ] || DEV_ERROR="$(mktemp)" ;;
+    esac
+  done
+  dev_words=()
+  while [ $# -gt 0 ]; do
+    dev_arg="$1"
+    case "$dev_arg" in
+      --)
+        dev_words+=("$@")
+        break
+        ;;
+      -C*)
+        dev_arg="${dev_arg#-C}"
+        if [ -z "$dev_arg" ] && [ $# -gt 1 ]; then
+          shift
+          dev_arg="$1"
+        fi
+        [ -n "$dev_arg" ] || dev_usage "-C needs the path of a folder"
+        cd -- "$dev_arg" > /dev/null 2>&1 || dev_die 3 "There is no folder $dev_arg" "$(pwd)"
+        DEV_ELSEWHERE=true
+        ;;
+      *) dev_words+=("$dev_arg") ;;
+    esac
+    shift
+  done
+  set -- ${dev_words[@]+"${dev_words[@]}"}
+fi
+
 DEV_COMMAND="${1:-help}"
 [ $# -eq 0 ] || shift
 case "$DEV_COMMAND" in
   -h | --help) DEV_COMMAND=help ;;
+  worktree | wt)
+    DEV_COMMAND=worktree
+    case "${1:-}" in
+      new | ls | rm)
+        DEV_COMMAND="worktree $1"
+        shift
+        ;;
+      '' | -h | --help | help)
+        set -- worktree
+        DEV_COMMAND=help
+        ;;
+      *) dev_usage "Unknown command: worktree $1" "There are: dev worktree new, dev worktree ls, dev worktree rm" ;;
+    esac
+    ;;
+  new | ls | rm) # the names of a first version
+    dev_arg="$DEV_COMMAND"
+    DEV_COMMAND="worktree $dev_arg"
+    dev_usage "Unknown command: $dev_arg" "It is: dev worktree $dev_arg"
+    ;;
 esac
 for dev_arg in "$@"; do
-  case "$DEV_COMMAND" in old | complete) break ;; esac # their words may be anything
+  [ "$DEV_COMMAND" != complete ] || break
   case "$dev_arg" in
     --) break ;;
     -h | --help)
-      set -- "$DEV_COMMAND"
+      # shellcheck disable=SC2086  # "worktree rm" is two words
+      set -- $DEV_COMMAND
       DEV_COMMAND=help
       break
       ;;
@@ -87,21 +146,15 @@ done
 
 case "$DEV_COMMAND" in
   help) dev_help "$@" ;;
-  task | review | new | rm | run)
+  task | review | run | "worktree new" | "worktree rm")
     dev_load secrets
     dev_environment
-    "dev_cmd_$DEV_COMMAND" "$@"
+    "dev_cmd_${DEV_COMMAND#worktree }" "$@"
     ;;
-  old) # what the deprecated <project>-* commands run; see lib/dev/old.sh
-    dev_load secrets
-    [ "${2:-}" != task-clean ] || exec 3<&0 # its question takes a piped answer
-    dev_environment
-    dev_cmd_old "$@"
-    ;;
-  ls | stop | complete)
+  "worktree ls" | stop | complete)
     dev_load
     dev_environment
-    "dev_cmd_$DEV_COMMAND" "$@"
+    "dev_cmd_${DEV_COMMAND#worktree }" "$@"
     ;;
   *)
     dev_arg="$DEV_COMMAND"

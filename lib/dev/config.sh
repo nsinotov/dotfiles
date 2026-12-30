@@ -5,11 +5,27 @@
 source "$DEV_ROOT/lib/dotfiles.sh"
 
 # ----
+# dev_readable <file> — stop when a file of settings cannot be read to its end: bash
+# would go on with what stands above the fault, so without the hooks below it, which
+# save the task files. Of .secrets only the number of the line is said
+dev_readable() {
+  local error
+  if [ -L "$1" ] && [ ! -e "$1" ]; then dev_die 1 "The settings are a link to a file that is not there" "$1 -> $(readlink "$1")"; fi
+  [ -e "$1" ] || return 0
+  [ -r "$1" ] || dev_die 1 "The settings cannot be read" "$1"
+  error="$("$BASH" -n "$1" 2>&1)" && return 0
+  case "$1" in *.secrets) error="$1: $(printf '%s\n' "$error" | grep -o 'line [0-9]*' | head -n 1)" ;; esac
+  dev_die 1 "The settings have an error, so nothing was done" "$error"
+}
+
+# ----
 # dev_load [secrets] — read config.sh; with "secrets" also .secrets, for commands
 # that run something of the project. What they print goes to stderr. They are
 # the user's shell code, so the strict mode comes after them
 dev_load() {
+  dev_readable "$CONFIG_FILE"
   if [ "${1:-}" = secrets ]; then
+    dev_readable "$SECRETS_FILE"
     load_config >&2
   else
     SECRETS_FILE=/dev/null load_config >&2
@@ -47,18 +63,19 @@ dev_environment() {
     DEV_TTY=true
   else
     exec < /dev/null
-    export GIT_TERMINAL_PROMPT=0 GH_PROMPT_DISABLED=1
+    # GIT_ASKPASS set and empty: git starts no askpass program, whoever names one
+    export GIT_TERMINAL_PROMPT=0 GH_PROMPT_DISABLED=1 GIT_ASKPASS="" SSH_ASKPASS_REQUIRE=never GCM_INTERACTIVE=never
   fi
 }
 
 # dev_quiet_ssh — without a terminal ssh must not ask for a passphrase or a host
-# key; called when the repository is known, whose config may name its own ssh
+# key, nor wait for a server that says nothing; called when the repository is known, whose config may name its own ssh
 dev_quiet_ssh() {
   [ "$DEV_TTY" = false ] && [ -z "${DEV_SSH_SET:-}" ] || return 0
   DEV_SSH_SET=true
   DEV_SSH_BEFORE="${GIT_SSH_COMMAND:-}"
   export GIT_SSH_COMMAND
-  GIT_SSH_COMMAND="${GIT_SSH_COMMAND:-$(git -C "$DEV_MAIN" config core.sshCommand || echo ssh)} -o BatchMode=yes"
+  GIT_SSH_COMMAND="${GIT_SSH_COMMAND:-$(git -C "$DEV_MAIN" config core.sshCommand || echo ssh)} -o BatchMode=yes -o ConnectTimeout=20 -o ServerAliveInterval=20 -o ServerAliveCountMax=3"
 }
 
 # ----
@@ -85,24 +102,23 @@ dev_blocks() {
 #   neither: the defaults, and no name, so WT_AFTER_NEW and WT_BEFORE_DONE don't run
 # S_COMMANDS is the number of the block whose APP, TEST and so on are this
 # repository's: its own, or one without a WT_REPO whose DIR is the repository itself.
-# S_NAME reaches these hooks as WT_PROJECT. They may store files by it, so a
-# repository that fits two blocks is an error, never a guess.
+# S_NAME reaches these hooks as WT_PROJECT, and they may store files by it. When two
+# blocks have the same WT_REPO, the first one decides everything, and that is said. Two
+# with the same DIR, which may be two employers, are an error, never a guess.
 dev_settings() {
-  local i found="$DEV_BLOCK" names="" up
+  local i found="" names="" up
   S_NAME="" S_PREFIX="${DEV_MAIN##*/}" S_SOURCE=defaults S_REPO="$DEV_MAIN" S_BASE="" S_AGENT=claude
   S_WTDIR="${WT_DIR:-}" S_TMUX="${TMUX_SESSION_WINDOWS:-bash:4:tiled agent:1 code:1}"
   S_ENV_FILES="" S_INSTALL="" S_PRETEST="" S_STOP="" S_COMMANDS=""
-  if [ -z "$found" ]; then
-    for i in $(dev_blocks); do
-      if [ "$(dev_block "$i" WT_REPO)" -ef "$DEV_MAIN" ]; then
-        found="$i"
-        names="$names $(dev_block "$i" NAME)"
-      fi
-    done
-    case "$names" in
-      *" "*" "*) dev_die 3 "Several projects of config.sh have this repository:$names" "$DEV_MAIN" "Name one: -R <project>" ;;
-    esac
-  fi
+  for i in $(dev_blocks); do
+    if [ "$(dev_block "$i" WT_REPO)" -ef "$DEV_MAIN" ]; then
+      found="${found:-$i}"
+      names="$names $(dev_block "$i" NAME)"
+    fi
+  done
+  case "$names" in
+    *" "*" "*) dev_say "Several projects of config.sh have this repository:$names" "The first one decides: $(dev_block "$found" NAME)" ;;
+  esac
   if [ -n "$found" ]; then
     S_NAME="$(dev_block "$found" NAME)"
     S_PREFIX="$S_NAME"
@@ -117,7 +133,7 @@ dev_settings() {
     S_STOP="$(dev_block "$found" WT_STOP)"
     S_TMUX="$(dev_block "$found" TMUX_WINDOWS)" # empty: no session, as the block says
   else
-    up="$DEV_MAIN"
+    names="" up="$DEV_MAIN"
     while [ -z "$found" ]; do
       for i in $(dev_blocks); do
         [ -n "$(dev_block "$i" DIR)" ] && [ "$(dev_block "$i" DIR)" -ef "$up" ] || continue
