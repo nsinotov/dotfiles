@@ -1048,6 +1048,7 @@ SERVE
   done
   may no "'$parent $sibling' $parent" # older than the server
   may no "$parent" 'id() { echo 99999; }' # another user's
+  may no "$parent" 'ps() { return 1; }' # nothing is known
   for how in "" 0 1 -1 01 x; do
     # kill is a stand-in here, so that even a wrong answer signals nobody
     in_lib "kill() { echo \"kill \$*\"; }

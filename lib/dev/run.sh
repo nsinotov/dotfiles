@@ -81,12 +81,14 @@ dev_group() {
 
 # dev_may_end <pids> [<first>] — status 1 when one of them is process 0 or 1, this
 # dev or one it runs under, another user's, or older than the first of its group
-# (by more than the second that two readings of a clock may differ)
+# (by more than the second that two readings of a clock may differ); also when ps
+# doesn't even show this dev, as then it proves nothing
 dev_may_end() {
   # shellcheck disable=SC2116,SC2086  # one line: awk takes no line break here
   dev_ps | awk -v pids="$(echo $1)" -v first="${2:-}" -v me="$$" -v user="$(id -u)" '
     { up[$1] = $2; uid[$1] = $4; age[$1] = $5 }
     END {
+      if (!(me in up)) exit 1
       for (p = me; (p in up) && !(p in above); p = up[p]) above[p] = 1
       n = split(pids, list, " ")
       for (i = 1; i <= n; i++) {
