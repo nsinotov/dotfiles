@@ -11,7 +11,7 @@ installer sets them up with their packages.
 
 - **Opt-in modules.** Nothing is installed unless you list it. Each module brings its own packages and bindings.
 - **Three layers.** Generic modules live in this repo. Your settings, per-machine tweaks and local code stay untracked, best kept in a [private companion repo](#private-companion-repo-optional). Secrets live in a password manager and never in a repository.
-- **Project commands.** Each project gets generated commands: start servers (freeing the port first), run tests, and create or remove git worktrees with ready tmux sessions.
+- **Tasks, reviews and worktrees.** `dev` works in any git repository: it starts an agent on an issue or a review in a worktree of its own, runs the app and the tests, and removes nothing that is not saved.
 - **Several Claude Code accounts.** Isolated accounts with per-account env, secrets read at launch, a status line, and a bell that shows in tmux which session has an agent waiting for you.
 - **Self-documenting.** `dotfiles` lists every command with its parameters; `dotfiles <command>` shows full docs and examples.
 - **Tested.** CI replays a fresh install on Ubuntu, dry-runs every module on macOS with the stock bash 3.2, checks the `omarchy` module against Omarchy's stock files, and lints the bash scripts.
@@ -70,7 +70,7 @@ Files that `install.sh` replaces are backed up next to the original as `<file>.b
 
 | Module | Sets up | Packages |
 | --- | --- | --- |
-| `zsh` | `.zshrc`, Oh My Zsh + plugins, zsh as login shell; loads projects, Claude accounts and local extensions | zsh |
+| `zsh` | `.zshrc`, Oh My Zsh + plugins, zsh as login shell; loads Claude accounts and local extensions | zsh |
 | `git` | Generated `~/.gitconfig` (identity, per-project emails), global ignore | — |
 | `cli` | Everyday command-line tools | fzf, ripgrep, fd, jq, gh |
 | `tmux` | `.tmux.conf`, TPM and plugins, F12 nested-session toggle | tmux |
@@ -87,7 +87,7 @@ Files that `install.sh` replaces are backed up next to the original as `<file>.b
 | `keyboard-ua-ru` | UA-RU layout (macOS, and Omarchy with `omarchy`), plus Cyrillic bindings for the enabled tmux, Ghostty and nvim modules | macism (macOS) |
 | `omarchy` | Commands, tmux keys, Neovim plugins and git identity on top of Omarchy's own configs. Replaces `zsh`, `git`, `tmux`, `nvim`, `starship`, `sesh`, `ghostty` and the window managers, see [Omarchy](#omarchy) | lsof |
 
-Some modules and features depend on others: `claude`, projects and local `*.sh` extensions need `zsh`; `sesh` and `PROJECT_<N>_TMUX_WINDOWS` need `tmux`; `mermaid` needs `nvim`; `PROJECT_<N>_GIT_EMAIL` needs `git`. `install.sh` warns about each and asks whether to set it up for that run, and `check.sh` reports them. On Omarchy the `omarchy` module stands in for `zsh`, `git`, `tmux` and `nvim`.
+Some modules and features depend on others: `claude` and local `*.sh` extensions need `zsh`; `sesh` and `PROJECT_<N>_TMUX_WINDOWS` need `tmux`; `mermaid` needs `nvim`; `PROJECT_<N>_GIT_EMAIL` needs `git`. `install.sh` warns about each and asks whether to set it up for that run, and `check.sh` reports them. On Omarchy the `omarchy` module stands in for `zsh`, `git`, `tmux` and `nvim`.
 
 ## Configuration
 
@@ -275,7 +275,7 @@ After `./install.sh`, open a new terminal, and press `prefix q` in a tmux that w
 
 | Part | Added | Stays Omarchy's |
 | --- | --- | --- |
-| bash | `config.sh`, PATH, all [commands](#commands), [projects](#projects), Claude accounts, [local extensions](#local-extensions) | Prompt, history, completion, zoxide |
+| bash | `config.sh`, PATH, all [commands](#commands), Claude accounts, [local extensions](#local-extensions) | Prompt, history, completion, zoxide |
 | tmux | `Ctrl-s` as the only prefix, `Ctrl-h/j/k/l` between panes and Neovim splits, the list of sessions with a waiting agent | All other keys, status bar, theme |
 | Neovim | The plugins (without notebooks), options and keys of `editor/nvim`, `NVIM_PLUGINS`, and the extras merged into `lazyvim.json` | LazyVim config, theme |
 | git | `~/.gitconfig` with your identity and per-project emails, the global ignore file | All other settings |
@@ -289,7 +289,7 @@ After `./install.sh`, open a new terminal, and press `prefix q` in a tmux that w
 
 Good to know:
 
-- **Ports.** The project commands free ports with `lsof`, which Omarchy does not include and `install.sh` offers to install. Without it no port is freed, and `<project>-stop` reports success although the server still runs.
+- **Ports.** `dev run` and `dev stop` look with `lsof` who holds a port. Omarchy does not include it, and `install.sh` offers to install it.
 - **Aliases.** The git aliases of Oh My Zsh (`gst`, `gco`) do not exist in bash. Aliases in `PRETEST`, `PRE_CMD` and `WT_INSTALL` do not expand; use commands or functions there.
 - **Git settings.** What `git config --global` or `gh auth setup-git` writes into `~/.gitconfig` is moved to `~/.gitconfig.local` by the next `install.sh` or by `uninstall.sh`, which prints how git loads that file again. Only name and email always come from `config.sh`.
 - **LazyVim extras.** One of these extras that you turn off in `:LazyExtras` comes back with the next `install.sh`. Remove it from `NVIM_EXTRAS`, or from `editor/nvim/lazyvim.json` when the repo lists it.
@@ -302,7 +302,7 @@ Good to know:
 
 ## Commands
 
-`dotfiles` lists every custom command with its parameters: repo aliases, generated project and Claude commands, scripts, and your local extensions.
+`dotfiles` lists every custom command with its parameters: repo aliases, generated Claude commands, scripts, and your local extensions.
 
 ```bash
 dotfiles                  # all commands with their parameters
@@ -311,7 +311,18 @@ dotfiles tmux             # only commands whose name or description contains "tm
 dotfiles -v               # everything, with examples
 ```
 
-![dotfiles command output](docs/screenshots/dotfiles.png)
+```
+Git
+  gl [git-log-options]               Compact git log with graph (last 20 commits)
+  gs [paths]                         Short git status with branch and tracking info
+
+Claude accounts
+  claude-work [claude-args]          Launch Claude Code with the 'work' account
+
+Scripts
+  dev <command> [-C <path>] [--json] [args]
+                                     Tasks, reviews and worktrees of any repository; its app and tests
+```
 
 The docs come from marker comments above each alias or function, read at runtime, so a new local command appears without reinstalling:
 
@@ -332,53 +343,55 @@ The docs come from marker comments above each alias or function, read at runtime
 One command for any git repository on the machine, for you and for your agents. It needs no module and no settings.
 
 ```bash
-dev task 42                    # start an agent on issue 42 in a worktree of its own, or go back to it
-dev review 57                  # the same to review somebody else's PR; nothing of it is run
-dev new feature/login          # a worktree with its branch and tmux session
-dev ls --all                   # the worktrees of all known repositories, with what is unsaved
-dev rm feature/login           # worktree, branch and session; refuses to lose work
-dev rm --finished              # every merged task and finished review
-dev run test -- --watch=false  # a command of the project, in the current worktree
-dev stop                       # stop the app and the api of this worktree, and no others
+dev task 42                      # start an agent on issue 42 in a worktree of its own, or go back to it
+dev review 57                    # the same to review somebody else's PR; nothing of it is run
+dev worktree new feature/login   # a worktree with its branch and tmux session
+dev worktree ls --all            # the worktrees of all known repositories, with what is unsaved
+dev worktree rm feature/login    # worktree, branch and session; refuses to lose work
+dev worktree rm --finished       # every merged task and finished review
+dev run app                      # a command of the project, in the current worktree
+dev run test -- --watch=false    # the same with arguments of its own
+dev stop                         # stop the app and the api of this worktree, and no others
 ```
 
-`dev help <command>` has the rules, the refusals and the JSON fields of each.
+`dev help <command>` has the rules, the refusals and the JSON fields of each. `dev wt` is short for `dev worktree`.
 
-- **Which repository.** The one of the current folder, also from inside a worktree. `-R` names another one: a project of `config.sh`, a folder name, a path, `owner/repo` or a GitHub URL. The address of an issue or PR names it too. By name `dev` knows the repositories of your projects and those directly in a project's `DIR`.
-- **For agents.** The result goes to stdout (`--json` for all but `dev run <name>`) and every message to stderr. The exit code tells the kind of failure: 1 failed, 2 wrong usage, 3 not found or ambiguous, 4 refused with nothing changed. Without a terminal nothing is asked, and no tmux client is switched. The same call twice does no harm.
+- **Which repository.** The one of the current folder, also from inside a worktree. `-C <path>` works as if `dev` had been called in that folder, as with `git -C`. The address of an issue or PR of another repository works when a project of `config.sh` leads to a checkout of it: its `WT_REPO`, or a repository directly in its `DIR`.
+- **For agents.** The result goes to stdout (`--json` for all but `dev run <name>`, also for a failure) and every message to stderr. The exit code tells the kind of failure: 1 failed, 2 wrong usage, 3 not found or ambiguous, 4 refused with nothing changed. Without a terminal nothing is asked, no tmux client is switched, and a server that does not answer is given up. The same call twice does no harm.
 - **Tasks.** `dev task` checks with `gh` that the issue is open and that only owners, members and collaborators wrote in it, then starts `AGENT` with `CLAUDE_TASK_PROMPT` in the tmux window `agent`. Your own PR leads to the worktree of its branch. `--lang ru` sets the language of the chat and `--agent claude-work` the account. `dev task --new "add a CSV export"` writes the issue with you first.
-- **Reviews.** `dev review` takes one or more PRs, or an issue for all open PRs of others that close or mention it, as one review. The code is there only to be read: nothing is installed or run, git hooks are off, symbolic links are text files, and Claude does not load the PR's project settings.
-- **Removing.** `dev rm` refuses uncommitted files, commits that are neither on origin nor in a merged PR, and a `.task/` that nothing saves. `--force` loses them.
-- **Servers.** `dev run app` replaces only the app that it started in the same worktree. If anything else holds the port, it says who and starts nothing.
+- **Reviews.** `dev review` takes one or more PRs, or an issue for all open PRs of others that close or mention it, as one review. The same call opens it again, also when its first PR is merged. The code is there only to be read: nothing is installed or run, git hooks are off, symbolic links are text files, and Claude does not load the PR's project settings.
+- **Outsiders.** An issue or PR that somebody else than an owner, member or collaborator wrote in is refused, as an agent would follow what it reads there. `--any-author` takes it once you have read it.
+- **Removing.** `dev worktree rm` refuses uncommitted files, commits that are neither on origin nor in a merged PR, a `.task/` that nothing saves, and a worktree in which a program runs in another tmux session. `--force` is for you to decide. The worktree's own sessions and servers end with it.
+- **Servers.** `dev run app` replaces only the app that it started in the same worktree. If anything else holds the port, it says who and starts nothing. At a prompt the server has the keyboard; `dev stop` ends it from any other window of the same worktree.
 
-In zsh and in Omarchy's bash the Tab key completes commands, options, projects and branches. The old `<name>-task` and `<name>-wt-*` commands still work and call `dev`; they are deprecated.
+In zsh and in Omarchy's bash the Tab key completes commands, options and branches.
 
 ## Projects
 
-A `PROJECT_<N>_*` block in `config.sh` gives a repository its own settings for `dev`, and generates commands prefixed with the project name. A repository without one uses the defaults: origin's default branch, `WT_DIR`, the layout `TMUX_SESSION_WINDOWS` and the agent `claude`.
+A `PROJECT_<N>_*` block in `config.sh` gives a repository its own settings for `dev`, which reads them at each call. A repository without one uses the defaults: origin's default branch, `WT_DIR`, the layout `TMUX_SESSION_WINDOWS` and the agent `claude`.
 
 ```bash
 PROJECT_1_NAME=acme
-PROJECT_1_APP="yarn nx serve web"           # dev run app; acme-app
-PROJECT_1_APP_PORT=3000                     # acme-app frees the port first; dev stop, acme-stop
-PROJECT_1_API="yarn nx serve api"           # dev run api; acme-api
-PROJECT_1_API_PORT=8080
-PROJECT_1_TEST="yarn nx affected -t test"   # dev run test; acme-test (also _E2E, _STORYBOOK, _INSTALL, _REINSTALL)
 PROJECT_1_WT_REPO="$HOME/projects/acme"     # the repository these settings are for
+PROJECT_1_APP="yarn nx serve web"           # dev run app
+PROJECT_1_APP_PORT=3000                     # checked before it starts, and by dev stop
+PROJECT_1_API="yarn nx serve api"           # dev run api
+PROJECT_1_API_PORT=8080
+PROJECT_1_TEST="yarn nx affected -t test"   # dev run test; also _E2E, _STORYBOOK, _INSTALL, _REINSTALL
 PROJECT_1_TMUX_WINDOWS="bash:4:tiled agent:1 code:1"
 PROJECT_1_AGENT=claude-work                 # what dev task and dev review start (default: claude)
 ```
 
-- **Servers with ports.** `acme-app` kills whatever listens on the port (with its parent processes) before starting, so another worktree's server is replaced. Ctrl-C stops the whole process tree. `dev run app` is the careful one (above).
+- **One block for a repository.** When two have the same `WT_REPO`, the first one counts, and `dev` says so. Two with the same `DIR` are an error for the repositories in it.
 - **Worktrees.** A new one gets a copy of `WT_ENV_FILES`, runs `WT_INSTALL`, and has a tmux session laid out by `TMUX_WINDOWS`. It goes next to the repo as `acme-<branch>`, or to `WT_DIR` (for all projects; `PROJECT_1_WT_DIR` for one). `{repo}` in it stands for the path of the repo: `WT_DIR="{repo}.worktrees"` gives `~/projects/acme.worktrees/<branch>`. In a folder without `{repo}`, which several projects may share, they are called `acme-<branch>`. Worktrees from before the setting stay where they are and are still found.
-- **Hooks.** Commands of your own that run in the worktree, with `WT_PROJECT`, `WT_BRANCH`, `WT_PATH` and `WT_REPO` set. `WT_AFTER_NEW` runs after a worktree was made and installed (a failure stops before the session), `WT_BEFORE_DONE` before one is removed (a failure stops the removal). `PROJECT_1_WT_STOP` runs after `WT_BEFORE_DONE` and stops what still runs from that worktree, such as containers; its failure stops the removal too. The first two are for all projects, also for the repositories in a project's `DIR`; a repository of no project has no hooks.
+- **Hooks.** Commands of your own that run in the worktree, with `WT_PROJECT`, `WT_BRANCH`, `WT_PATH` and `WT_REPO` set. `WT_AFTER_NEW` runs after a worktree was made and installed (a failure stops before the session), `WT_BEFORE_DONE` before one is removed (a failure stops the removal; without it a worktree with a `.task/` is only removed with `--force`). `PROJECT_1_WT_STOP` runs after `WT_BEFORE_DONE` and stops what still runs from that worktree, such as containers; its failure stops the removal too. It does not run for a review, as it is mostly code of the PR. The first two are for all projects, also for the repositories in a project's `DIR`; a repository of no project has no hooks.
 - **Task prompt.** In `CLAUDE_TASK_PROMPT`, `{url}` stands for the issue and `{lang}` for the language. A slash command serves tasks, reviews and tasks in words; any other prompt replaces only the task's.
 - **Modifiers.**
-  - `PRETEST` runs before the app, api, test, storybook, install and reinstall commands (not e2e) and before `WT_INSTALL` in a new worktree; a failure aborts the command (e.g. a malware scan).
+  - `PRETEST` runs before app, api, test, storybook, install and reinstall (not e2e) and before `WT_INSTALL` in a new worktree; a failure aborts the command (e.g. a malware scan).
   - `ENV` passes project-only variables.
   - `DIR` + `GIT_EMAIL` sets the git email for every repo under a directory.
 
-[`config.example.sh`](config.example.sh) lists every variable, and [`shell/templates/project.sh.tpl`](shell/templates/project.sh.tpl) shows the generated code. `tmux-session <dir> [windows-spec]` gives the same tmux layout for any directory.
+[`config.example.sh`](config.example.sh) lists every variable. `tmux-session <dir> [windows-spec]` gives the same tmux layout for any directory.
 
 ## Local Extensions
 
@@ -452,7 +465,7 @@ The status line shows the model, account, folder and branch on the left. On the 
 cd ~/.dotfiles && git pull && ./install.sh && exec zsh   # on Omarchy: exec bash
 ```
 
-Configs are symlinked, so pulled changes apply at once. Re-running `install.sh` installs the packages of new modules and regenerates project and Claude commands. In tmux, `prefix U` updates plugins.
+Configs are symlinked, so pulled changes apply at once. Re-running `install.sh` installs the packages of new modules and regenerates the Claude commands. In tmux, `prefix U` updates plugins.
 
 **Neovim plugins** are pinned in [`editor/nvim/lazy-lock.json`](editor/nvim/lazy-lock.json):
 
@@ -520,7 +533,7 @@ lib/dev/                             the parts of tools/dev (tasks, reviews, wor
 lib/omarchy.sh                       include lines, LazyVim extras, git settings and layout choice
                                      on Omarchy
 lib/install/*.sh                     install phases: config, backup, deps, omarchy-withdraw,
-                                     links, omarchy, gitconfig, projects, claude, keyboard, hooks
+                                     links, omarchy, gitconfig, generated, claude, keyboard, hooks
 shell/                               .zshrc, aliases/ (incl. dotfiles command), templates/
 editor/nvim/                         Neovim (LazyVim) config
 tmux/                                .tmux.conf + optional includes (Cyrillic, F12 toggle)

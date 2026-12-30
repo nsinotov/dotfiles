@@ -118,16 +118,16 @@ DOTFILES_MODULES="zsh git cli tmux nvim starship sesh ghostty aerospace"
 # Projects
 # ------------------------------------
 # `dev` (dev help) works in any git repository without a block here. A block
-# gives one repository, WT_REPO, settings of its own, and generates <name>-app,
-# -api, -stop, -test, -e2e, -storybook, -install and -reinstall. The repositories
-# directly in DIR share its name, AGENT, TMUX_WINDOWS and WT_DIR.
-# See shell/templates/project.sh.tpl.
+# gives one repository, WT_REPO, settings of its own: what `dev run <name>` runs
+# there, and how `dev task`, `dev review` and `dev worktree` set up and remove its
+# worktrees. The repositories directly in DIR share its NAME, AGENT, TMUX_WINDOWS
+# and WT_DIR. When two blocks have the same WT_REPO, the first one counts.
 
 # PROJECT_1_NAME=acme
 # PROJECT_1_DIR="$HOME/projects/acme"            # folder of its repositories; with GIT_EMAIL: identity there
 # PROJECT_1_GIT_EMAIL="jane@acme.example"
-# PROJECT_1_APP="yarn nx serve web"
-# PROJECT_1_APP_PORT=3000                        # kill whatever listens here first
+# PROJECT_1_APP="yarn nx serve web"              # dev run app
+# PROJECT_1_APP_PORT=3000                        # dev run app starts only when it is free
 # PROJECT_1_API="yarn nx serve api"
 # PROJECT_1_API_PORT=8080
 # PROJECT_1_TEST="yarn nx affected --target=test"
@@ -135,15 +135,16 @@ DOTFILES_MODULES="zsh git cli tmux nvim starship sesh ghostty aerospace"
 # PROJECT_1_STORYBOOK="yarn storybook"
 # PROJECT_1_INSTALL="yarn"
 # PROJECT_1_REINSTALL="rm -rf node_modules && yarn"
-# PROJECT_1_PRETEST="$HOME/.config/dotfiles/local/bin/preflight-check"
+# PROJECT_1_PRETEST="$HOME/.config/dotfiles/local/bin/preflight-check" # before all of these but
+#                                                # E2E, and before WT_INSTALL; a failure stops
 # PROJECT_1_ENV="NX_DAEMON=false"                # only for app/api/test/e2e/storybook
-# PROJECT_1_WT_REPO="$HOME/projects/acme/repo"
+# PROJECT_1_WT_REPO="$HOME/projects/acme/repo"   # the repository these settings are for
 # PROJECT_1_WT_DIR="$HOME/projects/worktrees"    # folder of its worktrees (default: WT_DIR below)
 # PROJECT_1_WT_BRANCH=main
 # PROJECT_1_WT_ENV_FILES=".env apps/web/.env"
 # PROJECT_1_WT_INSTALL="yarn"
-# PROJECT_1_WT_STOP="yarn stop"                  # run in a worktree before dev rm removes it
-#                                                # (a failure stops the removal)
+# PROJECT_1_WT_STOP="yarn stop"                  # run in a worktree before it is removed (a
+#                                                # failure stops that), but not in a review
 # PROJECT_1_TMUX_WINDOWS="bash:4:tiled agent:1 code:1"
 # PROJECT_1_AGENT=claude-work                    # what dev task and dev review start
 #                                                # (default: claude); --agent names another one
@@ -169,7 +170,8 @@ DOTFILES_MODULES="zsh git cli tmux nvim starship sesh ghostty aerospace"
 # Commands for every project's worktrees, also those of the repositories in its
 # DIR, run in the worktree with WT_PROJECT, WT_BRANCH, WT_PATH and WT_REPO (the
 # main repo) set: after dev made and installed one (a failure stops before the
-# tmux session), and before dev rm removes one (a failure stops the removal)
+# tmux session), and before dev worktree rm removes one (a failure stops the
+# removal; without this command a worktree that has a .task/ needs --force)
 # WT_AFTER_NEW="$HOME/.config/dotfiles/local/bin/restore-task-files"
 # WT_BEFORE_DONE="$HOME/.config/dotfiles/local/bin/save-task-files"
 
