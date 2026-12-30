@@ -83,13 +83,15 @@ dev_blocks() {
 #     windows and folder of worktrees of that block, but nothing that is made
 #     for its WT_REPO, such as the install
 #   neither: the defaults, and no name, so WT_AFTER_NEW and WT_BEFORE_DONE don't run
+# S_COMMANDS is the number of the block whose APP, TEST and so on are this
+# repository's: its own, or one without a WT_REPO whose DIR is the repository itself.
 # S_NAME reaches these hooks as WT_PROJECT. They may store files by it, so a
 # repository that fits two blocks is an error, never a guess.
 dev_settings() {
   local i found="$DEV_BLOCK" names="" up
   S_NAME="" S_PREFIX="${DEV_MAIN##*/}" S_SOURCE=defaults S_REPO="$DEV_MAIN" S_BASE="" S_AGENT=claude
   S_WTDIR="${WT_DIR:-}" S_TMUX="${TMUX_SESSION_WINDOWS:-bash:4:tiled agent:1 code:1}"
-  S_ENV_FILES="" S_INSTALL="" S_PRETEST="" S_STOP=""
+  S_ENV_FILES="" S_INSTALL="" S_PRETEST="" S_STOP="" S_COMMANDS=""
   if [ -z "$found" ]; then
     for i in $(dev_blocks); do
       if [ "$(dev_block "$i" WT_REPO)" -ef "$DEV_MAIN" ]; then
@@ -104,6 +106,7 @@ dev_settings() {
   if [ -n "$found" ]; then
     S_NAME="$(dev_block "$found" NAME)"
     S_PREFIX="$S_NAME"
+    S_COMMANDS="$found"
     S_SOURCE="project $S_NAME"
     S_REPO="$(dev_block "$found" WT_REPO)"
     S_BASE="$(dev_block "$found" WT_BRANCH)"
@@ -133,6 +136,7 @@ dev_settings() {
     [ -n "$found" ] || return 0
     S_NAME="$(dev_block "$found" NAME)"
     S_SOURCE="folder of $S_NAME"
+    if [ -z "$(dev_block "$found" WT_REPO)" ] && [ "$(dev_block "$found" DIR)" -ef "$DEV_MAIN" ]; then S_COMMANDS="$found"; fi
     up="$(dev_block "$found" TMUX_WINDOWS)"
     S_TMUX="${up:-$S_TMUX}"
   fi

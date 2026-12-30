@@ -79,12 +79,13 @@ dev_pick() {
 
 # ----
 # dev_repo [<name|path|owner/repo|URL>] — set DEV_MAIN (the main checkout),
-# DEV_COMMON (its .git) and the settings S_*; the default is the repository of
+# DEV_COMMON (its .git), DEV_HERE (the path given, else the current folder) and
+# the settings S_*; the default is the repository of
 # the current folder. A path begins with / . or ~, so that owner/repo is never
 # mistaken for one
 dev_repo() {
   local want="${1:-}" i dir hits="" slug
-  DEV_MAIN="" DEV_BLOCK=""
+  DEV_MAIN="" DEV_BLOCK="" DEV_HERE=.
   case "$want" in
     '')
       DEV_MAIN="$(dev_main_of .)" ||
@@ -93,6 +94,7 @@ dev_repo() {
     /* | . | ./* | .. | ../* | '~' | '~/'*)
       case "$want" in '~'*) want="$HOME${want#\~}" ;; esac
       DEV_MAIN="$(dev_main_of "$want")" || dev_die 3 "No git repository at $want"
+      DEV_HERE="$want"
       ;;
     *:* | */*)
       slug="$(printf '%s\n' "$want" | LC_ALL=C tr '[:upper:]' '[:lower:]')"

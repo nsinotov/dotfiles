@@ -17,6 +17,8 @@ Commands:
   rm <branch|path>... [--force] [--dry-run]
                                          Remove worktrees with their branches and sessions
   rm --finished [--yes] [--dry-run]      Remove merged tasks and finished reviews
+  run [<name>] [--force] [-- args]       Run a command of the project: app, test, ...; without a name list them
+  stop [--force]                         Stop the app and the api of this checkout
   help [<command>]                       More about a command
 
 Options of every command:
@@ -93,6 +95,58 @@ Examples:
   dev rm feature/login
   dev rm issue-12 issue-15 -R acme --json
   dev rm --finished --dry-run
+HELP
+      ;;
+    run)
+      cat << 'HELP'
+Usage: dev run <name> [--force] [-R <repo>] [-- args]
+       dev run [--json] [-R <repo>]
+
+Run a command of the project, or list those it has: name, port, command, tabs between.
+They are settings of config.sh: PROJECT_<N>_APP, _API, _TEST, _E2E, _STORYBOOK, _INSTALL
+and _REINSTALL, in the project whose WT_REPO is this repository. Nothing is guessed from
+the repository's files.
+
+It runs at the top of the current worktree, or of the one -R names by its path; from
+elsewhere in the main checkout. PRETEST goes first, but not for e2e, and its failure
+stops; ENV is set, but not for installs. The arguments after -- are appended.
+stdout and the exit code are those of the command, or of a failed PRETEST. dev itself
+fails with the codes of dev help before anything has started. It ends when the command
+ends, so start a server in the background.
+
+app and api run in a process group of their own and get no input, so no keys either. The
+one that dev run started in this checkout before is stopped first. Whoever else holds the
+port (_APP_PORT, _API_PORT) is named and nothing starts: exit 4, or 1 when one was stopped.
+
+  --force  End whoever holds the port, that process alone. Only the user decides this
+
+JSON: [{name, command, port, pretest, env, path}]
+
+Examples:
+  dev run
+  dev run test -- --watch=false src/login.spec.ts
+  dev run app -R ~/work/acme.worktrees/issue-12
+HELP
+      ;;
+    stop)
+      cat << 'HELP'
+Usage: dev stop [--force] [-R <repo>] [--json]
+
+Stop the app and the api that dev run started in the current worktree, or in the one -R
+names by its path, with the processes of their group. Whatever else listens on their ports
+is named and stays, also when it was started by hand in this checkout; that is no failure.
+
+  --force  End these listeners too, each alone, not what started them. Only the user
+           decides this
+
+A line for each, tabs between: name, status, processes. The statuses: stopped,
+not-running, failed (exit 1).
+
+JSON: [{name, status, path, pids, others}]
+
+Examples:
+  dev stop
+  dev stop -R ~/work/acme.worktrees/issue-12 --json
 HELP
       ;;
     *) dev_usage "Unknown command: $1" ;;

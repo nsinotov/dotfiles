@@ -112,8 +112,8 @@ dev_quote() {
 dev_state() { printf '%s\n' "$DEV_COMMON/dev/$1-${2//\//%}"; }
 
 # dev_process <pid> — the pid with the time it started, which tells a process
-# from a later one that got the same number
-dev_process() { printf '%s.%s' "$1" "$(LC_ALL=C ps -o lstart= -p "$1" 2> /dev/null | LC_ALL=C tr -cs 'A-Za-z0-9' -)"; }
+# from a later one that got the same number; in UTC, as callers may differ in TZ
+dev_process() { printf '%s.%s' "$1" "$(LC_ALL=C TZ=UTC0 ps -o lstart= -p "$1" 2> /dev/null | LC_ALL=C tr -cs 'A-Za-z0-9' -)"; }
 
 # ----
 # dev_lock <branch> — one dev at a time works on a branch of a repository: two

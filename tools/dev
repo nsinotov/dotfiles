@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ===========================================
-# dev — worktrees of any repository, one command for all of them
+# dev — worktrees of any repository and its own commands, one command for all
 # ===========================================
 # Made for agents first: stdout holds only the result, messages go to stderr,
 # nothing is asked without a terminal, and the exit code tells the kind of
@@ -10,11 +10,13 @@
 #
 # Doc markers for the `dotfiles` command:
 # section: Scripts
-# desc: Worktrees of any repository: make, list and remove them
+# desc: Worktrees of any repository: make, list and remove them; run its app and tests
 # usage: <command> [-R <repo>] [--json] [args]
 # arg: new <branch>  Make a worktree with its branch and tmux session
 # arg: ls            List the worktrees; --all for every known repository
 # arg: rm <branch>   Remove a worktree, its branch and its tmux session
+# arg: run <name>    Run app, api, test, e2e, storybook, install or reinstall of the project
+# arg: stop          Stop the app and the api of this checkout
 # arg: help          The commands, the options and the exit codes
 # detail: The repository is the one of the current folder; -R names another one.
 # example: dev new feature/login
@@ -50,6 +52,8 @@ source "$DEV_ROOT/lib/dev/review.sh"
 source "$DEV_ROOT/lib/dev/worktree.sh"
 # shellcheck source=lib/dev/remove.sh
 source "$DEV_ROOT/lib/dev/remove.sh"
+# shellcheck source=lib/dev/run.sh
+source "$DEV_ROOT/lib/dev/run.sh"
 # shellcheck source=lib/dev/help.sh
 source "$DEV_ROOT/lib/dev/help.sh"
 
@@ -71,15 +75,15 @@ done
 
 case "$DEV_COMMAND" in
   help) dev_help "$@" ;;
-  new | rm)
+  new | rm | run)
     dev_load secrets
     dev_environment
     "dev_cmd_$DEV_COMMAND" "$@"
     ;;
-  ls)
+  ls | stop)
     dev_load
     dev_environment
-    dev_cmd_ls "$@"
+    "dev_cmd_$DEV_COMMAND" "$@"
     ;;
   *)
     dev_arg="$DEV_COMMAND"
