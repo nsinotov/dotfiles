@@ -1184,6 +1184,14 @@ grep -q 'Review opened again, agent started' "$LOG" && grep -q 'Pull request 5: 
   die "acme-task 5 did not say that the review was opened again: $(cat "$LOG")"
 eventually agent_ran || die "the agent did not start again for the review of PR 5"
 rm "$HOME/agent"
+# Its address with a tail, as copied from the PR's pages, and #5 are its number, never a task in words
+for word in https://github.com/acme/core/pull/5/files 'https://github.com/Acme/core/pull/5#discussion_r5' '#5'; do
+  task_bash "acme-task '$word'" > "$LOG" 2>&1 || die "acme-task $word failed: $(cat "$LOG")"
+  grep -q 'Review opened again' "$LOG" || die "acme-task $word did not open the review of PR 5: $(cat "$LOG")"
+  eventually agent_ran || die "the agent did not start for $word"
+  [ "$(sed -n 1p "$HOME/agent")" = "$HOME/acme/acme-review-5" ] || die "the agent for $word runs in: $(cat "$HOME/agent")"
+  rm "$HOME/agent"
+done
 # Claude starts a review with the user's settings only: the PR's own .claude/settings*.json
 # (its project hooks among them) are its content, never loaded. Another agent gets no option
 task_bash "acme-task 5 claude-ci" > "$LOG" 2>&1 || die "acme-task 5 claude-ci failed for an open review"
