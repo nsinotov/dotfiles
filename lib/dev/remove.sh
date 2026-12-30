@@ -241,7 +241,9 @@ dev_rm_one() {
       dev_die 4 "WT_STOP failed" "worktree: $RM_PATH" "Nothing was removed"
   fi
 
-  # The sessions first: what runs in them holds the folder
+  # The sessions first: what runs in them holds the folder. Looked up again, as a
+  # tmux server that restarted during the hooks gives the same ids to others
+  RM_SESSIONS="$(dev_sessions_in "$RM_PATH")"
   if [ -n "$RM_SESSIONS" ]; then
     while IFS= read -r name; do tmux kill-session -t "${name%%:*}" || failed="$failed session ${name#*:};"; done <<< "$RM_SESSIONS"
     dev_session_saved
