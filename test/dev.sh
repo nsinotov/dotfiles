@@ -2180,6 +2180,19 @@ part_cutoff() {
     stays "$wt/cut" "$TOOL" cut "a worktree made after a cut removal, $where"
     ok "$TOOL" worktree rm cut --force
   done
+  # By the name with dashes too, a worktree made since is checked, and never called removed while it stays
+  ok "$TOOL" worktree new a/b
+  cut_off "rm *.removing.*" a-b
+  ok "$TOOL" worktree new a/b
+  commit "$wt/a-b"
+  fails 4 "commits that are neither" "$TOOL" worktree rm a-b
+  stays "$wt/a-b" "$TOOL" a/b "a new worktree, asked for with dashes"
+  cut_off "rm *.removing.*" a-b --force
+  ok "$TOOL" worktree new a/b
+  commit "$wt/a-b"
+  ok "$TOOL" worktree rm a-b --force
+  gone "$wt/a-b" "$TOOL" a/b "a new worktree, asked for with dashes and --force"
+  if session tool-a-b; then die "the session of the new worktree is left"; fi
   # By the path, a branch that has gone on stays
   ok "$TOOL" worktree new cut
   cut_off "git *branch\ -q\ -D*" "$wt/cut" --force

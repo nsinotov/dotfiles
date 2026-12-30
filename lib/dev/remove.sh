@@ -352,8 +352,9 @@ dev_rm_one() {
     /* | . | ./* | .. | ../*) RM_ASKED="$(dev_real "$1")" ;;
   esac
   if dev_rm_rest && ! dev_rm_there; then
-    # Asked for by its path, or by its name with dashes: what is left has the name in the note
-    if dev_rm_same; then
+    # Asked for by its path, or by its name with dashes: what is left has the name in the
+    # note. By name that is also a worktree made since, with the checks of any other
+    if dev_rm_same || { [ "${RM_ASKED#/}" = "$RM_ASKED" ] && dev_record branch "$NOTE_BRANCH"; }; then
       RM_ASKED="$NOTE_BRANCH"
     else
       RM_BRANCH="$NOTE_BRANCH" RM_PATH="$NOTE_PATH"
