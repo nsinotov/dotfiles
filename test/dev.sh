@@ -281,6 +281,7 @@ part_resolve() {
   CDPATH="$HOME/work" ok "$HOME" worktree ls -C "$SOLO"
   CDPATH="$HOME/work" fails 3 "There is no folder acme" "$HOME" worktree ls -C acme
   fails 3 "There is no folder nosuch" "$ACME" worktree ls -C nosuch
+  fails 3 "See: dev worktree ls -C '$ACME'" / worktree rm -C "$ACME" nosuch
   fails 2 "-C needs the path" "$ACME" worktree ls -C
   fails 2 "-C needs the path" "$ACME" worktree ls -C ""
   fails 3 "in no git repository" "$HOME" worktree ls
@@ -2182,6 +2183,9 @@ part_typed() {
   # A running agent gets nothing, and the prompt of no agent is left behind
   ok "$TOOL" task 8 --json
   is "$(json .agent):$(agents)" running:3 "a running agent"
+  issue jane/tool 9
+  ok "$TOOL" task 9 --agent true --json
+  is "$(json .agent)" ended "an agent that ends at once"
   is "$(find "$TMPDIR" -maxdepth 2 -name prompt | wc -l | xargs)" 0 "prompt files left"
   pass "text at a prompt is not run, a job is kept, an agent is left alone"
 }
