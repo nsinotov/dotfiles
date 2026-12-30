@@ -178,13 +178,13 @@ mkdir "$GH_DATA"
 echo '[]' > "$GH_DATA/none.json"
 echo '{"login": "ci-user"}' > "$GH_DATA/user.json"
 # linked <n> <pr>... — the open PRs GitHub links to issue <n>, each "<number>
-# <login> <association> <state> [<owner/repo> [<branch>]]", of acme/core unless given
+# <login> <association> <state> [<owner/repo>]", of acme/core unless given
 linked() {
   local n="$1" line
   shift
   for line; do printf '%s\n' "$line"; done | jq -R -s --arg n "$n" '{data: {repository: {issue: {
     closedByPullRequestsReferences: {nodes: [split("\n")[] | select(. != "") | split(" ") |
-      {number: (.[0] | tonumber), author: {login: .[1]}, authorAssociation: .[2], state: .[3], headRefName: (.[5] // "feature"),
+      {number: (.[0] | tonumber), author: {login: .[1]}, authorAssociation: .[2], state: .[3],
        url: "https://github.com/\(.[4] // "acme/core")/pull/\(.[0])"}]},
     timelineItems: {filteredCount: 0, nodes: []}}}}}' > "$GH_DATA/linked-$n.json"
 }
@@ -198,7 +198,7 @@ mentioned() {
   [ -e "$GH_DATA/linked-$n.json" ] || linked "$n"
   for line; do printf '%s\n' "$line"; done | jq -R -s --argjson older "$older" --slurpfile all "$GH_DATA/linked-$n.json" '
     [{source: {}}, (split("\n")[] | select(. != "") | split(" ") |
-      {source: {number: (.[0] | tonumber), author: {login: .[1]}, authorAssociation: .[2], state: .[3], headRefName: (.[5] // "feature"),
+      {source: {number: (.[0] | tonumber), author: {login: .[1]}, authorAssociation: .[2], state: .[3],
        url: "https://github.com/\(.[4] // "acme/core")/pull/\(.[0])"}})] as $nodes
     | $all[0] | .data.repository.issue.timelineItems = {filteredCount: (($nodes | length) + $older), nodes: $nodes}' \
     > "$TMP/mentioned.json"
@@ -1406,6 +1406,21 @@ rm "$HOME/agent"
 tmux respawn-pane -k -t "=acme-review-115:=agent" 'sleep 60'
 task_bash "acme-task 110 --review" > "$LOG" 2>&1 || die "acme-task 110 --review failed: $(cat "$LOG")"
 grep -q 'was not told of: https://github.com/acme/core/pull/113' "$LOG" || die "the agent of PR 115 counts as told of PR 113: $(cat "$LOG")"
+# A mark that cannot be written is said (git leaves its lock behind when it is cut off)
+touch "$HOME/acme/core/.git/worktrees/acme-review-115/config.worktree.lock"
+task_bash "acme-task 110 --review" > "$LOG" 2>&1 || die "acme-task 110 --review failed next to a lock: $(cat "$LOG")"
+grep -q 'Cannot record dev.reviewPrs = 115 113 ' "$LOG" || die "acme-task 110 --review hides that it could not write the mark: $(cat "$LOG")"
+rm "$HOME/acme/core/.git/worktrees/acme-review-115/config.worktree.lock"
+# None of its PRs is among the references read: the review is named, and no task starts
+linked 110
+mentioned 110 3 "113 bob MEMBER MERGED"
+branch_refused 110 "a review whose PR 115 was not read" "no reference to its PRs was read: 115"
+grep -qF "$HOME/acme/acme-review-115" "$LOG" || die "acme-task 110 does not name the folder of its review: $(cat "$LOG")"
+# All of them read and merged: that review is over, and the task starts
+mentioned 110 3 "113 bob MEMBER MERGED" "115 alice MEMBER MERGED"
+task_bash "acme-task 110" > "$LOG" 2>&1 || die "acme-task 110 failed after its PRs were merged: $(cat "$LOG")"
+[ -d "$HOME/acme/acme-issue-110" ] || die "acme-task 110 started no task: $(cat "$LOG")"
+in_bash "acme-wt-done issue-110" > "$LOG" 2>&1 || die "wt-done failed for issue-110"
 # Another review of a PR of the set, started by its number: not taken over, and no second one beside it
 issue 116 open OWNER
 mentioned 116 0 "117 alice MEMBER OPEN" "118 bob MEMBER OPEN"
@@ -1446,7 +1461,14 @@ for n in 121 122 123; do issue "$n" open OWNER; done
 linked 121 "124 ci-user OWNER OPEN"
 mentioned 121 0 "113 bob MEMBER OPEN"
 own_task 121 "the user's PR closes the issue"
-mentioned 122 0 "113 bob MEMBER OPEN" "125 ci-user OWNER OPEN acme/core issue-122"
+# That PR does not name the issue; one of somebody else on that branch does not count
+mentioned 122 0 "113 bob MEMBER OPEN"
+echo "[$(pr OPEN someone 125)]" > "$GH_DATA/pr-open-issue-122.json"
+branch_refused 122 "a PR of someone else on the branch" "none closes it: https://github.com/acme/core/pull/113"
+echo "[$(pr OPEN ci-user 125)]" | tee "$GH_DATA/pr-open-issue-122.json" > "$GH_DATA/pr-all-issue-122.json"
+echo 'error connecting to api.github.com' > "$GH_DATA/fail-pr"
+branch_refused 122 "no answer about the PRs of the branch" "gh could not tell whether issue-122 has a PR"
+rm "$GH_DATA/fail-pr"
 own_task 122 "the user has a PR on its branch"
 mentioned 123 0 "113 bob MEMBER OPEN"
 git -C "$HOME/acme/core" branch issue-123 origin/main
@@ -1525,7 +1547,7 @@ review_wt 52 OPEN
 review_wt 53 MERGED
 touch "$HOME/acme/acme-review-53/notes"
 # The review of an issue's PRs, as its mark names them: kept while one of them is open
-for n in 54 56; do
+for n in 54 56 58; do
   review_wt "$n" MERGED
   git -C "$HOME/acme/acme-review-$n" config --worktree dev.reviewIssue 60
 done
@@ -1535,7 +1557,7 @@ echo '{"state": "OPEN", "headRefName": "feature-55"}' > "$GH_DATA/pr-view-55.jso
 tmux new-session -d -s acme-review-50 -c "$HOME/acme/acme-review-50"
 # all_there <case> — every worktree is still there
 all_there() {
-  for wt in issue-1 issue-2 issue-6 issue-7 issue-8 issue-9 issue-11 feature review-50 review-51 review-52 review-53 review-54 review-56; do
+  for wt in issue-1 issue-2 issue-6 issue-7 issue-8 issue-9 issue-11 feature review-50 review-51 review-52 review-53 review-54 review-56 review-58; do
     [ -d "$HOME/acme/acme-$wt" ] || die "$1 removed acme-$wt"
   done
 }
@@ -1570,7 +1592,8 @@ task_bash "acme-task-clean --dry-run" > "$LOG" 2>&1 || die "acme-task-clean --dr
 all_there "acme-task-clean --dry-run"
 for line in "  issue-1" "  issue-6" "  issue-9" "  issue-2  no merged PR" "  issue-7  uncommitted or untracked files" \
   "  issue-8  commits that are not in its merged PR" "  issue-11  the last commit of its merged PR is not on origin" \
-  "  review-50" "  review-51" "  review-52  its PR is open" "  review-54  open PRs of its set: 55" "  review-56" "  review-53  uncommitted or untracked files"; do
+  "  review-50" "  review-51" "  review-52  its PR is open" "  review-54  open PRs of its set: 55" \
+  "  review-58  the PRs of its set are not recorded (dev.reviewPrs)" "  review-56" "  review-53  uncommitted or untracked files"; do
   grep -qxF "$line" "$LOG" || die "the dry run does not list: $line"
 done
 if grep -e feature -e issue-10 "$LOG"; then die "a worktree that is no task is listed"; fi
@@ -1596,7 +1619,7 @@ for n in 50 51 56; do
   if git -C "$HOME/acme/core" rev-parse -q --verify "review-$n" > /dev/null; then die "the review of PR $n kept its branch"; fi
 done
 if tmux has-session -t =acme-review-50 2> /dev/null; then die "the review of the merged PR 50 kept its session"; fi
-for n in 52 53 54; do
+for n in 52 53 54 58; do
   [ -d "$HOME/acme/acme-review-$n" ] || die "the review of PR $n was removed"
   git -C "$HOME/acme/core" rev-parse -q --verify "review-$n" > /dev/null || die "the branch of the review of PR $n was deleted"
 done

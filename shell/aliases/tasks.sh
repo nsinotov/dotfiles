@@ -170,10 +170,13 @@ _task_agent() {
 # _task_mark <worktree> Issue|Prs|Told [<value>] — print, or set, what the
 # review of an issue's set of PRs keeps in the git config of its own worktree:
 # the issue, all PRs that were ever in the set, and those its agent was given.
-# Nothing is printed for a worktree without it. Numbers, separated by spaces
+# Nothing is printed for a worktree without it. Numbers, separated by spaces. A
+# value that cannot be written (a lock left behind) is said, and stops nothing
 _task_mark() {
   if [ $# -gt 2 ]; then
-    git -C "$1" config --worktree "dev.review$2" "$3"
+    git -C "$1" config --worktree "dev.review$2" "$3" ||
+      _task_warn "Cannot record dev.review$2 = $3 in the git config of $1" \
+        "Run this command again once git can write there, before you remove finished reviews"
   else
     git -C "$1" config --worktree --get "dev.review$2" 2> /dev/null
   fi
@@ -440,9 +443,10 @@ _task_open() {
   fi
   "$make" "$wt_path" "$@" || return 1
   if [ -n "$set_issue" ]; then
-    _task_mark "$wt_path" Issue "$set_issue"
+    # The PRs first: cut off after any of these, task-clean still keeps the review
     _task_mark "$wt_path" Prs "$set_all"
     _task_mark "$wt_path" Told "$set_prs"
+    _task_mark "$wt_path" Issue "$set_issue"
   fi
   if [ -z "$use_tmux" ]; then
     printf '\nStart the agent in the worktree%s:\n  cd %s && %s %s\n' \
@@ -782,17 +786,17 @@ _task_start() {
       # the task is being done there, so only their review starts, as one set.
       # PRs that only mention it (a chain often does) join with --review. Only
       # those of this repo count; the others are named. Each line:
-      # <number> closes|mentions <state> <login> <association> <url> <branch>, and
-      # first "0 older <n>" when there are more references than the 100 read.
+      # <number> closes|mentions <state> <login> <association> <url>, and first
+      # "0 older <n>" when there are more references than the 100 read.
       # An open review of the issue's set, known by its mark, is the one to go
       # back to: the PRs in it count without --review too
-      local linked pr_n how pr_login pr_assoc pr_url pr_head first="" review_url="" elsewhere="" mentions="" older=""
-      local marked marked_prs="" told="" own=false issue_too="" beside=()
+      local linked pr_n how pr_login pr_assoc pr_url first="" review_url="" elsewhere="" mentions="" older=""
+      local marked marked_prs="" told="" own=false issue_too="" unseen="" beside=()
       _task_marked "$project_dir" "$n" || return 1
       if [ -n "$marked" ]; then
         marked_prs="$(_task_mark "$found" Prs)" told="$(_task_mark "$found" Told)"
       fi
-      set_all="$marked_prs"
+      set_all="$marked_prs" unseen=" $marked_prs "
       # The issue goes along: PRs that only mention it don't lead the agent to what is wanted
       [ "$way" = --review ] && issue_too=" $issue_url"
       if ! linked="$(builtin cd "$project_dir" && gh api graphql -F owner='{owner}' -F repo='{repo}' \
@@ -801,8 +805,8 @@ _task_start() {
             closedByPullRequestsReferences(first: 50, includeClosedPrs: false) { nodes { ...pr } }
             timelineItems(last: 100, itemTypes: [CROSS_REFERENCED_EVENT]) { filteredCount
               nodes { ... on CrossReferencedEvent { source { ...pr } } } } } } }
-          fragment pr on PullRequest { number state url authorAssociation headRefName author { login } }' \
-        --jq 'def pr($how): "\(.number) \($how) \(.state) \(.author.login) \(.authorAssociation) \(.url) \(.headRefName)";
+          fragment pr on PullRequest { number state url authorAssociation author { login } }' \
+        --jq 'def pr($how): "\(.number) \($how) \(.state) \(.author.login) \(.authorAssociation) \(.url)";
           .data.repository.issue
           | (.timelineItems | .filteredCount - (.nodes | length) | select(. > 0) | "0 older \(.)"),
             (.closedByPullRequestsReferences.nodes[] | select(.state == "OPEN") | pr("closes")),
@@ -810,7 +814,7 @@ _task_start() {
         _wt_log_red "gh could not read the PRs linked to issue $n" "Is gh signed in? See: gh auth status"
         return 1
       fi
-      while read -r pr_n how pr_state pr_login pr_assoc pr_url pr_head; do
+      while read -r pr_n how pr_state pr_login pr_assoc pr_url; do
         [ -n "$pr_n" ] || continue
         if [ "$how" = older ]; then
           older="$pr_state"
@@ -827,11 +831,12 @@ _task_start() {
             continue
             ;;
         esac
+        unseen="${unseen/ $pr_n / }"
         [ "$pr_state" = OPEN ] || continue
         _task_me "$project_dir" || return 1
         if [ "$pr_login" = "$me" ]; then
           # The user does the issue in it, so its task is their own
-          { [ "$how" = closes ] || [ "$pr_head" = "$branch" ]; } && own=true
+          [ "$how" = closes ] && own=true
           continue
         fi
         if [ "$how" = mentions ] && [ "$way" != --review ]; then
@@ -873,6 +878,13 @@ _task_start() {
         _task_warn "Issue $n has $older older references that were not looked at" \
           "A PR among them is not named here; its review starts by its own number"
       fi
+      if [ -z "$review_url" ] && [ -n "$older" ] && [ -n "${unseen// /}" ]; then
+        # They may be open, among the references that were not read
+        _wt_log_red "Issue $n has an open review, but no reference to its PRs was read:$unseen" "$found" \
+          "To go on there, while PR ${marked#review-} is open: $name-task ${marked#review-}" \
+          "To start a task of your own: $asked --own" "Nothing was started"
+        return 1
+      fi
       if [ "$way" = --review ] && [ -z "$review_url" ]; then
         _wt_log_red "No open PR of somebody else closes or mentions issue $n" "$issue_url" "Nothing was created"
         return 1
@@ -894,7 +906,18 @@ _task_start() {
         fi
       fi
       # Without a PR of others that closes it, the user's own PR or local branch
-      # tells whose task it is; a mere mention does not
+      # tells whose task it is; a mere mention does not. A PR on the task's branch
+      # need not name the issue
+      if [ -n "$mentions" ] && [ -z "$review_url" ] && [ "$own" = false ]; then
+        if ! linked="$(builtin cd "$project_dir" && gh pr list --head "$branch" --state open \
+          --json author --jq '.[].author.login')"; then
+          _wt_log_red "gh could not tell whether $branch has a PR" "Nothing was created"
+          return 1
+        fi
+        while read -r pr_login; do
+          [ "$pr_login" = "$me" ] && own=true
+        done <<< "$linked"
+      fi
       if [ -n "$mentions" ] && [ -z "$review_url" ] && [ "$own" = false ] &&
         ! git -C "$project_dir" show-ref --verify --quiet "refs/heads/$branch"; then
         _wt_log_red "Open PRs of others mention issue $n, but none closes it: $mentions" \
@@ -1044,6 +1067,10 @@ _task_clean() {
       continue
     fi
     prs="$(_task_mark "$wt" Prs | tr ' ' '\n')"
+    if [ -z "$prs" ] && [ -n "$(_task_mark "$wt" Issue)" ]; then
+      kept+=("$branch  the PRs of its set are not recorded (dev.reviewPrs)")
+      continue
+    fi
     open_prs=""
     while read -r number; do
       if ! pr_state="$(builtin cd "$project_dir" && gh pr view "$number" --json state --jq .state < /dev/null)"; then
