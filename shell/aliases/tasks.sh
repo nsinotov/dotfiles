@@ -196,10 +196,11 @@ _task_fill() {
 # _task_authors <repo> <what> <api path>... — refuse when a comment or review at
 # one of the paths (issues/<n>/comments, pulls/<n>/reviews, pulls/<n>/comments)
 # is by an author outside the repo: the agent reads them too. Among reviews and
-# review comments a login that ends in [bot] does not count. Only their
-# association, login and link are read, never their text
+# review comments an author of GitHub's type Bot does not count (the login does
+# not tell: Copilot has no [bot] in it). Only their association, type, login and
+# link are read, never their text
 _task_authors() {
-  local repo="$1" what="$2" api_path kind bots authors author login url
+  local repo="$1" what="$2" api_path kind bots authors author type login url
   shift 2
   for api_path; do
     case "$api_path" in
@@ -208,14 +209,12 @@ _task_authors() {
       *) kind="A comment" bots=false ;;
     esac
     if ! authors="$(builtin cd "$repo" && gh api "repos/{owner}/{repo}/$api_path" \
-      --paginate --jq '.[] | "\(.author_association) \(.user.login) \(.html_url)"' < /dev/null)"; then
+      --paginate --jq '.[] | "\(.author_association) \(.user.type) \(.user.login) \(.html_url)"' < /dev/null)"; then
       _wt_log_red "gh could not read the comments and reviews of $what" "Is gh signed in? See: gh auth status"
       return 1
     fi
-    while read -r author login url; do
-      case "$bots:$login" in
-        true:*'[bot]') continue ;;
-      esac
+    while read -r author type login url; do
+      [ "$bots:$type" = true:Bot ] && continue
       case "$author" in
         '' | OWNER | MEMBER | COLLABORATOR) ;;
         *)
@@ -467,11 +466,14 @@ _task_make_task() {
 # ----
 # _task_start <name> <repo> <agent> <prompt> <tmux> <review prompt> <words
 # prompt> [words...] — <project>-task. The first word that is not claude-<account>
-# or --any-author decides: the number or URL of an issue or PR starts or opens
+# or an option decides: the number or URL of an issue or PR starts or opens
 # its task (the user's own PR) or its review (somebody else's PR, or the open
-# PRs of others linked to the issue); any other words are a task in words, for
+# PRs of others that close the issue); any other words are a task in words, for
 # which the agent starts here, in the main repo, to write its issue first; its
 # prompt names claude-<account>, so that the task starts under it too.
+# Open PRs of others that only mention the issue don't tell which is wanted, so
+# nothing starts: --review takes them, and those that close it, as one review,
+# --own starts a task of one's own whatever PRs there are.
 # After a number, claude-<account> starts instead of <agent>, and one other
 # word is the language for {lang}: a code like ru or pt-BR, else English with a
 # warning. A second word of a kind creates nothing. <tmux> is empty without a
@@ -480,8 +482,8 @@ _task_start() {
   local name="$1" project_dir="$2" agent_cmd="$3" task_prompt="$4" use_tmux="$5" review_prompt="$6"
   local words_prompt="$7"
   shift 7
-  local word n arg="" text="" lang="" lang_word="" lang_given=false account="" any_author=false me="" filled
-  local usage="Usage: $name-task <issue> [<language>] [claude-<account>] [--any-author] | $name-task <task in words>"
+  local word n arg="" text="" lang="" lang_word="" lang_given=false account="" any_author=false way="" me="" filled
+  local usage="Usage: $name-task <issue> [<language>] [claude-<account>] [--review|--own] [--any-author] | $name-task <task in words>"
   for word in "$@"; do
     case "$word" in
       --any-author)
@@ -491,6 +493,17 @@ _task_start() {
         fi
         any_author=true
         continue
+        ;;
+      --review | --own)
+        # Inside a task in words it is one of the words
+        if [ -z "$text" ]; then
+          if [ -n "$way" ]; then
+            _wt_log_red "$usage" "Only one of --review and --own"
+            return 1
+          fi
+          way="$word"
+          continue
+        fi
         ;;
       claude-*)
         if [ -n "$account" ]; then
@@ -523,6 +536,10 @@ _task_start() {
   done
   if [ -z "$arg" ] && [ -z "$text" ]; then
     _wt_log_red "$usage" "Give an issue or PR (number or URL), or the task in words"
+    return 1
+  fi
+  if [ -n "$way" ] && [ -n "$text" ]; then
+    _wt_log_red "$usage" "$way goes with the number or URL of an issue"
     return 1
   fi
   if [ -n "$account" ]; then
@@ -621,6 +638,10 @@ _task_start() {
     esac
     _task_me "$project_dir" || return 1
     if [ "$by" != "$me" ]; then
+      if [ "$way" = --own ]; then
+        _wt_log_red "Pull request $n is by $by" "$issue_url" "--own goes with an issue or a PR of yours"
+        return 1
+      fi
       # Somebody else's PR: its review, which reads its reviews too
       [ "$any_author" = true ] || _task_authors "$project_dir" "$what" "pulls/$n/reviews" "pulls/$n/comments" ||
         return 1
@@ -628,6 +649,10 @@ _task_start() {
       _task_open "$name" "$project_dir" "$agent_cmd" "$use_tmux" review "$what" "$issue_url" "review-$n" "$filled" \
         _task_make_review "$project_dir" "review-$n" "$n"
       return
+    fi
+    if [ "$way" = --review ]; then
+      _wt_log_red "Pull request $n is your own" "$issue_url" "--review goes with an issue or a PR of somebody else"
+      return 1
     fi
     # The user's own PR leads into its task: the worktree of its head branch,
     # whose name is a name of a worktree, a session and a branch here
@@ -638,34 +663,63 @@ _task_start() {
         ;;
     esac
   else
-    # An open task of the issue is opened again before anything else is asked
-    _task_locate "$project_dir" "$branch" || return 1
-    if [ -z "$found" ]; then
+    # An open task of the issue is opened again before anything else is asked,
+    # unless the review is asked for by name
+    found=""
+    [ "$way" = --review ] || _task_locate "$project_dir" "$branch" || return 1
+    if [ -z "$found" ] && [ "$way" != --own ]; then
       # Open PRs of others that GitHub links to the issue (as by "closes #42"):
       # the task is being done there, so only their review starts, as one set.
-      # Only those of this repo count; the others are named
-      local linked pr_n pr_login pr_assoc pr_url first="" review_url="" elsewhere=""
+      # PRs that only mention it (a chain often does) join with --review. Only
+      # those of this repo count; the others are named. Each line:
+      # <number> closes|mentions <state> <login> <association> <url>, and first
+      # "0 older <n>" when there are more references than the 100 read
+      local linked pr_n how pr_login pr_assoc pr_url first="" review_url="" elsewhere="" mentions="" older=""
       if ! linked="$(builtin cd "$project_dir" && gh api graphql -F owner='{owner}' -F repo='{repo}' \
         -F n="$n" -f query='query($owner: String!, $repo: String!, $n: Int!) {
           repository(owner: $owner, name: $repo) { issue(number: $n) {
-            closedByPullRequestsReferences(first: 50, includeClosedPrs: false) {
-              nodes { number state url authorAssociation author { login } } } } } }' \
-        --jq '.data.repository.issue.closedByPullRequestsReferences.nodes[] | select(.state == "OPEN") |
-          "\(.number) \(.author.login) \(.authorAssociation) \(.url)"')"; then
+            closedByPullRequestsReferences(first: 50, includeClosedPrs: false) { nodes { ...pr } }
+            timelineItems(last: 100, itemTypes: [CROSS_REFERENCED_EVENT]) { filteredCount
+              nodes { ... on CrossReferencedEvent { source { ...pr } } } } } } }
+          fragment pr on PullRequest { number state url authorAssociation author { login } }' \
+        --jq 'def pr($how): "\(.number) \($how) \(.state) \(.author.login) \(.authorAssociation) \(.url)";
+          .data.repository.issue
+          | (.timelineItems | .filteredCount - (.nodes | length) | select(. > 0) | "0 older \(.)"),
+            (.closedByPullRequestsReferences.nodes[] | select(.state == "OPEN") | pr("closes")),
+            (.timelineItems.nodes[].source | select(.number) | pr("mentions"))')"; then
         _wt_log_red "gh could not read the PRs linked to issue $n" "Is gh signed in? See: gh auth status"
         return 1
       fi
-      while read -r pr_n pr_login pr_assoc pr_url; do
+      while read -r pr_n how pr_state pr_login pr_assoc pr_url; do
         [ -n "$pr_n" ] || continue
+        if [ "$how" = older ]; then
+          older="$pr_state"
+          continue
+        fi
+        # A PR that closes the issue mostly mentions it too; it is in the set already
+        case " $review_url " in *" $pr_url "*) continue ;; esac
         case "$pr_url" in
           "${issue_url%/issues/*}/pull/$pr_n") ;;
           *)
-            elsewhere="${elsewhere:+$elsewhere }$pr_url"
+            if [ "$pr_state" = OPEN ] && { [ "$how" = closes ] || [ "$way" = --review ]; }; then
+              case " $elsewhere " in *" $pr_url "*) ;; *) elsewhere="${elsewhere:+$elsewhere }$pr_url" ;; esac
+            fi
             continue
             ;;
         esac
+        if [ "$pr_state" != OPEN ]; then
+          # The first PR of a chain is merged first: its review folder stays the one of the set
+          if [ "$way" = --review ] && [ -z "$first" ] && [ -n "$(_task_worktree "$project_dir" "review-$pr_n")" ]; then
+            first="$pr_n"
+          fi
+          continue
+        fi
         _task_me "$project_dir" || return 1
         [ "$pr_login" = "$me" ] && continue
+        if [ "$how" = mentions ] && [ "$way" != --review ]; then
+          mentions="${mentions:+$mentions }$pr_url"
+          continue
+        fi
         case "$pr_assoc" in
           OWNER | MEMBER | COLLABORATOR) ;;
           *)
@@ -681,14 +735,35 @@ _task_start() {
           "pulls/$pr_n/reviews" "pulls/$pr_n/comments" || return 1
         [ -z "$first" ] && first="$pr_n"
         review_url="${review_url:+$review_url }$pr_url"
-      done <<< "$(printf '%s\n' "$linked" | sort -n)"
+      done <<< "$(printf '%s\n' "$linked" | LC_ALL=C sort -u | sort -s -n -k 1,1)"
       [ -z "$elsewhere" ] || _task_warn "PRs of other repos are linked to issue $n: $elsewhere" "They are not reviewed here"
-      if [ -n "$first" ]; then
+      if [ -n "$older" ] && { [ "$way" = --review ] || [ -z "$review_url" ]; }; then
+        _task_warn "Issue $n has $older older references that were not looked at" \
+          "A PR among them is not named here; its review starts by its own number"
+      fi
+      if [ "$way" = --review ]; then
+        if [ -z "$review_url" ]; then
+          _wt_log_red "No open PR of somebody else closes or mentions issue $n" "$issue_url" "Nothing was created"
+          return 1
+        fi
+        # The issue goes along: PRs that only mention it don't lead the agent to what is wanted
+        _task_fill "$review_prompt" "$review_url $issue_url"
+        _task_open "$name" "$project_dir" "$agent_cmd" "$use_tmux" review "Issue $n" "$review_url" \
+          "review-$first" "$filled" _task_make_review "$project_dir" "review-$first" "$first"
+        return
+      fi
+      if [ -n "$review_url" ]; then
         _task_warn "Issue $n is already being done: $review_url" "Only the review starts, no task of your own"
         _task_fill "$review_prompt" "$review_url"
         _task_open "$name" "$project_dir" "$agent_cmd" "$use_tmux" review "Pull request $first" "$review_url" \
           "review-$first" "$filled" _task_make_review "$project_dir" "review-$first" "$first"
         return
+      fi
+      if [ -n "$mentions" ]; then
+        _wt_log_red "Open PRs of others mention issue $n, but none closes it: $mentions" \
+          "To review them:             $name-task $* --review" \
+          "To start a task of your own: $name-task $* --own" "Nothing was created"
+        return 1
       fi
     fi
   fi

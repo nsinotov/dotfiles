@@ -185,9 +185,25 @@ linked() {
   for line; do printf '%s\n' "$line"; done | jq -R -s --arg n "$n" '{data: {repository: {issue: {
     closedByPullRequestsReferences: {nodes: [split("\n")[] | select(. != "") | split(" ") |
       {number: (.[0] | tonumber), author: {login: .[1]}, authorAssociation: .[2], state: .[3],
-       url: "https://github.com/\(.[4] // "acme/core")/pull/\(.[0])"}]}}}}}' > "$GH_DATA/linked-$n.json"
+       url: "https://github.com/\(.[4] // "acme/core")/pull/\(.[0])"}]},
+    timelineItems: {filteredCount: 0, nodes: []}}}}}' > "$GH_DATA/linked-$n.json"
 }
 linked none
+# mentioned <n> <older> <pr>... — the PRs that mention issue <n>, in the order of
+# the references and as linked takes them, after its linked PRs; an issue
+# mentions it too, and <older> more references are not in the answer
+mentioned() {
+  local n="$1" older="$2" line
+  shift 2
+  [ -e "$GH_DATA/linked-$n.json" ] || linked "$n"
+  for line; do printf '%s\n' "$line"; done | jq -R -s --argjson older "$older" --slurpfile all "$GH_DATA/linked-$n.json" '
+    [{source: {}}, (split("\n")[] | select(. != "") | split(" ") |
+      {source: {number: (.[0] | tonumber), author: {login: .[1]}, authorAssociation: .[2], state: .[3],
+       url: "https://github.com/\(.[4] // "acme/core")/pull/\(.[0])"}})] as $nodes
+    | $all[0] | .data.repository.issue.timelineItems = {filteredCount: (($nodes | length) + $older), nodes: $nodes}' \
+    > "$TMP/mentioned.json"
+  mv "$TMP/mentioned.json" "$GH_DATA/linked-$n.json"
+}
 
 # What my files meet in Omarchy's rc: an alias bash expands while it reads a
 # function (cd as in Omarchy, with zoxide), an editor and a late ~/.local/bin
@@ -742,16 +758,16 @@ comments() {
   local n="$1"
   shift
   jq -n --arg n "$n" '[$ARGS.positional | to_entries[] | {author_association: .value,
-    user: {login: ("user-" + (.value | ascii_downcase))},
+    user: {login: ("user-" + (.value | ascii_downcase)), type: "User"},
     html_url: "https://github.com/acme/core/issues/\($n)#issuecomment-\(.key)",
     body: "$(touch ~/title-ran)"}]' --args "$@" > "$GH_DATA/comments-$n.json"
 }
-# feedback <file> <login:association>... — comments or reviews in
-# $GH_DATA/<file>.json, each linked by its login
+# feedback <file> <login:association[:type]>... — comments or reviews in
+# $GH_DATA/<file>.json, each linked by its login; the type is User unless given
 feedback() {
   local file="$1"
   shift
-  jq -n '[$ARGS.positional[] | split(":") | {author_association: .[1], user: {login: .[0]},
+  jq -n '[$ARGS.positional[] | split(":") | {author_association: .[1], user: {login: .[0], type: (.[2] // "User")},
     html_url: ("https://github.com/acme/core/pull/1#" + .[0]), body: "$(touch ~/title-ran)"}]' \
     --args "$@" > "$GH_DATA/$file.json"
 }
@@ -776,7 +792,7 @@ grep -q 'user-contributor' "$LOG" && grep -qF 'https://github.com/acme/core/issu
 refused 17 17 "comments that gh cannot read"
 # A comment counts also when its login ends in [bot]: only reviews spare bots
 issue 51 open OWNER
-feedback comments-51 "renovate[bot]:NONE"
+feedback comments-51 "renovate[bot]:NONE:Bot"
 refused 51 51 "a comment of a bot"
 grep -qF 'https://github.com/acme/core/pull/1#renovate[bot]' "$LOG" || die "the refusal of a comment of a bot does not name it"
 refused 3 3 "a closed issue"
@@ -915,7 +931,7 @@ expected_prompt() {
 # expected_review <urls> — the default review prompt, which a prose
 # CLAUDE_TASK_PROMPT leaves as it is
 expected_review() {
-  printf 'Review the GitHub pull request %s (several are one set). Its code is here only to be read: install, build and run nothing. Tell me what it does, how it works and what is risky, and post nothing on GitHub without my approval. Talk to me in the language whose code is "", in English when it is empty.' "$1"
+  printf 'Review the GitHub pull request %s (several are one set; an issue among them says what they are for). Its code is here only to be read: install, build and run nothing. Tell me what it does, how it works and what is risky, and post nothing on GitHub without my approval. Talk to me in the language whose code is "", in English when it is empty.' "$1"
 }
 [ "$(cat "$HOME/agent")" = "$HOME/acme/acme-issue-1
 1
@@ -1226,18 +1242,23 @@ grep -qF 'https://github.com/acme/core/issues/45#issuecomment-1' "$LOG" && grep 
 head_of 45
 task_bash "acme-task 44 --any-author" > "$LOG" 2>&1 || die "acme-task 44 --any-author failed: $(cat "$LOG")"
 [ -d "$HOME/acme/acme-review-45" ] || die "acme-task 44 --any-author did not start the review of PR 45"
-# The reviews and review comments of a PR count too, also on a linked PR; a
-# login that ends in [bot] does not count; --any-author skips them all
-for n in 46 47 48; do
+# The reviews and review comments of a PR count too, also on a linked PR; an
+# author of the type Bot does not count, whatever the login; --any-author skips them all
+for n in 46 47 48 59; do
   issue "$n" open MEMBER "https://github.com/acme/core/pull/$n"
   echo '{"state": "OPEN", "headRefName": "feature-'"$n"'"}' > "$GH_DATA/pr-view-$n.json"
 done
 feedback reviews-46 alice:MEMBER stranger:NONE
 feedback pull-comments-47 alice:MEMBER stranger:CONTRIBUTOR
-feedback reviews-48 "copilot-pull-request-reviewer[bot]:NONE" alice:MEMBER
-feedback pull-comments-48 "coderabbitai[bot]:NONE"
-feedback comments-48 "renovate[bot]:NONE"
-for n in 46 47 48; do head_of "$n"; done
+feedback reviews-48 "copilot-pull-request-reviewer[bot]:NONE:Bot" alice:MEMBER
+feedback pull-comments-48 "coderabbitai[bot]:NONE:Bot" Copilot:NONE:Bot
+feedback comments-48 "renovate[bot]:NONE:Bot"
+feedback pull-comments-59 "helper[bot]:NONE"
+for n in 46 47 48 59; do head_of "$n"; done
+# A person whose login looks like that of a bot counts
+if task_bash "acme-task 59" > "$LOG" 2>&1; then die "acme-task 59 went on with a comment of a person named like a bot"; fi
+grep -qF 'https://github.com/acme/core/pull/1#helper[bot]' "$LOG" || die "the refusal of acme-task 59 does not name the person"
+[ ! -e "$HOME/acme/acme-review-59" ] || die "a refused review of PR 59 made a worktree"
 # Bots count among the comments of a PR, but not among its reviews
 if task_bash "acme-task 48" > "$LOG" 2>&1; then die "acme-task 48 went on with a comment of a bot"; fi
 grep -qF 'https://github.com/acme/core/pull/1#renovate[bot]' "$LOG" || die "the refusal of acme-task 48 does not name the comment of a bot"
@@ -1268,7 +1289,76 @@ linked 36 "37 stranger CONTRIBUTOR OPEN"
 if task_bash "acme-task 36" > "$LOG" 2>&1; then die "acme-task 36 went on for a linked PR of an outside author"; fi
 grep -q 'stranger' "$LOG" && grep -q -- --any-author "$LOG" || die "the refusal does not name the outside author and --any-author"
 [ ! -e "$HOME/acme/acme-review-37" ] && [ ! -e "$HOME/acme/acme-issue-36" ] || die "a refused linked review made a worktree"
-for n in 5 34 45 46 48; do in_bash "acme-wt-done review-$n" > "$LOG" 2>&1 || die "wt-done failed for review-$n"; done
+# PRs that only mention the issue ("Part of #60") don't tell what is wanted: nothing
+# starts, they are named with both commands. One that is closed, one of another repo
+# and the user's own don't count
+issue 60 open OWNER
+mentioned 60 0 "62 bob MEMBER OPEN" "61 alice MEMBER OPEN" "62 bob MEMBER OPEN" "63 alice MEMBER CLOSED" \
+  "9 carol MEMBER OPEN other/web" "64 ci-user OWNER OPEN"
+rm -f "$HOME/agent"
+refused "60 ru" 60 "PRs that only mention the issue"
+grep -q 'none closes it: https://github.com/acme/core/pull/61 https://github.com/acme/core/pull/62 *$' "$LOG" ||
+  die "acme-task 60 does not name the PRs that mention it, and no other: $(cat "$LOG")"
+grep -qF 'acme-task 60 ru --review' "$LOG" && grep -qF 'acme-task 60 ru --own' "$LOG" ||
+  die "acme-task 60 does not name both commands: $(cat "$LOG")"
+if grep -q 'other repos' "$LOG"; then die "acme-task 60 names a mere mention of another repo"; fi
+[ ! -e "$HOME/acme/acme-review-61" ] || die "acme-task 60 started a review nobody asked for"
+# With --review they are one set, with those that close the issue, each once, and
+# the agent gets the issue too; each is checked like a PR given by its number
+linked 60 "62 bob MEMBER OPEN"
+mentioned 60 3 "65 dan MEMBER OPEN" "62 bob MEMBER OPEN" "61 alice MEMBER OPEN" "63 alice MEMBER CLOSED" \
+  "9 carol MEMBER OPEN other/web" "64 ci-user OWNER OPEN"
+head_of 61
+feedback pull-comments-65 stranger:NONE
+if task_bash "acme-task 60 --review" > "$LOG" 2>&1; then die "acme-task 60 --review went on with an outside review comment"; fi
+grep -qF 'https://github.com/acme/core/pull/1#stranger' "$LOG" || die "the refusal of acme-task 60 --review does not name the comment: $(cat "$LOG")"
+[ ! -e "$HOME/acme/acme-review-61" ] || die "a refused review of issue 60 made a worktree"
+feedback pull-comments-65 Copilot:NONE:Bot
+task_bash "acme-task 60 --review" > "$LOG" 2>&1 || die "acme-task 60 --review failed: $(cat "$LOG")"
+grep -qF 'https://github.com/other/web/pull/9' "$LOG" || die "acme-task 60 --review does not name the PR of another repo"
+grep -q 'has 3 older references' "$LOG" || die "acme-task 60 --review does not say how many references were not read"
+no_task 60 "acme-task 60 --review"
+eventually agent_ran || die "the agent did not start for the review of issue 60"
+review_60="$(expected_review "https://github.com/acme/core/pull/61 https://github.com/acme/core/pull/62 https://github.com/acme/core/pull/65 https://github.com/acme/core/issues/60")"
+[ "$(cat "$HOME/agent")" = "$HOME/acme/acme-review-61
+1
+$review_60" ] || die "the review agent of issue 60 got: $(cat "$HOME/agent")"
+rm "$HOME/agent"
+# Again, also after the first PR was merged: the same review; and it goes before an open task of the issue
+mentioned 60 0 "65 dan MEMBER OPEN" "62 bob MEMBER OPEN" "61 alice MEMBER MERGED"
+task_bash "acme-task 60 --own" > "$LOG" 2>&1 || die "acme-task 60 --own failed: $(cat "$LOG")"
+[ -d "$HOME/acme/acme-issue-60" ] || die "acme-task 60 --own started no task"
+eventually agent_ran || die "the agent did not start for the task of issue 60"
+rm "$HOME/agent"
+task_bash "acme-task 60 --review" > "$LOG" 2>&1 || die "acme-task 60 --review failed again: $(cat "$LOG")"
+grep -q 'Review opened again' "$LOG" && grep -q 'tmux: acme-review-61' "$LOG" || die "the review of issue 60 was not opened again: $(cat "$LOG")"
+[ ! -e "$HOME/acme/acme-review-62" ] || die "the review of issue 60 moved to another folder"
+# An open task of the issue is opened again without a question
+mentioned 60 0 "61 alice MEMBER OPEN"
+task_bash "acme-task 60" > "$LOG" 2>&1 || die "acme-task 60 asks although its task is open: $(cat "$LOG")"
+grep -q 'Task opened again' "$LOG" || die "acme-task 60 did not open its task again: $(cat "$LOG")"
+in_bash "acme-wt-done issue-60" > "$LOG" 2>&1 || die "wt-done failed for issue-60"
+# An outside author of a PR that mentions the issue, as of one that closes it
+issue 66 open OWNER
+mentioned 66 0 "67 stranger CONTRIBUTOR OPEN"
+if task_bash "acme-task 66 --review" > "$LOG" 2>&1; then die "acme-task 66 --review went on for a PR of an outside author"; fi
+grep -q 'stranger (CONTRIBUTOR)' "$LOG" && [ ! -e "$HOME/acme/acme-review-67" ] || die "the PR of an outside author was not refused: $(cat "$LOG")"
+# --review without such a PR creates nothing; without it the task starts, and older references are said
+issue 68 open OWNER
+mentioned 68 5 "69 alice MEMBER CLOSED" "9 carol MEMBER OPEN other/web" "70 ci-user OWNER OPEN"
+refused "68 --review" 68 "--review without a PR of others"
+grep -q 'No open PR of somebody else' "$LOG" || die "acme-task 68 --review does not say why: $(cat "$LOG")"
+[ ! -e "$HOME/acme/acme-review-69" ] || die "acme-task 68 --review took a closed PR"
+task_bash "acme-task 68" > "$LOG" 2>&1 || die "acme-task 68 failed: $(cat "$LOG")"
+[ -d "$HOME/acme/acme-issue-68" ] && grep -q 'has 5 older references' "$LOG" || die "acme-task 68 did not start its task or hides the older references: $(cat "$LOG")"
+in_bash "acme-wt-done issue-68" > "$LOG" 2>&1 || die "wt-done failed for issue-68"
+# --own goes before a PR that closes the issue
+issue 71 open OWNER
+linked 71 "34 alice MEMBER OPEN"
+task_bash "acme-task 71 --own" > "$LOG" 2>&1 || die "acme-task 71 --own failed: $(cat "$LOG")"
+[ -d "$HOME/acme/acme-issue-71" ] || die "acme-task 71 --own started no task"
+in_bash "acme-wt-done issue-71" > "$LOG" 2>&1 || die "wt-done failed for issue-71"
+for n in 5 34 45 46 48 61; do in_bash "acme-wt-done review-$n" > "$LOG" 2>&1 || die "wt-done failed for review-$n"; done
 rm -f "$HOME/agent"
 pass "somebody else's PR, or an issue with linked open PRs of others (one set, with a warning): a review worktree from the PR's head, nothing installed or run, no upstream; not a merged PR or an outside author"
 
