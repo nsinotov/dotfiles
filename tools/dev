@@ -44,6 +44,8 @@ source "$DEV_ROOT/lib/dev/repo.sh"
 source "$DEV_ROOT/lib/dev/session.sh"
 # shellcheck source=lib/dev/github.sh
 source "$DEV_ROOT/lib/dev/github.sh"
+# shellcheck source=lib/dev/review.sh
+source "$DEV_ROOT/lib/dev/review.sh"
 # shellcheck source=lib/dev/worktree.sh
 source "$DEV_ROOT/lib/dev/worktree.sh"
 # shellcheck source=lib/dev/remove.sh

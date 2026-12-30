@@ -12,7 +12,7 @@
 
 set -euo pipefail
 
-PARTS="resolve settings new repeat ls rm keeps commits finished bare"
+PARTS="resolve settings new repeat ls rm keeps commits finished review bare"
 
 # Start from an empty environment: a setting of the real shell must not reach dev
 if [ -z "${DEV_TEST_CLEAN:-}" ]; then
@@ -341,6 +341,10 @@ part_new() {
   tmux new-session -d -s acme-foreign -c "$TOOL"
   fails 4 "was opened elsewhere" "$ACME" new foreign
   [ ! -e "$ACME.worktrees/foreign" ] && ! branch "$ACME" foreign && ! branch "$ACME" taken || die "a refusal left something"
+  mkdir "$ACME.worktrees/left"
+  tmux new-session -d -s acme-left -c "$ACME.worktrees/left"
+  rmdir "$ACME.worktrees/left"
+  fails 4 "is left of a removed worktree" "$ACME" new left
   git -C "$ACME" worktree add -q "$HOME/lost" -b lost
   rm -rf "$HOME/lost"
   fails 4 "The worktree of lost is missing" "$ACME" new lost
@@ -730,6 +734,80 @@ would-remove	review-5	$wt/review-5" "--finished --dry-run"
   touch "$GH_DATA/fail"
   fails 1 "GitHub did not answer about issue-2" "$ACME" rm --finished --yes
   pass "a yes in a terminal, or --yes, removes them and nothing else"
+}
+
+part_review() {
+  local wt="$ACME.worktrees" origin="$TMP/origins/Acme/core.git" links="CLAUDE.md up dir"
+  # A review of several PRs, marked in its worktree's own git config
+  ok "$ACME" new review-61
+  git -C "$ACME" config extensions.worktreeConfig true
+  git -C "$wt/review-61" config --worktree dev.reviewPrs "61 62"
+  for n in 61 62; do echo '{"state": "MERGED"}' > "$GH_DATA/pr-$n.json"; done
+  echo '{"state": "OPEN"}' > "$GH_DATA/pr-62.json"
+  ok "$ACME" ls
+  is "$(cut -f 2 <<< "$OUT")" "prs:61+62" "the state of a review of several"
+  ok "$ACME" ls --json
+  is "$(json '.[0].prs | tojson')" "[61,62]" "the PRs in ls --json"
+  ok "$ACME" rm --finished --yes
+  is "$OUT" "kept	review-61	one of its PRs is open" "a review of which one PR is open"
+  echo '{"state": "CLOSED"}' > "$GH_DATA/pr-62.json"
+  ok "$ACME" rm --finished --yes
+  gone "$wt/review-61" "$ACME" review-61 "a review of which no PR is open"
+  pass "a review of several PRs is finished when none is open"
+
+  # The PR has links out of its folder: absolute, by ../ and to a folder. The
+  # target is a harmless file of this test
+  mkdir "$HOME/mine"
+  echo "not for the agent" > "$HOME/mine/note"
+  git clone -q "$origin" "$TMP/fork"
+  ln -s "$HOME/mine/note" "$TMP/fork/CLAUDE.md"
+  ln -s ../../../../mine/note "$TMP/fork/up"
+  ln -s "$HOME/mine" "$TMP/fork/dir"
+  git -C "$TMP/fork" add -A
+  git -C "$TMP/fork" commit -q -m links
+  git -C "$TMP/fork" push -q origin HEAD:refs/pull/7/head
+  printf '#!/bin/sh\ntouch ~/hook-ran\n' > "$ACME/.git/hooks/post-checkout"
+  chmod +x "$ACME/.git/hooks/post-checkout"
+  # in_lib <code> — the functions of dev, as dev review will call them
+  in_lib() {
+    CODE=0
+    (cd "$ACME" && "$BASH" -c 'source "$0" help > /dev/null; dev_load; dev_environment; dev_repo; '"$1" "$REPO/tools/dev") \
+      > "$TMP/out" 2> "$TMP/err" < /dev/null || CODE=$?
+    OUT="$(cat "$TMP/out")" ERR="$(cat "$TMP/err")"
+    [ "$CODE" = 0 ] || die "$1 failed"
+  }
+  texts() {
+    for n in $links; do
+      [ -f "$wt/review-7/$n" ] && [ ! -L "$wt/review-7/$n" ] || die "$1: $n is a link"
+    done
+    is "$(cat "$wt/review-7/CLAUDE.md")" "$HOME/mine/note" "$1: the text of a link"
+    is "$(git -C "$wt/review-7" status --porcelain)" "" "$1: git status"
+  }
+  in_lib 'dev_locate review-7; dev_review_make 7 review-7'
+  texts "a new review"
+  git -C "$wt/review-7" checkout -q --detach HEAD~1
+  git -C "$wt/review-7" checkout -q review-7
+  texts "after a checkout by somebody else"
+  [ ! -e "$HOME/hook-ran" ] || die "a git hook ran in the review"
+  is "$(git -C "$ACME" config core.symlinks || echo unset)" "$(git -C "$TOOL" config core.symlinks || echo unset)" "core.symlinks of the main repo"
+  # One from before: its links are live, and become text when they are as the PR has them
+  live() {
+    git -C "$wt/review-7" config --worktree --unset core.symlinks
+    rm "$wt/review-7/CLAUDE.md" "$wt/review-7/up" "$wt/review-7/dir"
+    git -C "$wt/review-7" checkout -q -- .
+    [ -L "$wt/review-7/CLAUDE.md" ] || die "no live link, so this proves nothing"
+  }
+  live
+  in_lib 'dev_locate review-7; dev_review_config "$DEV_WT"'
+  texts "a review from before"
+  [ -z "$ERR" ] || die "a clean review gives a message"
+  live
+  ln -sf "$HOME/mine" "$wt/review-7/up"
+  in_lib 'dev_locate review-7; dev_review_config "$DEV_WT"'
+  case "$ERR" in *"stay links: up"*) ;; *) die "a changed link is not named" ;; esac
+  [ -L "$wt/review-7/up" ] && [ ! -L "$wt/review-7/CLAUDE.md" ] || die "a changed link was replaced, or another one left"
+  is "$(cat "$HOME/mine/note")" "not for the agent" "the target of the links"
+  pass "links of a PR are text files, now and later; git hooks are off"
 }
 
 part_bare() {

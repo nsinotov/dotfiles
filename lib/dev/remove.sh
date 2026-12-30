@@ -285,13 +285,13 @@ dev_rm_all() {
 
 # ----
 # dev_finished — the worktrees of finished work: a task (issue-<n>) whose commits
-# are in a merged PR, and a review (review-<n>) whose PR is merged or closed.
+# are in a merged PR, and a review (review-<n>) of which no PR is open.
 # Only those named as dev names them: others may be there for another reason.
 # Sets FINISHED (branches) and KEPT_BY (their commits), and prints the lines of
 # the kept ones. Everything is asked before anything is removed, and a GitHub
 # that does not answer stops it all
 dev_finished() {
-  local list branch lock path tip state number
+  local list branch lock path tip number
   FINISHED=() KEPT_BY=()
   list="$(dev_records)" || dev_die 1 "Cannot list the worktrees of the main repo" "$DEV_MAIN"
   while IFS=$'\t' read -r branch lock path; do
@@ -325,15 +325,20 @@ dev_finished() {
         esac
         ;;
       *)
-        state="$(dev_gh pr view "$number" --json state --jq .state)" || {
-          DEV_RM_ARG=""
-          dev_die 1 "GitHub did not answer about pull request $number" "Nothing was removed"
-        }
-        case "$state" in
-          MERGED | CLOSED) ;;
-          *)
-            dev_rm_result kept "its PR is open"
+        dev_review_ended "$path" "$branch"
+        case $? in
+          0) ;;
+          1)
+            if [ "$(dev_review_prs "$path" "$branch" | wc -l)" -gt 1 ]; then
+              dev_rm_result kept "one of its PRs is open"
+            else
+              dev_rm_result kept "its PR is open"
+            fi
             continue
+            ;;
+          *)
+            DEV_RM_ARG=""
+            dev_die 1 "GitHub did not answer about the PRs of $branch" "Nothing was removed"
             ;;
         esac
         ;;

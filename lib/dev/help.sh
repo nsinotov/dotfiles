@@ -53,14 +53,14 @@ Usage: dev ls [--all | -R <repo>] [--json]
 
 List the worktrees, a line each with tabs between: branch, state, path, tmux session.
 The state is clean, or a list of: uncommitted, unpushed:<commits>, detached, locked,
-missing (the folder is gone), setup-unfinished. Origin is not asked: unpushed
+missing (the folder is gone), setup-unfinished, prs:<n>+<n> (a review of several). Origin is not asked: unpushed
 counts what the last fetch did not see there.
 
   --all  Every known repository with its main checkout: the projects of config.sh, and the
          repositories directly in their folders (PROJECT_<N>_DIR)
 
 JSON: [{repo, project, settings, kind (main|worktree), branch, path, session,
-        uncommitted, unpushed, locked, missing, setup_finished}]
+        uncommitted, unpushed, locked, missing, setup_finished, prs}]
 
 Examples:
   dev ls
@@ -81,7 +81,7 @@ WT_STOP of config.sh run first, and their failure refuses too.
 
   --force     Lose uncommitted files, unpushed commits and .task/. Only the user decides this
   --finished  Every issue-<n> whose commits are in a merged PR, and every review-<n>
-              whose PR is merged or closed. It asks; without a terminal it needs --yes
+              of which no PR is open any more. It asks; without a terminal it needs --yes
   --dry-run   Check and list, remove nothing
 
 A line for each, tabs between: status, name, path or reason. The statuses: removed,

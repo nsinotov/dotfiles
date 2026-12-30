@@ -101,32 +101,46 @@ dev_setup() {
 }
 
 # ----
-# dev_make <branch> [<from>] — the worktree of the branch, ready to work in, with
-# its tmux session; one that is there already is finished and used. Needs the
-# lock of the branch. Sets DEV_WT, DEV_CREATED, DEV_FROM, DEV_INSTALL and DEV_SESSION
-dev_make() {
-  local branch="$1" from="${2:-}" marker other track="" known=false
-  marker="$(dev_state setup "$branch")"
-  DEV_CREATED=false DEV_FROM="" DEV_INSTALL=none DEV_SESSION=""
-  [ "$(git -C "$DEV_MAIN" symbolic-ref -q --short HEAD)" != "$branch" ] ||
-    dev_die 4 "$branch is checked out in the main repo" "$DEV_MAIN" "Nothing was created"
-  if dev_record branch "$branch"; then
-    known=true
+# dev_locate <branch> — set DEV_WT to the worktree of the branch, or to the place
+# of a new one, DEV_KNOWN to whether it is there, and DEV_SESSION to its tmux
+# session, empty without one. Whatever is in the way of a new one is refused
+# here, before anything is made. Needs the lock of the branch
+dev_locate() {
+  local name other
+  DEV_KNOWN=false DEV_SESSION=""
+  [ "$(git -C "$DEV_MAIN" symbolic-ref -q --short HEAD)" != "$1" ] ||
+    dev_die 4 "$1 is checked out in the main repo" "$DEV_MAIN" "Nothing was created"
+  if dev_record branch "$1"; then
+    DEV_KNOWN=true
     DEV_WT="$REC_PATH"
-    [ -d "$DEV_WT" ] || dev_die 4 "The worktree of $branch is missing" "$DEV_WT" \
+    [ -d "$DEV_WT" ] || dev_die 4 "The worktree of $1 is missing" "$DEV_WT" \
       "Let git forget it first: git -C $(dev_quote "$DEV_MAIN") worktree prune"
   else
-    DEV_WT="$(dev_target "$branch")"
-    [ ! -e "$DEV_WT" ] || dev_die 4 "$DEV_WT exists, but it is not the worktree of $branch" "Nothing was created"
+    DEV_WT="$(dev_target "$1")"
+    [ ! -e "$DEV_WT" ] || dev_die 4 "$DEV_WT exists, but it is not the worktree of $1" "Nothing was created"
   fi
-  if dev_tmux_on; then
-    DEV_SESSION="$(dev_session_of "$DEV_WT" "$(dev_session_name "$branch")")"
-    if [ -z "$DEV_SESSION" ]; then
-      other="$(dev_session_elsewhere "$(dev_session_name "$branch")" "$DEV_WT")"
-      [ -z "$other" ] || dev_die 4 "The tmux session $(dev_session_name "$branch") was opened elsewhere" "$other" "Nothing was created"
-    fi
+  dev_tmux_on || return 0
+  name="$(dev_session_name "$1")"
+  DEV_SESSION="$(dev_session_of "$DEV_WT" "$name")"
+  if [ "$DEV_KNOWN" = false ] && [ -n "$DEV_SESSION" ]; then
+    # Its shells are in a folder that was deleted, and something may still run there
+    dev_die 4 "The tmux session $DEV_SESSION is left of a removed worktree of $1" \
+      "Close it first: tmux kill-session -t $(dev_quote "=$DEV_SESSION")" "Nothing was created"
+  elif [ -z "$DEV_SESSION" ]; then
+    other="$(dev_session_elsewhere "$name" "$DEV_WT")"
+    [ -z "$other" ] || dev_die 4 "The tmux session $name was opened elsewhere" "$other" "Nothing was created"
   fi
-  if [ "$known" = true ]; then
+}
+
+# ----
+# dev_make <branch> [<from>] — after dev_locate: the worktree of the branch, ready
+# to work in, with its tmux session; one that is there already is finished and
+# used. Sets DEV_CREATED, DEV_FROM and DEV_INSTALL
+dev_make() {
+  local branch="$1" from="${2:-}" marker track=""
+  marker="$(dev_state setup "$branch")"
+  DEV_CREATED=false DEV_FROM="" DEV_INSTALL=none
+  if [ "$DEV_KNOWN" = true ]; then
     [ -z "$from" ] || dev_say "The worktree of $branch is there already, so --from $from does nothing"
     if [ -e "$marker" ]; then
       dev_say "The setup of this worktree was not finished; it is done again" "$DEV_WT"
@@ -181,6 +195,7 @@ dev_cmd_new() {
   git check-ref-format "refs/heads/$branch" && [ "${branch#-}" = "$branch" ] || dev_usage "Not a branch name: $branch"
   dev_repo "$OPT_repo"
   dev_lock "$branch"
+  dev_locate "$branch"
   dev_make "$branch" "$OPT_from"
   if [ "$OPT_json" = true ]; then
     jq -n --arg repo "$DEV_MAIN" --arg project "$S_NAME" --arg branch "$branch" --arg path "$DEV_WT" \
@@ -198,7 +213,7 @@ dev_cmd_new() {
 # dev_ls_line <kind> <branch> <lock> <path> — one worktree of dev ls. Nothing is
 # asked from origin: "unpushed" counts what the last fetch did not see there
 dev_ls_line() {
-  local kind="$1" branch="$2" path="$4" state="" dirty=null unpushed=null locked=false missing=false setup=true session
+  local kind="$1" branch="$2" path="$4" state="" dirty=null unpushed=null locked=false missing=false setup=true session prs=""
   [ "$branch" != - ] || branch=""
   session="$(dev_session_of "$path" "$(dev_session_name "$branch")")"
   [ -n "$branch" ] || state="$state,detached"
@@ -213,16 +228,23 @@ dev_ls_line() {
       case "$unpushed" in 0 | null) ;; *) state="$state,unpushed:$unpushed" ;; esac
     fi
   fi
+  case "$branch" in
+    review-*[!0-9]* | review-) ;;
+    review-*)
+      prs="$(dev_review_prs "$path" "$branch" | xargs)"
+      case "$prs" in *" "*) state="$state,prs:${prs// /+}" ;; esac
+      ;;
+  esac
   if [ -n "$branch" ] && [ -e "$(dev_state setup "$branch")" ]; then setup=false state="$state,setup-unfinished"; fi
   state="${state#,}"
   if [ "$OPT_json" = true ]; then
     jq -cn --arg repo "$DEV_MAIN" --arg project "$S_NAME" --arg settings "$S_SOURCE" --arg kind "$kind" \
       --arg branch "$branch" --arg path "$path" --arg session "$session" --argjson dirty "$dirty" \
-      --argjson unpushed "$unpushed" --argjson locked "$locked" --argjson missing "$missing" --argjson setup "$setup" '
+      --argjson unpushed "$unpushed" --argjson locked "$locked" --argjson missing "$missing" --argjson setup "$setup" --arg prs "$prs" '
       def value: if . == "" then null else . end;
       {repo: $repo, project: ($project | value), settings: $settings, kind: $kind, branch: ($branch | value),
         path: $path, session: ($session | value), uncommitted: $dirty, unpushed: $unpushed, locked: $locked,
-        missing: $missing, setup_finished: $setup}'
+        missing: $missing, setup_finished: $setup, prs: ($prs | split(" ") | map(tonumber))}'
   else
     [ "$kind" != main ] || printf '%s\t%s\n' "$DEV_MAIN" "($S_SOURCE)"
     printf '%s\t%s\t%s\t%s\n' "${branch:--}" "${state:-clean}" "$path" "${session:--}"
