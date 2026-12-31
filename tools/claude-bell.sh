@@ -1,5 +1,6 @@
 #!/bin/sh
-# Claude Code hook: ring the terminal bell when Claude needs you.
+# Claude Code hook: ring the terminal bell when Claude needs you, or send a system
+# notification from a background session that dev started.
 # install.sh registers this script as a Stop and a Notification hook in each
 # Claude account's settings.json (CLAUDE_BELL=false opts out).
 # Inside tmux the bell marks the window, and the status bar lists the sessions
@@ -12,10 +13,46 @@
 #     idle a minute later, e.g. because a dev server never finishes.
 # Without jq it cannot tell these apart and rings every time.
 #
+# A background session has no terminal, so nobody would hear the bell. One that dev
+# started (lib/dev/background.sh) sends a notification at the same moments, with the
+# project and the task and never what Claude says; not while its conversation is open.
+#
 # A hook has no terminal of its own: it returns the sequence, and Claude Code
 # writes it to its terminal (https://code.claude.com/docs/en/hooks).
 
+# The note of dev for this session holds its id in the second line and its title in the
+# last one. Prints the title; nothing for a session that is not dev's
+title() {
+  dir="$(cd "${CLAUDE_PROJECT_DIR:-.}" 2> /dev/null && cd "$(git rev-parse --git-common-dir 2> /dev/null)" 2> /dev/null && pwd)" || return 0
+  for note in "$dir"/dev/agent-*; do
+    [ -f "$note" ] && [ "$(sed -n 2p "$note")" = "$1" ] || continue
+    sed -n '$p' "$note"
+    return 0
+  done
+}
+
+# tell <text> — the notification of a background session of dev
+tell() {
+  job="${CLAUDE_JOB_DIR##*/}"
+  title="$(title "$job")"
+  [ -n "$title" ] || return 0
+  # Claude does not say in the hook whether somebody looks at the session. One opened
+  # from Claude's own list is not seen here
+  ! ps -A -o args= | WORDS="attach $job" awk 'index($0, ENVIRON["WORDS"]) { hit = 1 } END { exit !hit }' || return 0
+  if [ "$(uname)" = Darwin ]; then
+    osascript -e 'on run argv' -e 'display notification (item 2 of argv) with title (item 1 of argv)' -e 'end run' "$title" "$1"
+  else
+    notify-send "$title" "$1"
+  fi > /dev/null 2>&1
+}
+
 ring() {
+  if [ -n "${CLAUDE_JOB_DIR:-}" ]; then
+    case "${event:-}:${type:-}" in
+      Stop:* | *:idle_prompt | *:agent_completed) tell "The agent has ended its turn" ;;
+      *) tell "The agent waits for your answer" ;;
+    esac
+  fi
   printf '%s' '{"terminalSequence":"\u0007"}'
   exit 0
 }
