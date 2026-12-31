@@ -313,7 +313,7 @@ cd "$HOME"
 offered() {
   zsh -i -c 'compadd() { shift; print -r -- "$@"; }; words=("$@"); CURRENT=$#; _dev_complete_zsh' _ "$@" 2>/dev/null | xargs
 }
-[ "$(offered dev r)" = "review run" ] || die "completion of dev r: $(offered dev r)"
+[ "$(offered dev r)" = "review resume run" ] || die "completion of dev r: $(offered dev r)"
 [ "$(offered dev worktree rm -C "$wt_root/acme-core" '')" = "feature/login other" ] ||
   die "completion of dev worktree rm: $(offered dev worktree rm -C "$wt_root/acme-core" '')"
 echo work > "$wt_root/elsewhere/notes"
