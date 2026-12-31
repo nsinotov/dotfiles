@@ -6,7 +6,7 @@
 # stand-in for gh; no installer, no network. Needs git, tmux, jq,
 # lsof and perl. Only in a container (test/dev.Dockerfile) or in CI, as it ends processes.
 #
-#   test/dev.sh            every part, side by side
+#   test/dev.sh            every part, side by side; each is printed when it ends
 #   test/dev.sh <part>...  only these; see PARTS
 
 # shellcheck disable=SC2016,SC2088  # code for other shells; "~" in messages is display text
@@ -23,7 +23,7 @@ if [ ! -e /.dockerenv ] && [ "${GITHUB_ACTIONS:-}:${RUNNER_ENVIRONMENT:-}" != tr
   exit 1
 fi
 
-PARTS="resolve settings new repeat ls rm keeps commits finished review task agent sets plain tab words bare run servers keyboard losses panes stops cutoff typed silent json"
+PARTS="resolve settings new repeat ls rm keeps commits finished review task agent sets plain tab words bare run servers keyboard losses panes stops cutoff typed silent json background refused again pausing restart putaway starting"
 
 # Start from an empty environment: a setting of the real shell must not reach dev
 if [ -z "${DEV_TEST_CLEAN:-}" ]; then
@@ -37,18 +37,37 @@ if [ $# -ne 1 ]; then
   [ $# -gt 0 ] || set -- $PARTS
   logs="$(mktemp -d)"
   trap 'rm -rf "$logs"' EXIT
-  pids="" failed=0
   for part in "$@"; do
-    "$BASH" "$0" "$part" > "$logs/$part" 2>&1 &
-    pids="$pids $!"
+    (
+      code=0
+      "$BASH" "$0" "$part" > "$logs/$part" 2>&1 || code=$?
+      echo "$code" > "$logs/$part.new" && mv "$logs/$part.new" "$logs/$part.code"
+    ) &
   done
-  for pid in $pids; do
-    wait "$pid" || failed=1
-    cat "$logs/$1"
-    shift
+  # Each is printed when it ends. Those that still run are named every minute: when CI
+  # gives up, it ends all without a word
+  left="$*" failed="" named=0 SECONDS=0
+  while [ -n "$left" ]; do
+    running=""
+    for part in $left; do
+      if [ ! -e "$logs/$part.code" ]; then
+        running="$running $part"
+        continue
+      fi
+      cat "$logs/$part"
+      echo "  $part ended after $SECONDS s"
+      [ "$(cat "$logs/$part.code")" = 0 ] || failed="$failed $part"
+    done
+    left="$running"
+    if [ $((SECONDS - named)) -ge 60 ]; then
+      named=$SECONDS
+      for part in $left; do echo "  $part still runs after $SECONDS s, after: $(grep '✓' "$logs/$part" | tail -n 1)"; done
+    fi
+    sleep 0.5
   done
-  [ $failed = 0 ] || printf '\033[1;31m✗ a part of test/dev.sh failed\033[0m\n' >&2
-  exit $failed
+  [ -z "$failed" ] || printf '\033[1;31m✗ parts of test/dev.sh that failed:%s\033[0m\n' "$failed" >&2
+  [ -z "$failed" ]
+  exit
 fi
 
 PART="$1"
@@ -209,7 +228,7 @@ my $file = "$ENV{HOME}/agents/$$";
 open(my $out, '>', "$file.new"); print $out join("\n", $0 =~ /([^\/]*)$/, getcwd(), @ARGV), "\n"; close $out;
 rename "$file.new", $file;
 exit if -e "$ENV{HOME}/agent-ends";
-$SIG{INT} = sub { exit }; sleep 60;
+$SIG{INT} = sub { exit }; sleep 300;
 AGENT
 chmod +x "$HOME/bin/claude"
 ln -s claude "$HOME/bin/claude-work"
@@ -523,7 +542,7 @@ part_repeat() {
   sed -i.bak 's/^PROJECT_1_WT_INSTALL=.*/PROJECT_1_WT_INSTALL="touch ~\/installing; sleep 30"/' "$CONFIG"
   (cd "$ACME" && exec dev worktree new cut > /dev/null 2>&1 < /dev/null) &
   pid=$!
-  for i in $(seq 50); do [ ! -e "$HOME/installing" ] || break; sleep 0.1; done
+  for i in $(seq 300); do [ ! -e "$HOME/installing" ] || break; sleep 0.1; done
   [ -e "$HOME/installing" ] || die "the install did not start"
   kill -9 "$pid"
   wait "$pid" 2> /dev/null || true
@@ -858,11 +877,13 @@ would-remove	review-5	$wt/review-5" "--finished --dry-run"
     rm -f "$HOME/code"
     pane="$(tmux new-session -d -P -F '#{pane_id}' -s asks -c "$ACME" -e "PATH=$PATH" -e "GH_DATA=$GH_DATA" \
       'dev worktree rm --finished; echo $? > ~/code')"
-    for n in $(seq 50); do [[ "$(tmux capture-pane -p -t "$pane")" != *'[y/N]'* ]] || break; sleep 0.1; done
+    for n in $(seq 300); do [[ "$(tmux capture-pane -p -t "$pane")" != *'[y/N]'* ]] || break; sleep 0.1; done
+    OUT="$(tmux capture-pane -p -J -t "$pane")"
     tmux send-keys -t "$pane" "$1" Enter
-    for n in $(seq 100); do [ ! -s "$HOME/code" ] || break; sleep 0.1; done
+    for n in $(seq 300); do [ ! -s "$HOME/code" ] || break; sleep 0.1; done
   }
   answer n
+  case "$OUT" in *"their .task/, tmux and background sessions and local branch: "*) ;; *) die "the question does not name all that goes" ;; esac
   is "$(cat "$HOME/code")" 4 "a no"
   stays "$wt/issue-1" "$ACME" issue-1 "a no"
   answer y
@@ -959,7 +980,7 @@ agent_got() { cat "$HOME/agents/$(ls -t "$HOME/agents" | head -n 1)"; }
 end_agent() {
   local n
   tmux send-keys -t "=$1:=agent" C-c
-  for n in $(seq 50); do
+  for n in $(seq 300); do
     # /bin/sh is bash on macOS
     case "$(tmux display-message -p -t "=$1:=agent" '#{pane_current_command}')" in sh | bash) return 0 ;; esac
     sleep 0.1
@@ -1108,7 +1129,7 @@ TMUX
   in_window() {
     rm -f "$HOME/code"
     pane="$(tmux new-window -d -P -F '#{pane_id}' -t =user: -c "$TOOL" "PATH='$PATH' GH_DATA='$GH_DATA' SHELL='$BASH'; export PATH GH_DATA SHELL; $1; echo \$? > ~/code; sleep 30")"
-    for n in $(seq 100); do [ ! -s "$HOME/code" ] || break; sleep 0.1; done
+    for n in $(seq 300); do [ ! -s "$HOME/code" ] || break; sleep 0.1; done
     CODE="$(cat "$HOME/code")" OUT="$(tmux capture-pane -p -t "$pane")" ERR=""
   }
   in_window 'dev task 8'
@@ -1279,8 +1300,8 @@ part_tab() {
   echo 'PROJECT_1_TEST=true' >> "$CONFIG"
   ok "$ACME" worktree new feature/a
   ok "$TOOL" worktree new other
-  offers "task review worktree wt run stop help" ""
-  offers "review run" r
+  offers "task review open pause resume worktree wt run stop help" ""
+  offers "review resume run" r
   offers "worktree wt" w
   offers "new ls rm" worktree ""
   offers "rm" wt r
@@ -1289,9 +1310,14 @@ part_tab() {
   offers "other" worktree rm -C "$TOOL" ""
   offers "other" -C "$TOOL" worktree rm ""
   offers "new ls rm" help worktree ""
-  offers "task review worktree run stop" help ""
+  offers "task review open pause resume worktree run stop" help ""
   offers "claude claude-work" task 42 --agent c
-  offers "--lang --agent --any-author --new --json --help" task --
+  offers "--lang --agent --any-author --new --background --tmux --json --help" task --
+  offers "--all" pause --a
+  offers "feature/a" open ""
+  offers "" pause "" # none has a background session
+  mkdir -p "$ACME/.git/dev" && : > "$ACME/.git/dev/agent-feature%a"
+  offers "feature/a" resume ""
   offers "-C" task -C
   offers "--finished --force" worktree rm --f
   offers "test" run ""
@@ -1372,7 +1398,7 @@ part_words() {
     : > "$GH_DATA/calls"
     printf 'export PATH=%q GH_DATA=%q SHELL=%q\n%q%s\necho $? > ~/code\nsleep 30\n' "$PATH" "$GH_DATA" "$BASH" "${DEV:-dev}" "$line" > "$TMP/window.sh"
     pane="$(tmux new-window -d -P -F '#{pane_id}' -t =user: -c "$ACME" "$BASH" "$TMP/window.sh")"
-    for n in $(seq 100); do [ ! -s "$HOME/code" ] || break; sleep 0.1; done
+    for n in $(seq 300); do [ ! -s "$HOME/code" ] || break; sleep 0.1; done
     CODE="$(cat "$HOME/code")" OUT="$(tmux capture-pane -p -t "$pane")" ERR=""
     is "$CODE:$(agents)" 0:1 "$* in a terminal"
   }
@@ -1551,23 +1577,24 @@ part_servers() {
   local port api a="$ACME.worktrees/a" b="$ACME.worktrees/b" pid other parent helper dev how n code
   local sibling stranger strangers_child
   command -v lsof > /dev/null || [ -x /usr/sbin/lsof ] || die "this part needs lsof"
-  # serve <port> [stubborn|again|asks] — listen there for a minute at the most. A
-  # stubborn one ignores TERM; "again" hands the port to a new process when it gets
-  # one; "asks" calls dev stop --force, as an agent under a web terminal may
+  # serve <port> [stubborn|again|asks] — listen there for five minutes at the most, as a
+  # slow machine needs more than one for the checks of a server. A stubborn one ignores
+  # TERM; "again" hands the port to a new process when it gets one; "asks" calls
+  # dev stop --force, as an agent under a web terminal may
   cat > "$HOME/bin/serve" << 'SERVE'
 #!/usr/bin/env perl
 use IO::Socket::INET;
 my $how = $ARGV[1] // '';
 $SIG{TERM} = 'IGNORE' if $how eq 'stubborn';
-$SIG{TERM} = sub { exit if fork; alarm 60 } if $how eq 'again';
+$SIG{TERM} = sub { exit if fork; alarm 300 } if $how eq 'again';
 my $s = IO::Socket::INET->new(Listen => 5, LocalAddr => '127.0.0.1', LocalPort => $ARGV[0], ReuseAddr => 1) or die "port $ARGV[0]: $!\n";
 if ($ARGV[0] == 0) { print $s->sockport, "\n"; exit }
-alarm 60;
+alarm 300;
 system('dev stop --force > ~/asks.out 2>&1; echo $? > ~/asks.code') if $how eq 'asks';
 while (1) { my $c = $s->accept; close $c if $c }
 SERVE
   # family <port> — a server under a parent, with a helper that has no port
-  printf '%s\n' '#!/bin/sh' 'serve "$1" &' 'sleep 60 &' 'echo $! > ~/helper' 'wait' > "$HOME/bin/family"
+  printf '%s\n' '#!/bin/sh' 'serve "$1" &' 'sleep 300 &' 'echo $! > ~/helper' 'wait' > "$HOME/bin/family"
   # apart <command> — in a process group of its own
   printf '%s\n' '#!/usr/bin/env perl' 'setpgrp(0, 0); exec @ARGV' > "$HOME/bin/apart"
   # leaver <port> — a server that leaves the group of its parent
@@ -1590,7 +1617,7 @@ FOLLOWER
   ok "$ACME" worktree new b
   listener() { lsof -nP -t -i "TCP:$1" -sTCP:LISTEN 2> /dev/null || true; }
   up() { # <port> [<not this pid>] — wait for a listener
-    for n in $(seq 50); do
+    for n in $(seq 300); do
       pid="$(listener "$1")"
       [ -z "$pid" ] || [ "$pid" = "${2:-}" ] || return 0
       sleep 0.1
@@ -1667,7 +1694,7 @@ failed" "a group that is no longer proven"
 
   # A note without a start time, as of a server that failed at once, is nobody's: its
   # number may lead a group again whose first process has ended
-  apart sh -c 'sleep 60 & echo $! > ~/left' &
+  apart sh -c 'sleep 300 & echo $! > ~/left' &
   other=$!
   wait "$other"
   in_lib "dev_process $other || echo none"
@@ -1749,7 +1776,7 @@ failed" "a group that is no longer proven"
   # The listener is what this dev runs under
   serve_in "$a" "$api" asks
   other=$!
-  for n in $(seq 100); do [ ! -s "$HOME/asks.code" ] || break; sleep 0.1; done
+  for n in $(seq 300); do [ ! -s "$HOME/asks.code" ] || break; sleep 0.1; done
   is "$(cat "$HOME/asks.code")" 1 "dev stop --force under the listener"
   grep -q "Process $other is not ended" "$HOME/asks.out" || die "it says: $(cat "$HOME/asks.out")"
   lives "$other" "the listener that dev runs under"
@@ -1819,7 +1846,7 @@ failed" "a group that is no longer proven"
   pass "signals, a server that ignores them, and a second dev run"
 
   # A note whose number went to somebody else, who leads a group too
-  apart sleep 60 &
+  apart sleep 300 &
   other=$!
   dev_in "$a" run api
   up "$api"
@@ -1895,7 +1922,7 @@ part_keyboard() {
   pane="$(tmux display-message -p -t =user: '#{pane_id}')"
   shell="$(tmux display-message -p -t "$pane" '#{pane_pid}')"
   await() { # <file> <what>
-    for n in $(seq 50); do [ ! -s "$1" ] || return 0; sleep 0.1; done
+    for n in $(seq 300); do [ ! -s "$1" ] || return 0; sleep 0.1; done
     die "$2: $(tmux capture-pane -p -t "$pane")"
   }
   tmux send-keys -t "$pane" 'dev run app' Enter
@@ -1979,7 +2006,7 @@ part_losses() {
   printf '#!/bin/sh\ntrap "echo late > late; exit" HUP\ntouch ~/waits\nwhile :; do sleep 0.1; done\n' > "$HOME/bin/writer"
   chmod +x "$HOME/bin/writer"
   tmux respawn-pane -k -t =acme-stopped:=agent "cd '$wt/stopped' && exec '$HOME/bin/writer'"
-  for n in $(seq 50); do [ ! -e "$HOME/waits" ] || break; sleep 0.1; done
+  for n in $(seq 300); do [ ! -e "$HOME/waits" ] || break; sleep 0.1; done
   # The end of the session is not awaited by tmux, so rm of the worktree is held until it came
   printf '#!/bin/sh\n"%s" "$@"; code=$?\ncase "$1" in kill-session) for n in 1 2 3 4 5 6 7 8 9; do [ -e "%s" ] || sleep 0.1; done ;; esac\nexit $code\n' \
     "$(command -v tmux)" "$wt/stopped/late" > "$TMP/gh/tmux"
@@ -2030,14 +2057,14 @@ part_panes() {
   # Panes after its own in the list of tmux
   tmux new-session -d -s zzz -c "$TOOL"
   for n in 1 2 3; do tmux new-window -d -t =zzz: -c "$TOOL"; done
-  tmux respawn-pane -k -t =acme-one:=agent 'exec sleep 60'
+  tmux respawn-pane -k -t =acme-one:=agent 'exec sleep 300'
   sleep 0.3
   ok "$ACME" worktree rm one --dry-run --json
   is "$(json '.[0] | [.sessions, .others] | tojson')" '[["acme-one"],["general"]]' "what goes and what stays"
   case "$ERR" in *"Would close the tmux session acme-one, in which there runs: sleep"*"staying: tmux session general"*) ;; *) die "the sessions are not named" ;; esac
   session acme-one || die "--dry-run closed a session"
   # A program of somebody else in the folder
-  tmux respawn-pane -k -t =general:0 "cd '$wt/one' && exec sleep 60"
+  tmux respawn-pane -k -t =general:0 "cd '$wt/one' && exec sleep 300"
   sleep 0.3
   fails 4 "not the worktree's own: sleep in general" "$ACME" worktree rm one
   stays "$wt/one" "$ACME" one "a program in another session"
@@ -2093,12 +2120,12 @@ part_stops() {
   printf '%s\n' '#!/usr/bin/env perl' 'use IO::Socket::INET;' \
     'my $s = IO::Socket::INET->new(Listen => 5, LocalAddr => "127.0.0.1", LocalPort => 0) or die;' \
     'open(my $f, ">", "$ENV{HOME}/port.new"); print $f $s->sockport, " $$\n"; close $f; rename "$ENV{HOME}/port.new", "$ENV{HOME}/port";' \
-    'alarm 60; while (1) { my $c = $s->accept }' > "$HOME/bin/server"
+    'alarm 300; while (1) { my $c = $s->accept }' > "$HOME/bin/server"
   chmod +x "$HOME/bin/server"
   echo 'PROJECT_1_APP=server' >> "$CONFIG"
   ok "$ACME" worktree new app
   (cd "$wt/app" && exec dev run app > /dev/null 2>&1 < /dev/null) &
-  for n in $(seq 50); do [ ! -e "$HOME/port" ] || break; sleep 0.1; done
+  for n in $(seq 300); do [ ! -e "$HOME/port" ] || break; sleep 0.1; done
   read -r port pid < "$HOME/port"
   ok "$ACME" worktree rm app --dry-run
   case "$ERR" in *"app that dev run started runs there"*"$pid"*) ;; *) die "--dry-run does not name the server" ;; esac
@@ -2259,11 +2286,11 @@ part_typed() {
   end_agent tool-issue-8
   sleep 0.5
   tmux send-keys -t "=tool-issue-8:=agent" 'pwd > ~/where' Enter
-  for n in $(seq 30); do [ ! -s "$HOME/where" ] || break; sleep 0.1; done
+  for n in $(seq 300); do [ ! -s "$HOME/where" ] || break; sleep 0.1; done
   is "$(cat "$HOME/where" 2> /dev/null)" "$wt" "the shell after the agent"
   # One with a job behind it is kept, as another window
   tmux send-keys -t "=tool-issue-8:=agent" 'sleep 50 & echo $! > ~/job' Enter
-  for n in $(seq 30); do [ ! -s "$HOME/job" ] || break; sleep 0.1; done
+  for n in $(seq 300); do [ ! -s "$HOME/job" ] || break; sleep 0.1; done
   job="$(cat "$HOME/job")"
   ok "$TOOL" task 8 --json
   is "$(json .agent):$(agents)" started:3 "the agent next to a shell with a job"
@@ -2310,7 +2337,7 @@ part_silent() {
   origin_is() {
     rm -f "$HOME/port"
     httpd "$1" &
-    for _ in $(seq 50); do [ ! -s "$HOME/port" ] || break; sleep 0.1; done
+    for _ in $(seq 300); do [ ! -s "$HOME/port" ] || break; sleep 0.1; done
     port="$(cat "$HOME/port")"
     git -C "$TOOL" remote set-url origin "http://127.0.0.1:$port/tool.git"
   }
@@ -2328,13 +2355,15 @@ part_silent() {
   case "$ERR" in *"no answer within 2 seconds"*) ;; *) die "a silent origin is not named" ;; esac
   [ $(($(date +%s) - began)) -lt 20 ] || die "a silent origin held dev for $(($(date +%s) - began)) seconds"
   if pgrep -f "127.0.0.1:$port" > /dev/null; then die "a git that asks is left"; fi
+  in_lib 'dev_limit 1 bash -c "trap \"exit 143\" TERM; sleep 9 & wait"; echo $?; dev_limit 5 bash -c "exit 7"; echo $?'
+  is "$OUT" $'124\n7' "the status after the time, and before"
   touch "$GH_DATA/hang"
   git -C "$TOOL" remote set-url origin https://github.com/jane/tool.git
   DEV_LIMIT=1 fails 1 "no answer within 1 seconds" "$TOOL" task 9
   if pgrep -f "^sleep 97" > /dev/null; then die "a gh that hangs is left"; fi
   # A signal to dev reaches what it waits for
   (cd "$TOOL" && exec dev task 9 > /dev/null 2>&1 < /dev/null) &
-  for _ in $(seq 50); do ! pgrep -f "^sleep 97" > /dev/null || break; sleep 0.1; done
+  for _ in $(seq 300); do ! pgrep -f "^sleep 97" > /dev/null || break; sleep 0.1; done
   pid="$(pgrep -f '^perl .*gh api' | head -n 1)"
   [ -n "$pid" ] || die "dev does not wait for gh here, so this proves nothing"
   kill "$pid"
@@ -2384,6 +2413,858 @@ part_json() {
   one 1 failed "$TOOL" worktree ls --json
   is "$(find "$TMPDIR" -maxdepth 1 -name 'tmp.*' -type f 2> /dev/null | wc -l | xargs)" 0 "files left in the temporary folder"
   pass "an error is a document too"
+}
+
+# ------------------------------------
+# Background sessions of Claude Code
+# ------------------------------------
+# claude_background — claude is the stand-in test/fixtures/claude from now on. WORK and
+# DEFAULT are what it keeps for two account folders
+claude_background() {
+  rm "${HOME:?}/bin/claude" "${HOME:?}/bin/claude-work"
+  cp "$REPO/test/fixtures/claude" "$HOME/bin/claude"
+  # An account as install.sh makes it, a wrapper with options around it, one that changes
+  # the account from one day to the next, and two that hide what they start
+  cat > "$HOME/.bash_profile" << 'PROFILE'
+export PATH="$HOME/bin:$PATH"
+claude-work() { printf '\e]0;claude - work\a'; CLAUDE_CONFIG_DIR="$HOME/.claude-work" command claude "$@"; }
+claude-env() { touch ~/env-account-ran; CLAUDE_CONFIG_DIR="$HOME/.claude-env" command claude "$@"; }
+claude-light() { "$1" --settings '{"a b": 1}' "${@:2}"; }
+claude-dated() { if [ -e ~/next-day ]; then claude "$@"; else claude-work "$@"; fi; }
+claude-hidden() { CLAUDE_CONFIG_DIR="$HOME/.claude-env" command claude "$@"; }
+claude-path() { "$HOME/bin/claude" "$@"; }
+claude-around() { claude-env "$@"; }
+claude-stuck() { sleep 98; }
+other() { touch ~/other-ran; }
+PROFILE
+  cp "$HOME/.bash_profile" "$HOME/.zshrc"
+  SHELL="$(command -v bash)"
+  cat >> "$CONFIG" << 'CONFIG'
+CLAUDE_ACCOUNT_1_NAME=work
+CLAUDE_ACCOUNT_2_NAME=env
+CLAUDE_ACCOUNT_2_ENV="A=b"
+CONFIG
+  WORK="$HOME/claude/.claude-work" DEFAULT="$HOME/claude/default"
+  mkdir -p "$WORK" "$DEFAULT"
+  : > "$HOME/locks"
+}
+# by_hand <arguments> — what the user does with claude itself, under the default account
+by_hand() { (cd "$HOME" && CLAUDE_CONFIG_DIR="" "$HOME/bin/claude" "$@") > /dev/null; }
+# jobs_of <account folder> — the ids of its sessions; one_job: the only one there
+jobs_of() { find "$1" -mindepth 1 -maxdepth 1 -type d -exec basename {} \; | sort | xargs; }
+one_job() {
+  JOB="$(jobs_of "$1")"
+  case "$JOB" in '' | *" "*) die "sessions of $1: '$JOB' instead of one" ;; esac
+}
+# job <branch> — the id in the record of dev
+job() { sed -n 2p "$TOOL/.git/dev/agent-$1"; }
+runs() { kill -0 "$(cat "$1/pid")" 2> /dev/null; }
+# crash <session> [<state>] — its process ends, as at a restart of the machine
+crash() {
+  kill "$(cat "$1/pid")"
+  sleep 0.2
+  [ -z "${2:-}" ] || printf '%s' "$2" > "$1/state"
+}
+told() { cat "$1/told" 2> /dev/null || true; }
+# killed <arguments> — dev alone is killed while it starts or wakes a session, and that goes
+# on. Claude takes it when the file held is gone
+killed() {
+  local pid
+  touch "$DEFAULT/held"
+  : > "$HOME/claude.log"
+  (cd "$TOOL" && exec dev "$@" > /dev/null 2>&1 < /dev/null) &
+  pid=$!
+  for _ in $(seq 300); do ! grep -q -- '|--bg|' "$HOME/claude.log" || break; sleep 0.1; done
+  kill -9 "$pid"
+  wait "$pid" 2> /dev/null || true
+}
+# killed_start <n> — the same in the start of a task
+killed_start() {
+  issue jane/tool "$1"
+  killed task "$1" --background
+}
+# listed_when_waited — that happens when the next dev says that it waits for the start
+listed_when_waited() {
+  : > "$TMP/err"
+  (for _ in $(seq 300); do ! grep -q "is still under way" "$TMP/err" || break; sleep 0.1; done; rm "${DEFAULT:?}/held") &
+}
+# keeps_terminal — the user's shell is from now on one that takes the terminal and does not
+# give it back, as an interactive zsh does that ends with a program
+keeps_terminal() {
+  mkdir "$HOME/shell"
+  printf '%s\n' '#!/usr/bin/env perl' 'use POSIX;' 'setpgid(0, 0);' \
+    'if (open(my $t, "+<", "/dev/tty")) { $SIG{TTOU} = "IGNORE"; tcsetpgrp(fileno($t), getpgrp); $SIG{TTOU} = "DEFAULT" }' \
+    'exec "bash", @ARGV;' > "$HOME/shell/zsh"
+  chmod +x "$HOME/shell/zsh"
+  SHELL="$HOME/shell/zsh"
+}
+# at_terminal <command> — in a tmux window, which is a terminal
+at_terminal() {
+  local pane n
+  rm -f "${HOME:?}/code"
+  tmux has-session -t =user 2> /dev/null || tmux new-session -d -s user -c "$TOOL"
+  # tmux has its commands ignore the signals of the terminal; at a prompt of a shell nothing does
+  pane="$(tmux new-window -d -P -F '#{pane_id}' -t =user: -c "$TOOL" -e "PATH=$PATH" -e "GH_DATA=$GH_DATA" -e "SHELL=$SHELL" \
+    perl -e '$SIG{TTIN} = $SIG{TTOU} = "DEFAULT"; exec @ARGV' sh -c "$1; echo \$? > ~/code; sleep 30")"
+  for n in $(seq 600); do [ ! -s "$HOME/code" ] || break; sleep 0.1; done
+  CODE="$(cat "$HOME/code")" OUT="$(tmux capture-pane -p -t "$pane")" ERR=""
+  tmux kill-pane -t "$pane"
+}
+
+# The start: what it gets, what is refused, and that it makes no tmux session
+part_background() {
+  local wt="$TOOL.worktrees" url=https://github.com/jane/tool/issues real_path="$PATH" tool n
+  claude_background
+  for n in 1 2 3 4 5; do issue jane/tool "$n"; done
+  # A machine without tmux
+  mkdir "$TMP/no-tmux"
+  for tool in git jq perl bash sh sed awk grep cat rm mv mkdir mktemp ln readlink dirname basename ps tr cksum env sleep id touch \
+    sort head tail xargs find printf cut wc date seq ls uname chmod cp kill rmdir; do
+    ! command -v "$tool" > /dev/null || ln -s "$(type -P "$tool")" "$TMP/no-tmux/$tool"
+  done
+  PATH="$TMP/gh:$HOME/bin:$TMP/no-tmux"
+  CLAUDECODE=1 CLAUDE_CODE_SESSION_ID=mine CLAUDE_CONFIG_DIR=/nowhere TMUX=x TMUX_PANE=%1 \
+    ok "$TOOL" task 1 --background --lang ru --agent claude-work --json
+  PATH="$real_path"
+  one_job "$WORK"
+  is "$(json '[.branch, .path, .session, .created, .agent, .start, .background.id, .background.state, .background.config_dir] | map(tostring) | join(" ")')" \
+    "issue-1 $wt/issue-1 null true started null $JOB working $HOME/.claude-work" "a start in the background"
+  is "$(head -n 3 "$WORK/$JOB/args" | xargs)" "--bg --name $(json .background.name)" "the options of the session"
+  case "$(cat "$WORK/$JOB/args")" in *"issue $url/1 and"*'code is "ru"'*) ;; *) die "the agent got: $(cat "$WORK/$JOB/args")" ;; esac
+  is "$(cat "$WORK/$JOB/cwd")" "$wt/issue-1" "the folder of the session"
+  is "$(cat "$WORK/$JOB/noted")" "$(json .background.name)" "the name in the record at the start"
+  # Its service would hand these to every later session
+  if grep -E '^(TMUX|TMUX_PANE|CLAUDECODE|CLAUDE_CODE_SESSION_ID|GIT_TERMINAL_PROMPT|GH_PROMPT_DISABLED|GIT_SSH_COMMAND|DEV_SHIM[A-Z_]*)=' "$WORK/$JOB/env"; then
+    die "the session has variables of the caller"
+  fi
+  grep -q '^PATH=' "$WORK/$JOB/env" || die "the variables of the session were not noted"
+  if grep '^PATH=.*lib/dev/shim' "$WORK/$JOB/env"; then die "the stand-in of dev stays on the PATH"; fi
+  is "$(cd "$wt/issue-1" && echo .[!.]* *)" ".git .gitignore README" "files in the worktree"
+  pass "it starts without tmux, with the prompt and account of a task, and nothing of the caller"
+
+  # The setting for all, that of a project, and the flag, each over the one before
+  echo 'AGENT_SESSION=background' >> "$CONFIG"
+  ok "$TOOL" task 2
+  one_job "$DEFAULT"
+  if session tool-issue-2; then die "a background task has a tmux session"; fi
+  ok "$TOOL" worktree new by-hand
+  session tool-by-hand || die "dev worktree new made no tmux session"
+  echo 'PROJECT_2_AGENT_SESSION=tmux' >> "$CONFIG"
+  ok "$TOOL" task 3 --json
+  is "$(json '[.session, .background] | map(tostring) | join(" ")')" "tool-issue-3 null" "the setting of the project"
+  ok "$TOOL" task 4 --background --json
+  is "$(json '[.session, .agent] | map(tostring) | join(" ")')" "null started" "the flag over the setting"
+  sed -i.bak 's/^PROJECT_2_AGENT_SESSION=.*/PROJECT_2_AGENT_SESSION=background/' "$CONFIG"
+  ok "$TOOL" task 5 --tmux --json
+  is "$(json '[.session, .background] | map(tostring) | join(" ")')" "tool-issue-5 null" "the other flag"
+  fails 2 "Either --background or --tmux" "$TOOL" task 5 --tmux --background
+  sed -i.bak 's/^PROJECT_2_AGENT_SESSION=.*/PROJECT_2_AGENT_SESSION=screen/' "$CONFIG"
+  fails 1 "not screen" "$TOOL" task 5
+  sed -i.bak '/AGENT_SESSION/d' "$CONFIG"
+  pass "a setting for all, one of a project and a flag"
+
+  # The agent of tmux that runs stays there; one that has ended makes room
+  ok "$TOOL" task 5 --background --json
+  is "$(json '[.session, .agent, .background] | map(tostring) | join(" ")')" "tool-issue-5 running null" "an agent that runs in tmux"
+  end_agent tool-issue-5
+  ok "$TOOL" task 5 --background --json
+  is "$(json '[.session, .agent] | map(tostring) | join(" ")')" "null started" "one that has ended in tmux"
+  session tool-issue-5 || die "the empty tmux session is gone"
+  pass "an agent in tmux is not doubled"
+
+  # A review reads only the user's settings, at its start and later
+  pull jane/tool 60
+  ok "$TOOL" review 60 --background --json
+  JOB="$(json .background.id)"
+  is "$(head -n 3 "$DEFAULT/$JOB/args" | xargs)" "--setting-sources user --bg" "the options of a review"
+  by_hand rm "$JOB"
+  ok "$TOOL" review 60 --json
+  is "$(json '[.agent, .background.id] | join(" ")')" "continued $JOB" "a review that was removed from the list"
+  is "$(head -n 4 "$DEFAULT/$JOB/args" | xargs)" "--setting-sources user --resume $JOB-0000-4000-8000-000000000000" "its options then"
+  pass "a review keeps --setting-sources user"
+
+  # A Claude that does not return is given up, and the session it has started is found
+  issue jane/tool 8
+  touch "$DEFAULT/hangs"
+  DEV_LIMIT=8 ok "$TOOL" task 8 --background --json
+  rm "${DEFAULT:?}/hangs"
+  is "$(json .agent)" started "a start that does not return"
+  is "$(cat "$DEFAULT"/*/name | grep -c issue-8-)" 1 "sessions of a start that does not return"
+  # In a function of the shell, which makes a status of its own of the signal, and before
+  # Claude lists it: it may still come, so the record stays and the next call looks for it
+  issue jane/tool 81
+  touch "$WORK/held"
+  n="$(command -v zsh || command -v bash)"
+  SHELL="$n" DEV_LIMIT=6 fails 1 "did not list the session" "$TOOL" task 81 --background --agent claude-work
+  [ -e "$TOOL/.git/dev/agent-issue-81" ] || die "a start in $n of which nothing is known has no record"
+  rm "${WORK:?}/held"
+  SHELL="$n" ok "$TOOL" task 81 --background --agent claude-work --json
+  is "$(json .agent):$(cat "$WORK"/*/name | grep -c issue-81-)" started:1 "the same call after it"
+  pass "a start that does not return"
+
+  # A tmux server that starts inside a session must not take later ones for a part of that
+  tmux kill-server
+  CLAUDECODE=1 CLAUDE_JOB_DIR="/x/jobs/$JOB" CLAUDE_CONFIG_DIR=/x ok "$TOOL" worktree new helper
+  is "$(tmux show-environment -g | grep CLAUDE)" "CLAUDE_CONFIG_DIR=/x" "what tmux has of the session that started it"
+  pass "a tmux server that a session has started"
+}
+
+# What does not start in the background, and why
+part_refused() {
+  local wt="$TOOL.worktrees"
+  claude_background
+  issue jane/tool 6
+  mv "$HOME/bin/claude" "$HOME/claude.away"
+  fails 1 "Background sessions need claude on the PATH" "$TOOL" task 6 --background
+  mv "$HOME/claude.away" "$HOME/bin/claude"
+  gone "$wt/issue-6" "$TOOL" issue-6 "a background task without claude"
+  # Refusals start nothing
+  : > "$HOME/claude.log"
+  fails 4 "this agent is another one: other" "$TOOL" task 6 --background --agent other
+  [ ! -e "$HOME/other-ran" ] || die "an agent of another kind has run"
+  fails 4 "The account env cannot run in the background" "$TOOL" task 6 --background --agent claude-env
+  [ ! -e "$HOME/env-account-ran" ] || die "a refused account has run"
+  fails 4 "The account env cannot run in the background" "$TOOL" task 6 --background --agent claude-hidden
+  touch "$WORK/off"
+  fails 4 "has no background sessions, or they are switched off" "$TOOL" task 6 --background --agent claude-work
+  rm "${WORK:?}/off"
+  gone "$wt/issue-6" "$TOOL" issue-6 "a refused background task"
+  grep -q '|agents|' "$HOME/claude.log" || die "the calls of claude were not noted"
+  if grep -- '|--bg|' "$HOME/claude.log"; then die "a refused agent has started"; fi
+  fails 4 "The account env cannot run in the background" "$TOOL" task 6 --background --agent claude-around
+  [ ! -e "$HOME/env-account-ran" ] || die "a refused account has run inside another function"
+  touch "$WORK/silent"
+  DEV_LIMIT=6 fails 1 "Claude does not answer" "$TOOL" task 6 --background --agent claude-work
+  rm "${WORK:?}/silent"
+  gone "$wt/issue-6" "$TOOL" issue-6 "a task that a silent Claude refused"
+  fails 4 "under which account" "$TOOL" task 6 --background --agent claude-path
+  touch "$WORK/untrusted"
+  fails 4 "does not trust this folder yet" "$TOOL" task 6 --background --agent claude-work
+  stays "$wt/issue-6" "$TOOL" issue-6 "without trust"
+  [ ! -e "$TOOL/.git/dev/agent-issue-6" ] || die "a session that did not start has a record"
+  rm "${WORK:?}/untrusted"
+  mkdir "$WORK/11112222"
+  printf '%s' "$wt/issue-6" > "$WORK/11112222/cwd"
+  printf blocked > "$WORK/11112222/state"
+  printf by-hand > "$WORK/11112222/name"
+  fails 4 "which dev has not started: 11112222 by-hand" "$TOOL" task 6 --background --agent claude-work
+  # Also where the worktree is still to be made: a session may be left of one before
+  printf '%s' "$wt/issue-7" > "$WORK/11112222/cwd"
+  issue jane/tool 7
+  fails 4 "which dev has not started: 11112222 by-hand" "$TOOL" task 7 --background --agent claude-work
+  gone "$wt/issue-7" "$TOOL" issue-7 "a task where a session is left"
+  printf '%s' "$wt/issue-6" > "$WORK/11112222/cwd"
+  # Under another account too, when it is known
+  mkdir "$HOME/.claude-work"
+  fails 4 "which dev has not started: 11112222 by-hand" "$TOOL" task 6 --background
+  in_lib 'dev_claude() { echo "[{\"cwd\": \"/w/sub\", \"pid\": 7}, {\"cwd\": \"/w2\", \"pid\": 8}]"; }; CLAUDE_ACCOUNT_1_NAME=""; BG_NAME="" BG_JOB=""; dev_bg_others /w; echo "$BG_OTHERS"'
+  is "$OUT" "in a terminal, process 7" "a session in a terminal, without a name"
+  printf 'done' > "$WORK/11112222/state"
+  # What cannot be found out is not "there is none", also under another account
+  touch "$WORK/broken"
+  fails 1 "not known whether it has a session" "$TOOL" task 6 --background
+  case "$ERR" in *"Cannot reach the service"*"Ask it yourself: CLAUDE_CONFIG_DIR='$HOME/.claude-work' command claude agents"*) ;; *) die "the account and its error are not named" ;; esac
+  mv "$WORK/broken" "$WORK/silent"
+  DEV_LIMIT=6 fails 1 "not known whether it has a session" "$TOOL" task 6 --background
+  mv "$WORK/silent" "$WORK/off" # and this one has none
+  # shellcheck disable=SC2016
+  in_lib 'jq() { [ "$1" != -r ] || return 3; command jq "$@"; }; dev_claude() { echo "[]"; }; BG_NAME="" BG_JOB=""; dev_bg_others /w; echo "${BG_SILENT:+not known}"'
+  is "$OUT" "not known" "a list that jq cannot read"
+  # jq 1.6 takes none of its keywords as the name of a variable
+  if grep -rnE -e '--(arg|argjson) (__loc__|and|as|catch|def|elif|else|end|foreach|if|import|include|label|module|or|reduce|then|try) ' \
+    "$REPO/lib/dev" "$REPO/tools"; then die "a name that jq 1.6 does not take"; fi
+  touch "$DEFAULT/fails"
+  fails 1 "Nothing starts here" "$TOOL" task 6 --background
+  case "$ERR" in *"job control"* | *"terminal process group"*) die "the error has what the shell says of itself" ;; esac
+  rm "${DEFAULT:?}/fails"
+  DEV_LIMIT=6 fails 1 "did not answer in time" "$TOOL" task 6 --background --agent claude-stuck
+  ok "$TOOL" task 6 --background
+  rm "${WORK:?}/off"
+  pass "another agent, an account with variables, a switched-off or silent Claude, no trust, a session of somebody else"
+}
+
+# The same call again, and dev open
+part_again() {
+  local wt="$TOOL.worktrees" n before
+  claude_background
+  echo 'AGENT_SESSION=background' >> "$CONFIG"
+  echo 'PROJECT_2_AGENT="claude-light claude-dated"' >> "$CONFIG"
+  issue jane/tool 1
+  for n in 1 2 3; do (cd "$TOOL" && dev task 1 --json > "$TMP/same.$n" 2> "$TMP/same.$n.err" < /dev/null) & done
+  for n in $(jobs -p); do wait "$n" || die "one of three same calls failed: $(cat "$TMP"/same.*.err)"; done
+  is "$(cat "$TMP"/same.? | jq -s -c 'map(.agent) | sort')" '["running","running","started"]' "three same calls"
+  one_job "$WORK"
+  is "$(sed -n 1,2p "$WORK/$JOB/args")" $'--settings\n{"a b": 1}' "the options of the wrapper"
+  # Another account from now on, the setting off, another --agent: the session stays
+  touch "$HOME/next-day"
+  sed -i.bak '/AGENT_SESSION/d' "$CONFIG"
+  ok "$TOOL" task 1 --agent claude-work --tmux --json
+  is "$(json '[.agent, .background.id, .session] | map(tostring) | join(" ")')" "running $JOB null" "the same task under other settings"
+  case "$ERR" in *"--tmux does nothing"*"--agent claude-work does nothing"*) ;; *) die "what has no effect is not named" ;; esac
+  crash "$WORK/$JOB"
+  ok "$TOOL" task 1 --json
+  is "$(json '[.agent, .background.id] | join(" ")')" "continued $JOB" "it goes on under other settings"
+  one_job "$WORK"
+  is "$(jobs_of "$DEFAULT")" "" "sessions of the other account"
+  pass "a session that is there stays the only one, under its own account"
+
+  # A start that was cut off is found by its name; one that Claude never got starts now
+  sed -i.bak '2,3s/.*//' "$TOOL/.git/dev/agent-issue-1"
+  rm "$TOOL/.git/dev/agent-issue-1.bak"
+  ok "$TOOL" task 1 --json
+  is "$(json '[.agent, .background.id] | join(" ")')" "running $JOB" "a start that was cut off after Claude had it"
+  is "$(job issue-1)" "$JOB" "its id in the record"
+  (cd "$HOME" && CLAUDE_CONFIG_DIR="$HOME/.claude-work" claude rm "$JOB") > /dev/null
+  sed -i.bak '2,3s/.*//' "$TOOL/.git/dev/agent-issue-1"
+  rm "$TOOL/.git/dev/agent-issue-1.bak"
+  ok "$TOOL" task 1 --background --json
+  is "$(json .agent)" started "a start that was cut off before Claude had it"
+  one_job "$DEFAULT"
+  # dev alone is killed, and its start goes on: the next call waits for that, and for the
+  # process, which is not there yet when the session is in the list
+  echo 6 > "$DEFAULT/late"
+  killed_start 9
+  listed_when_waited
+  ok "$TOOL" task 9 --json
+  rm "${DEFAULT:?}/late"
+  case "$ERR" in *"is still under way"*) ;; *) die "dev does not say what it waits for" ;; esac
+  is "$(json .agent):$(cat "$DEFAULT"/*/name | grep -c issue-9-)" running:1 "sessions after a dev that was killed"
+  is "$(told "$DEFAULT/$(job issue-9)")" "" "what a session was told that was just starting"
+  ok "$TOOL" worktree rm issue-9 --force
+  pass "a start that was cut off is not repeated blindly"
+
+  # Ended, waiting without a process, removed, forgotten
+  crash "$DEFAULT/$JOB"
+  ok "$TOOL" task 1 --json
+  is "$(json '[.agent, .background.id] | join(" ")')" "continued $JOB" "after a crash"
+  case "$(told "$DEFAULT/$JOB")" in "Go on where you stopped."*"does not give it."*) ;; *) die "it was told: $(told "$DEFAULT/$JOB")" ;; esac
+  runs "$DEFAULT/$JOB" || die "the session does not run"
+  crash "$DEFAULT/$JOB" blocked
+  : > "$DEFAULT/$JOB/told"
+  ok "$TOOL" task 1 --json
+  is "$(json '[.agent, .background.state] | join(" ")')" "running waiting" "a question whose process has ended"
+  is "$(told "$DEFAULT/$JOB")" "" "what the session was told instead of an answer"
+  ok "$TOOL" worktree ls
+  case "$OUT" in *"issue-1"$'\t'"agent:waiting"$'\t'*) ;; *) die "the list does not show it" ;; esac
+  by_hand rm "$JOB"
+  ok "$TOOL" worktree ls --json
+  is "$(json '.[0].background.state')" gone "one that was removed from the list by hand"
+  ok "$TOOL" task 1 --json
+  is "$(json '[.agent, .background.id] | join(" ")')" "continued $JOB" "one that was removed from the list by hand, again"
+  is "$(sed -n 1,2p "$DEFAULT/$JOB/args")" $'--settings\n{"a b": 1}' "its options then"
+  by_hand rm "$JOB"
+  rm -r "${HOME:?}/claude/default.conversations"
+  fails 3 "The conversation of issue-1 is gone" "$TOOL" resume 1
+  is "$(jobs_of "$DEFAULT")" "" "what a lost conversation leaves in the list"
+  before="$JOB"
+  ok "$TOOL" task 1 --background --json
+  case "$ERR" in *"is gone ($before-"*) ;; *) die "the lost conversation is not named" ;; esac
+  is "$(json '.agent')" started "a new session after a lost one"
+  one_job "$DEFAULT"
+  # The new one starts where it is wanted now
+  by_hand rm "$JOB"
+  rm -r "${HOME:?}/claude/default.conversations"
+  ok "$TOOL" task 1 --json
+  is "$(json '[.session, .agent, .background] | map(tostring) | join(" ")')" "tool-issue-1 started null" "a new session in tmux after a lost one"
+  [ ! -e "$TOOL/.git/dev/agent-issue-1" ] || die "the record of the lost session is left"
+  tmux kill-session -t =tool-issue-1
+  ok "$TOOL" task 1 --background
+  one_job "$DEFAULT"
+  pass "one that ended goes on, a question is left, and a new one starts only when nothing is left"
+
+  # /clear in the session gives it another conversation, which goes on, under another id
+  # when it was removed from the list
+  touch "$DEFAULT/clears"
+  at_terminal 'dev open 1'
+  rm "${DEFAULT:?}/clears"
+  before="$(cat "$DEFAULT/$JOB/session")"
+  is "$(sed -n 3p "$TOOL/.git/dev/agent-issue-1")" "$before" "the conversation in the record after /clear"
+  by_hand rm "$JOB"
+  ok "$TOOL" task 1 --json
+  is "$(json '[.agent, .background.id] | join(" ")')" "continued ${before%%-*}" "one that was cleared and removed"
+  one_job "$DEFAULT"
+  is "$(cat "$DEFAULT/$JOB/session")" "$before" "its conversation"
+  is "$(job issue-1)" "$JOB" "its new id in the record"
+  # A copy instead of it is removed, and the record still knows the conversation
+  by_hand rm "$JOB"
+  touch "$DEFAULT/copies"
+  fails 1 "the copy was removed" "$TOOL" resume 1
+  rm "${DEFAULT:?}/copies"
+  is "$(jobs_of "$DEFAULT"):$(sed -n 3p "$TOOL/.git/dev/agent-issue-1")" ":$before" "what a copy leaves"
+  ok "$TOOL" resume 1
+  is "$(cat "$DEFAULT/$(job issue-1)/session")" "$before" "the conversation after a copy"
+  pass "/clear, and an entry under a new id"
+
+  # At a terminal the first call returns, and the next one opens the conversation
+  keeps_terminal
+  issue jane/tool 2
+  at_terminal 'dev task 2 --background'
+  is "$CODE" 0 "a first call at a terminal"
+  case "$OUT" in *"the screen of"*) die "the first call opened the conversation" ;; *"Task started in the background"*) ;; *) die "the first call says something else" ;; esac
+  JOB="$(job issue-2)"
+  for n in 'task 2' 'open 2' 'open issue-2' 'open https://github.com/jane/tool/issues/2'; do
+    at_terminal "cd '$wt/issue-2' && dev $n"
+    case "$CODE:$OUT" in 0:*"the screen of $JOB"*) ;; *) die "dev $n did not open it" ;; esac
+    # Its left arrow leads to Claude's list, which reads the settings of the folder
+    is "$(cat "$HOME/attached")" "$TOOL" "the folder it is opened from"
+    by_hand stop "$JOB" # to be woken by the user's shell, which has the terminal then
+  done
+  is "$(cat "$HOME/locks")" "" "the locks held while the user is in the session"
+  : > "$HOME/claude.log"
+  fails 4 "so it needs a terminal" "$TOOL" open 2
+  if grep attach "$HOME/claude.log"; then die "it was opened without a terminal"; fi
+  pass "the first call returns, a later one and dev open show the conversation, at a terminal only"
+
+  # What is meant by a number
+  ok "$TOOL" worktree new review-2
+  fails 3 "2 fits several worktrees" "$TOOL" open 2
+  fails 3 "There is no worktree of 77" "$TOOL" open 77
+  tmux kill-session -t =tool-review-2
+  fails 3 "review-2 has no session" "$TOOL" open review-2
+  fails 2 "of one task or review" "$TOOL" open 1 2
+  pull jane/tool 61 jane OWNER by-hand
+  git -C "$TMP/origins/jane/tool.git" branch by-hand main
+  ok "$TOOL" task 61 --background
+  ok "$TOOL" pause 61 "$wt/issue-1" --json
+  is "$(json 'map(.branch + " " + .status) | join(", ")')" "by-hand paused, issue-1 paused" "an own PR by its number, a worktree by its path"
+  ok "$TOOL" resume ../tool.worktrees/issue-1 --json
+  is "$(json '.[0].branch')" issue-1 "a worktree by a relative path"
+  # The PR of a task that was started by its issue
+  pull jane/tool 62 jane OWNER issue-1
+  ok "$TOOL" pause 62 --json
+  is "$(json '.[0].branch')" issue-1 "the PR of an issue"
+  # A branch with a slash, as the hint has it, and in the middle of a rebase
+  pull jane/tool 63 jane OWNER feature/login
+  git -C "$TMP/origins/jane/tool.git" branch feature/login main
+  ok "$TOOL" task 63 --background
+  case "$ERR" in *"dev open 'feature/login'"*) ;; *) die "the hint names another branch" ;; esac
+  git -C "$wt/feature-login" checkout -q --detach
+  for n in feature/login feature-login 63; do
+    ok "$TOOL" pause "$n" --json
+    is "$(json '.[0] | .branch + " " + .status')" "feature/login paused" "$n without a branch"
+    ok "$TOOL" resume "$n"
+  done
+  pass "a number, an address, a branch or a path; two are never a guess"
+}
+
+# dev pause and resume
+part_pausing() {
+  local a b c n
+  claude_background
+  echo 'AGENT_SESSION=background' >> "$CONFIG"
+  for n in 1 2 3; do issue jane/tool "$n"; ok "$TOOL" task "$n"; done
+  a="$DEFAULT/$(job issue-1)" b="$DEFAULT/$(job issue-2)" c="$DEFAULT/$(job issue-3)"
+  is "$(jobs_of "$DEFAULT" | wc -w | xargs)" 3 "sessions of three tasks"
+  ok "$TOOL" pause 1 issue-2 --json
+  is "$(json 'map([.name, .status, .background.state] | join(" ")) | join(", ")')" "1 paused paused, issue-2 paused paused" "two at once"
+  if runs "$a" || runs "$b"; then die "a paused session runs"; fi
+  runs "$c" || die "another session was stopped"
+  ok "$TOOL" pause 1
+  is "$OUT" $'paused\t1\tit was paused already' "a second pause"
+  ok "$TOOL" resume 1
+  is "$OUT" $'resumed\t1\t'"$TOOL.worktrees/issue-1" "the line of resume"
+  runs "$a" || die "the session does not go on"
+  case "$(told "$a")" in *"ask again"*) ;; *) die "it was told: $(told "$a")" ;; esac
+  ok "$TOOL" resume 1
+  is "$(told "$a" | wc -l | xargs)" 1 "words to a session that runs already"
+  # Its process takes a while to end: told to go on before, Claude makes a copy
+  echo 1.5 > "$DEFAULT/slow"
+  ok "$TOOL" pause 1
+  if runs "$a"; then die "dev pause returned while the process still runs"; fi
+  ok "$TOOL" resume 1
+  is "$(jobs_of "$DEFAULT" | wc -w | xargs)" 3 "sessions after a quick resume"
+  # Stopped by hand, it is out of the list while its process still ends
+  echo 8 > "$DEFAULT/slow"
+  by_hand stop "$(basename "$a")"
+  fails 1 "made a copy of the session" "$TOOL" resume 1
+  for _ in $(seq 100); do runs "$a" || break; sleep 0.1; done
+  ok "$TOOL" resume 1
+  is "$(jobs_of "$DEFAULT" | wc -w | xargs)" 3 "sessions after one stopped by hand"
+  rm "${DEFAULT:?}/slow"
+  # A copy that Claude makes all the same is removed, and is an error
+  ok "$TOOL" pause 1
+  touch "$DEFAULT/copies"
+  fails 1 "made a copy of the session" "$TOOL" resume 1
+  touch "$DEFAULT/stuck"
+  fails 1 "did not remove it again" "$TOOL" resume 1
+  case "$ERR" in *"Run the same command again"*) die "a repeat is advised while the copy is there" ;; *"claude rm "*) ;; *) die "the way to remove the copy is not named" ;; esac
+  rm "${DEFAULT:?}/stuck" "${DEFAULT:?}/copies"
+  by_hand rm "$(printf '%s\n' "$ERR" | sed -n 's/.*claude rm //p')"
+  is "$(jobs_of "$DEFAULT" | wc -w | xargs)" 3 "sessions after a copy"
+  ok "$TOOL" worktree ls --json
+  is "$(json '.[] | select(.branch == "issue-1") | .background.state')" paused "the session after a copy"
+  # One that ends again at once is an error, and stays paused
+  touch "$DEFAULT/breaks"
+  fails 1 "has ended again at once" "$TOOL" resume 1
+  ok "$TOOL" worktree ls --json
+  is "$(json '.[] | select(.branch == "issue-1") | .background.state')" paused "a session that ended again"
+  rm "${DEFAULT:?}/breaks"
+  pass "pause and resume take several and leave no copy"
+
+  # An error of the API ends the turn; the process stays, and does not try again
+  ok "$TOOL" resume 1
+  printf failed > "$a/state"
+  ok "$TOOL" worktree ls --json
+  is "$(json '.[] | select(.branch == "issue-1") | .background.state')" failed "a session after an error"
+  n="$(cat "$a/pid")"
+  : > "$a/told"
+  ok "$TOOL" resume 1
+  is "$(printf '%s\n' "$OUT" | cut -f 1):$(told "$a" | wc -l | xargs)" resumed:1 "resume after an error"
+  runs "$a" && [ "$(cat "$a/pid")" != "$n" ] || die "it does not go on with a new process"
+  is "$(jobs_of "$DEFAULT" | wc -w | xargs)" 3 "sessions after an error"
+  # One that has just been woken has no process yet. ls does not wait for that, so it goes by
+  # the time at which dev has last seen the session alive, or has started or woken it
+  echo 60 > "$DEFAULT/late"
+  ok "$TOOL" pause 1
+  by_hand --resume "$(cat "$a/session")" --bg go
+  touch -t 200102030405 "$TOOL/.git/dev/agent-issue-1"
+  ok "$TOOL" worktree ls --json
+  is "$(json '.[] | select(.branch == "issue-1") | .background.state')" ended "a session without a process that was last seen long ago"
+  touch "$TOOL/.git/dev/agent-issue-1"
+  ok "$TOOL" worktree ls --json
+  is "$(json '.[] | select(.branch == "issue-1") | .background.state')" starting "a session whose process is not there yet"
+  in_lib 'a="[{\"id\": \"a\", \"state\": \"working\"}, {\"id\": \"b\", \"state\": \"working\"}]" BG_JOB=a
+    say() { if dev_bg_young "$1"; then echo may; else echo ended; fi; }
+    say "$a"; say "$a"; SECONDS=$((SECONDS + 11)); say "$a"
+    BG_JOB=b; say "[{\"id\": \"a\", \"pid\": 7, \"state\": \"working\"}, {\"id\": \"b\", \"state\": \"working\"}]"; BG_JOB=a; say "$a"'
+  is "$(xargs <<< "$OUT")" "may may ended ended may" "a new one, again, after ten seconds, another one, and after it had a process"
+  # A start and a wake renew the time, and a copy does not
+  in_lib 'BG_NAME=b BG_NUMBERS=1 BG_PAUSED=- BG_DIR=- BG_PATH="$PWD" BG_AGENT=claude BG_TITLE="t: b" BG_ID=0a0a0a0a-1 BG_FILE="$HOME/record"
+    dev_bg_agent() { echo "backgrounded · $new · x"; }; dev_claude() { :; }
+    dev_bg_up() { perl -e "print time - (stat shift)[9] < 1000 ? qq{new\n} : qq{old\n}" "$BG_FILE"; }
+    old() { BG_JOB=0a0a0a0a BG_STATE="$1" new="$2"; dev_bg_save; touch -t 200102030405 "$BG_FILE"; }
+    old "" 0a0a0a0a; dev_bg_start x; old ended 0a0a0a0a; dev_bg_wake x; old gone 0b0b0b0b; dev_bg_wake x
+    old stopped 0c0c0c0c; (dev_bg_wake x 2> /dev/null); unset -f dev_bg_up; perl -e "print +(stat shift)[9] < 1e9 ? qq{old\n} : qq{new\n}" "$BG_FILE"'
+  is "$(xargs <<< "$OUT")" "new new new old" "the time of the record after a start, a wake, one that was gone from the list, and a copy"
+  # Its process does not show in ten seconds, which pass at once here: it is stopped all the
+  # same, as there may be one
+  in_lib 'sleep() { SECONDS=$((SECONDS + 4)); }; cd "$HOME/lab/tool"; OPT_json="" OPT_all=""; dev_bg_one pause issue-1'
+  is "$(cut -f 1 <<< "$OUT")" paused "a pause of a session that shows no process"
+  if runs "$a"; then die "a session that has just been woken goes on"; fi
+  rm "${DEFAULT:?}/late"
+  pass "a session after an error, and one that is just starting"
+}
+
+# dev resume --all, and several where one is refused
+part_restart() {
+  local a c d e f n
+  claude_background
+  echo 'AGENT_SESSION=background' >> "$CONFIG"
+  for n in 1 2 3 4 5 6; do issue jane/tool "$n"; ok "$TOOL" task "$n"; done
+  a="$DEFAULT/$(job issue-1)" c="$DEFAULT/$(job issue-3)"
+  d="$DEFAULT/$(job issue-4)" e="$DEFAULT/$(job issue-5)" f="$(job issue-6)"
+  ok "$TOOL" pause 1 2
+  # Those that never get one have ended: that is waited for once, not for each, nor for each account
+  issue acme/core 7
+  ok "$ACME" task 7 --agent claude-work
+  one_job "$WORK"
+  touch "$DEFAULT/unnoticed" "$WORK/unnoticed"
+  for n in "$c" "$e" "$DEFAULT/$f" "$WORK/$JOB"; do crash "$n"; done
+  ok / resume --all --json
+  rm "${DEFAULT:?}/unnoticed"
+  is "$(json 'map([.name, .status] | join(" ")) | sort | join(", ")')" \
+    "issue-1 paused, issue-2 paused, issue-3 resumed, issue-4 running, issue-5 resumed, issue-6 resumed, issue-7 resumed" "resume --all without processes"
+  is "$(printf '%s\n' "$ERR" | grep -c "shows no process")" 1 "how often a process is waited for"
+  is "$(jobs_of "$DEFAULT" | wc -w | xargs)" 6 "sessions after that"
+  ok "$ACME" worktree rm issue-7 --force
+  pass "those that never show a process are waited for once"
+
+  # A restart of the machine: 1 and 2 paused, 3 worked, 4 waits, 5 is done, 6 was stopped by hand
+  crash "$c"
+  crash "$d" blocked
+  crash "$e" 'done'
+  by_hand stop "$f"
+  ok / resume --all --json
+  is "$(json 'map([.name, .status] | join(" ")) | sort | join(", ")')" \
+    "issue-1 paused, issue-2 paused, issue-3 resumed, issue-4 waiting, issue-5 done, issue-6 stopped" "resume --all after a restart"
+  case "$OUT" in *"it was stopped in Claude's own list: "*) ;; *) die "why it is stopped is not named" ;; esac
+  # Off for days, Claude calls stopped what the restart has ended: it goes on when the
+  # machine was started after the session was last seen alive. The time of its record is that
+  in_lib 'dev_boot() { :; }; cd "$HOME/lab/tool"; OPT_json="" OPT_all=true; dev_bg_one resume issue-6'
+  case "$OUT" in stopped*"or by a restart of the machine"*) ;; *) die "without the time of the start both causes are not named" ;; esac
+  in_lib 'dev_boot'
+  [ "$OUT" -gt 1000000000 ] && [ "$OUT" -le "$(date +%s)" ] || die "the machine was started at '$OUT'"
+  touch -t 200102030405 "$TOOL/.git/dev/agent-issue-6" "$TOOL/.git/dev/agent-issue-1"
+  ok "$TOOL" resume --all --json
+  is "$(json 'map(select(.branch == "issue-6" or .branch == "issue-1") | .status) | sort | join(" ")')" "paused resumed" "resume --all after days without power"
+  runs "$DEFAULT/$f" || die "the one that the restart has ended does not go on"
+  by_hand stop "$f"
+  ok "$TOOL" resume --all --json
+  is "$(json '.[] | select(.branch == "issue-6") | .status')" stopped "one stopped by hand since the restart"
+  # One that was tried in vain has not been alive: the time of its record stays
+  touch -t 200102030405 "$TOOL/.git/dev/agent-issue-6"
+  touch "$DEFAULT/copies"
+  fails 1 "made a copy of the session" "$TOOL" resume --all
+  rm "${DEFAULT:?}/copies"
+  ok "$TOOL" resume --all --json
+  is "$(json '.[] | select(.branch == "issue-6") | .status')" resumed "resume --all after one that failed"
+  by_hand stop "$f"
+  ok "$TOOL" resume --all --json
+  is "$(json '.[] | select(.branch == "issue-6") | .status')" stopped "one stopped by hand after that"
+  runs "$c" || die "the one that worked does not go on"
+  is "$(told "$d")" "" "what the waiting one was told"
+  # A question without a process is only marked: stopped, it would be lost
+  ok "$TOOL" pause 4
+  is "$(cat "$d/state")" blocked "a paused question without a process"
+  ok "$TOOL" worktree ls --json
+  is "$(json '.[] | select(.branch == "issue-4") | .background.state')" paused "its state"
+  ok "$TOOL" resume 4
+  case "$OUT:$(told "$d")" in "waiting"*:) ;; *) die "a paused question was not left as it is" ;; esac
+  ok "$TOOL" resume 6
+  runs "$DEFAULT/$f" || die "one stopped by hand does not go on when it is named"
+  ok "$TOOL" pause --all
+  is "$(printf '%s\n' "$OUT" | cut -f 1 | sort | uniq -c | xargs)" "1 done 5 paused" "pause --all"
+  fails 2 "--all takes no names" "$TOOL" pause --all 1
+  fails 2 "or --all" "$TOOL" resume
+  pass "after a restart --all lets go on what worked, and only that"
+
+  # One that is refused does not stop the others; nor does a Claude that does not answer
+  run "$TOOL" pause 99 --json
+  is "$CODE:$(json '.[0] | [.status, .branch, .background] | map(tostring) | join(" ")')" "3:not-found null null" "the result for a missing one"
+  run "$TOOL" pause 99 1
+  is "$CODE:$(printf '%s\n' "$OUT" | cut -f 1 | xargs)" "3:not-found paused" "a missing one"
+  ok "$TOOL" resume 1
+  CLAUDE_JOB_DIR="/x/jobs/$(basename "$a")" fails 4 "runs in that session" "$TOOL" pause 1
+  runs "$a" || die "it has paused itself"
+  ok "$TOOL" worktree new plain
+  fails 4 "plain has no background session" "$TOOL" pause plain
+  touch "$DEFAULT/silent"
+  : > "$HOME/claude.log"
+  DEV_LIMIT=1 run "$TOOL" pause --all
+  is "$CODE:$(printf '%s\n' "$OUT" | cut -f 1 | sort -u):$(printf '%s\n' "$OUT" | wc -l | xargs)" "1:failed:6" "a Claude that does not answer"
+  is "$(grep -c '|agents|' "$HOME/claude.log")" 1 "how often a silent Claude is asked"
+  DEV_LIMIT=1 ok "$TOOL" worktree ls --json
+  is "$(json 'map(.background.state) | unique | map(tostring) | sort | join(" ")')" "null unknown" "the list then"
+  pass "each on its own; a Claude that does not answer"
+}
+
+# dev worktree rm of a worktree with a background session
+part_putaway() {
+  local wt="$TOOL.worktrees" n a b
+  claude_background
+  echo 'AGENT_SESSION=background' >> "$CONFIG"
+  for n in 1 2 3 4 5; do issue jane/tool "$n"; ok "$TOOL" task "$n"; done
+  a="$DEFAULT/$(job issue-1)"
+  : > "$HOME/claude.log"
+  fails 4 "Its background session works" "$TOOL" worktree rm issue-1
+  printf blocked > "$a/state"
+  fails 4 "Its background session waits for you" "$TOOL" worktree rm issue-1
+  crash "$a" blocked
+  fails 4 "Its background session waits for you" "$TOOL" worktree rm issue-1 --dry-run
+  touch "$DEFAULT/silent"
+  DEV_LIMIT=1 fails 4 "Claude does not answer, so it is not known whether the background session" "$TOOL" worktree rm issue-1
+  rm "${DEFAULT:?}/silent"
+  # In the middle of a rebase it has no branch, and is found by its path
+  git -C "$wt/issue-2" checkout -q --detach
+  fails 4 "Its background session works" "$TOOL" worktree rm "$wt/issue-2"
+  git -C "$wt/issue-2" checkout -q issue-2
+  stays "$wt/issue-1" "$TOOL" issue-1 "a refused removal"
+  grep -q '|agents|' "$HOME/claude.log" || die "the calls of claude were not noted"
+  if grep -E '\|(stop|rm)\|' "$HOME/claude.log"; then die "a refused removal has touched a session"; fi
+  pass "one that works, waits or cannot be asked is refused"
+
+  # With its folder gone it can be neither opened nor paused
+  issue jane/tool 6
+  ok "$TOOL" task 6
+  rm -rf "${wt:?}/issue-6"
+  fails 4 "its folder is gone; to end it: command claude stop $(job issue-6)" "$TOOL" worktree rm issue-6
+  case "$ERR" in *"dev open"* | *"dev pause"*) die "what cannot work is advised" ;; esac
+  by_hand stop "$(job issue-6)"
+  ok "$TOOL" worktree rm issue-6
+  [ ! -e "$TOOL/.git/dev/agent-issue-6" ] || die "its record is left"
+
+  # Forced while Claude is silent, the session stays, and so does the record: the next task there finds it
+  ok "$TOOL" task 6
+  b="$DEFAULT/$(job issue-6)"
+  touch "$DEFAULT/silent"
+  DEV_LIMIT=2 ok "$TOOL" worktree rm issue-6 --force
+  rm "${DEFAULT:?}/silent"
+  gone "$wt/issue-6" "$TOOL" issue-6 "a removal forced while Claude is silent"
+  fails 4 "is left of a removed worktree and still runs" "$TOOL" task 6
+  ok "$TOOL" worktree rm issue-6 --force
+  [ ! -e "$b" ] || die "the same removal again does not take the session out of the list"
+  [ ! -e "$TOOL/.git/dev/agent-issue-6" ] || die "the record is left after the second removal"
+  pass "a folder that is gone, and a Claude that was silent"
+
+  # A machine without claude has no sessions, but where dev has started one that is not known
+  ok "$TOOL" worktree new no-claude
+  mv "$HOME/bin/claude" "$HOME/claude.away"
+  ok "$TOOL" worktree rm no-claude
+  is "$(printf '%s\n' "$ERR" | grep -c "claude is not on the PATH, so it is taken to have no session")" 1 "lines about a claude that is missing"
+  gone "$wt/no-claude" "$TOOL" no-claude "a worktree without a session of dev, on a machine without claude"
+  fails 4 "claude is not on the PATH, so it is not known" "$TOOL" worktree rm issue-5
+  stays "$wt/issue-5" "$TOOL" issue-5 "a worktree with a session of dev, on a machine without claude"
+  fails 1 "claude is not on the PATH, so it is not known" "$TOOL" pause 5
+  mv "$HOME/claude.away" "$HOME/bin/claude"
+  pass "a machine without claude"
+
+  # A session that dev has not started
+  ok "$TOOL" worktree new by-hand
+  (cd "$wt/by-hand" && CLAUDE_CONFIG_DIR="$HOME/.claude-work" "$HOME/bin/claude" --bg hello > /dev/null)
+  mkdir "$HOME/.claude-work"
+  fails 4 "which dev has not started: $(jobs_of "$WORK")" "$TOOL" worktree rm by-hand
+  stays "$wt/by-hand" "$TOOL" by-hand "a worktree with a session of somebody else"
+  # What cannot be found out is not "there is none", also next to a session of dev
+  touch "$WORK/broken"
+  fails 4 "not known whether it has a session" "$TOOL" worktree rm by-hand
+  ok "$TOOL" pause 5
+  fails 4 "not known whether it has a session" "$TOOL" worktree rm issue-5
+  ok "$TOOL" resume 5
+  rm "${WORK:?}/broken"
+  touch "$DEFAULT/silent"
+  ok "$TOOL" worktree new unasked
+  DEV_LIMIT=2 fails 4 "not known whether it has a session" "$TOOL" worktree rm unasked
+  stays "$wt/unasked" "$TOOL" unasked "a worktree of which a silent Claude says nothing"
+  DEV_LIMIT=2 ok "$TOOL" worktree rm unasked --force
+  case "$ERR" in *"not known whether another session"*) ;; *) die "a forced removal does not say what is not known" ;; esac
+  # Without the setting nobody asks Claude, as before: here a silent one
+  : > "$HOME/claude.log"
+  sed -i.bak 's/^AGENT_SESSION=.*/AGENT_SESSION=tmux/' "$CONFIG"
+  ok "$TOOL" worktree rm by-hand --dry-run
+  is "$(cat "$HOME/claude.log")" "" "what a removal without the setting asks Claude"
+  rm "${DEFAULT:?}/silent"
+  sed -i.bak 's/^AGENT_SESSION=.*/AGENT_SESSION=background/' "$CONFIG"
+  ok "$TOOL" worktree rm by-hand --force
+  case "$ERR" in *"stays in Claude's list: $(jobs_of "$WORK")"*) ;; *) die "a session that stays is not named" ;; esac
+  # Its own agent in tmux is in Claude's list too, and goes with its session as before; one
+  # in another terminal does not
+  issue jane/tool 7
+  ok "$TOOL" task 7 --tmux
+  for _ in $(seq 300); do ! grep -qx "$wt/issue-7" "$DEFAULT.terminals"/* 2> /dev/null || break; sleep 0.1; done
+  is "$(claude agents --json --all | jq -r --arg dir "$wt/issue-7" '.[] | select(.cwd == $dir) | .kind')" interactive "the agent of tmux in Claude's list"
+  ok "$TOOL" worktree rm issue-7 --dry-run
+  case "$ERR" in *"Would close the tmux session tool-issue-7"*) ;; *) die "the session of the agent is not named" ;; esac
+  (cd "$wt/issue-7" && exec "$HOME/bin/claude" hello > /dev/null 2>&1 < /dev/null) &
+  n=$!
+  for _ in $(seq 300); do [ ! -e "$DEFAULT.terminals/$n" ] || break; sleep 0.1; done
+  fails 4 "which dev has not started: in a terminal, process $n" "$TOOL" worktree rm issue-7
+  kill "$n"
+  wait "$n" 2> /dev/null || true
+  merged issue-7 7 "$(git -C "$TOOL" rev-parse issue-7)"
+  ok "$TOOL" worktree rm --finished --yes
+  is "$(printf '%s\n' "$OUT" | grep issue-7 | cut -f 1)" removed "rm --finished with an agent in tmux"
+  if session tool-issue-7; then die "the tmux session of the agent is left"; fi
+  pass "a session that dev has not started, and an agent that it started in tmux"
+
+  ok "$TOOL" pause 1
+  ok "$TOOL" worktree rm issue-1 --dry-run
+  case "$ERR" in *"Would remove the background session"*) ;; *) die "--dry-run does not name the session" ;; esac
+  touch "$wt/issue-1/unsaved"
+  fails 4 "uncommitted or untracked files" "$TOOL" worktree rm issue-1
+  [ -d "$a" ] || die "the session went before the checks of dev"
+  rm "${wt:?}/issue-1/unsaved"
+  ok "$TOOL" worktree rm issue-1
+  gone "$wt/issue-1" "$TOOL" issue-1 "a paused task"
+  [ ! -e "$a" ] || die "the session is still in the list"
+  [ ! -e "$TOOL/.git/dev/agent-issue-1" ] || die "the record is left"
+  # Finished, with a process that is idle
+  a="$DEFAULT/$(job issue-3)"
+  printf 'done' > "$a/state"
+  n="$(cat "$a/pid")"
+  ok "$TOOL" worktree rm issue-3
+  [ ! -e "$a" ] || die "the session of a finished task is still in the list"
+  if kill -0 "$n" 2> /dev/null; then die "its process still runs"; fi
+  ok "$TOOL" worktree rm issue-2 --force
+  gone "$wt/issue-2" "$TOOL" issue-2 "a forced removal"
+  pass "it goes with the worktree, after the checks of dev, also when forced"
+
+  # Merged, but its session still waits: kept
+  for n in 4 5; do merged "issue-$n" "$n" "$(git -C "$TOOL" rev-parse "issue-$n")"; done
+  printf blocked > "$DEFAULT/$(job issue-4)/state"
+  printf 'done' > "$DEFAULT/$(job issue-5)/state"
+  ok "$TOOL" worktree rm --finished --yes
+  is "$(printf '%s\n' "$OUT" | cut -f 1,2 | sort | xargs)" "kept issue-4 removed issue-5" "rm --finished"
+  case "$OUT" in *"waits for you"*"dev pause"*) ;; *) die "the way for the kept one is not named" ;; esac
+  # A worktree that went by git: its session stops the next start only while it runs
+  git -C "$TOOL" worktree remove --force "$wt/issue-4"
+  fails 4 "is left of a removed worktree and still runs" "$TOOL" task 4
+  crash "$DEFAULT/$(job issue-4)"
+  ok "$TOOL" task 4 --json
+  is "$(json .agent):$(jobs_of "$DEFAULT" | wc -w | xargs)" "started:1" "a task whose worktree went by git"
+  pass "rm --finished keeps one that waits; a worktree that went by git"
+}
+
+# dev worktree rm of one whose session is just being started or woken
+part_starting() {
+  local wt="$TOOL.worktrees" b n
+  claude_background
+  echo 'AGENT_SESSION=background' >> "$CONFIG"
+  # Claude lists it before its process is there: that is no session that has ended
+  echo 8 > "$DEFAULT/late"
+  killed_start 9
+  listed_when_waited
+  fails 4 "Its background session works" "$TOOL" worktree rm issue-9
+  case "$ERR" in *"is still under way"*) ;; *) die "dev does not say what it waits for" ;; esac
+  stays "$wt/issue-9" "$TOOL" issue-9 "a removal while its session starts"
+  # The same for one that is woken, also with --finished
+  b="$DEFAULT/$(job issue-9)"
+  merged issue-9 9 "$(git -C "$TOOL" rev-parse issue-9)"
+  by_hand stop "$(basename "$b")"
+  by_hand --resume "$(cat "$b/session")" --bg go
+  ok "$TOOL" worktree rm issue-9 --force --dry-run
+  case "$ERR" in *"Would remove the background session"*) ;; *) die "a session that is just woken is not named" ;; esac
+  ok "$TOOL" worktree rm --finished --yes
+  case "$OUT" in *$'issue-9\tits background session works'*) ;; *) die "a session that is just woken is not kept" ;; esac
+  # Woken only after dev has looked, here by what runs before a removal
+  by_hand stop "$(basename "$b")"
+  echo "WT_BEFORE_DONE='claude --resume $(cat "$b/session") --bg go'" >> "$CONFIG"
+  fails 4 "Its background session is just starting" "$TOOL" worktree rm issue-9
+  stays "$wt/issue-9" "$TOOL" issue-9 "a removal in which its session is woken"
+  sed -i.bak '/^WT_BEFORE_DONE=.claude/d' "$CONFIG"
+  # The call that wakes it outlives its dev: it is waited for, also when the list has no session
+  by_hand rm "$(basename "$b")"
+  killed resume 9
+  listed_when_waited
+  fails 4 "Its background session works" "$TOOL" worktree rm issue-9
+  stays "$wt/issue-9" "$TOOL" issue-9 "a removal while its session is woken"
+  rm "${DEFAULT:?}/late"
+  # One that never gets a process has ended, and goes
+  touch "$DEFAULT/unnoticed"
+  crash "$b"
+  ok "$TOOL" worktree rm issue-9
+  rm "${DEFAULT:?}/unnoticed"
+  [ ! -e "$b" ] || die "a session without a process is still in the list"
+  # Forced, it is not waited for, and the record leads to it afterwards
+  killed_start 10
+  ok "$TOOL" worktree rm issue-10 --force
+  case "$ERR" in *"is still being started"*) ;; *) die "a session that is still to come is not named" ;; esac
+  gone "$wt/issue-10" "$TOOL" issue-10 "a removal forced while its session starts"
+  rm "${DEFAULT:?}/held"
+  for _ in $(seq 400); do ! grep -q issue-10- "$DEFAULT"/*/name || break; sleep 0.1; done
+  b="$DEFAULT/$(basename "$(dirname "$(grep -l issue-10- "$DEFAULT"/*/name)")")"
+  ok "$TOOL" worktree rm issue-10 --force
+  [ ! -e "$b" ] && [ ! -e "$TOOL/.git/dev/agent-issue-10" ] || die "the session that came later, or its record, is left"
+  pass "a start that was cut off and is still under way"
+
+  # The same for one that is woken: it stays in the list, or it would come up again there
+  issue jane/tool 11
+  ok "$TOOL" task 11
+  b="$DEFAULT/$(job issue-11)"
+  ok "$TOOL" pause 11
+  killed resume 11
+  ok "$TOOL" worktree rm issue-11 --force
+  case "$ERR" in *"is still being started"*) ;; *) die "a session that is being woken is not named" ;; esac
+  gone "$wt/issue-11" "$TOOL" issue-11 "a removal forced while its session is woken"
+  [ -d "$b" ] || die "a session that is being woken was taken out of the list"
+  in_lib 'cd "$HOME/lab/tool"; dev_repo; dev_bg_look() { BG_STATE=gone; }; dev_bg_forget issue-11 "$DEV_MAIN.worktrees/issue-11"
+    dev_bg_look() { BG_STATE=stopped BG_RAW=stopped BG_PID=""; }; dev_bg_read .git/dev/agent-issue-11
+    OPT_force="" RM_PATH=/x; (dev_bg_rm_own end) || echo "code $?"'
+  is "$OUT" "code 4" "a removal whose session is being woken since the first look"
+  case "$ERR" in *"is still being started"*) ;; *) die "why it is refused is not named" ;; esac
+  [ -e "$TOOL/.git/dev/agent-issue-11" ] || die "the record of a session that is being woken is gone"
+  rm "${DEFAULT:?}/held"
+  for _ in $(seq 400); do ! runs "$b" || break; sleep 0.1; done
+  runs "$b" || die "the session was not woken"
+  # Forced, one that shows no process yet is stopped too, and nothing is left
+  echo 60 > "$DEFAULT/late"
+  n="$(cat "$b/pid")"
+  : > "$HOME/claude.log"
+  ok "$TOOL" worktree rm issue-11 --force
+  case "$ERR" in *"Removing the background session"*"(starting)"*) ;; *) die "the state of a session without a process is not named" ;; esac
+  grep -q "|stop|$(basename "$b")|" "$HOME/claude.log" || die "a session without a process was not stopped"
+  if kill -0 "$n" 2> /dev/null; then die "its process still runs"; fi
+  [ ! -e "$b" ] && [ ! -e "$TOOL/.git/dev/agent-issue-11" ] || die "the session without a process, or its record, is left"
+  pass "one that is being woken, and one that shows no process yet"
 }
 
 "part_$PART"

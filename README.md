@@ -123,6 +123,7 @@ The personal layer is these files in `~/.config/dotfiles/`:
 | `TMUX_NESTED_TOGGLE=false` | Drop the F12 nested-session toggle (set it on servers) |
 | `CLAUDE_STATUSLINE=false` | Don't add the status line to Claude accounts |
 | `CLAUDE_BELL=false` | Don't add the attention-bell hooks to Claude accounts, and remove them when present |
+| `AGENT_SESSION=background` | `dev task` and `dev review` start agents as background sessions of Claude Code instead of in tmux |
 | `EDITOR`, `TMUX_SESSION_WINDOWS` | Override the defaults |
 
 ### Terminal font
@@ -345,6 +346,9 @@ One command for any git repository on the machine, for you and for your agents. 
 ```bash
 dev task 42                      # start an agent on issue 42 in a worktree of its own, or go back to it
 dev review 57                    # the same to review somebody else's PR; nothing of it is run
+dev open 42                      # show the conversation of a task or review
+dev pause 42 57                  # pause background sessions; dev resume lets them go on
+dev resume --all                 # after a restart of the machine
 dev worktree new feature/login   # a worktree with its branch and tmux session
 dev worktree ls --all            # the worktrees of all known repositories, with what is unsaved
 dev worktree rm feature/login    # worktree, branch and session; refuses to lose work
@@ -360,8 +364,10 @@ dev stop                         # stop the app and the api of this worktree, an
 - **For agents.** The result goes to stdout (`--json` for all but `dev run <name>`, also for a failure) and every message to stderr. The exit code tells the kind of failure: 1 failed, 2 wrong usage, 3 not found or ambiguous, 4 refused with nothing changed. Without a terminal nothing is asked, no tmux client is switched, and a server that does not answer is given up. The same call twice does no harm.
 - **Tasks.** `dev task` checks with `gh` that the issue is open and that only owners, members and collaborators wrote in it, then starts `AGENT` with `CLAUDE_TASK_PROMPT` in the tmux window `agent`. Your own PR leads to the worktree of its branch. `--lang ru` sets the language of the chat and `--agent claude-work` the account. `dev task --new "add a CSV export"` writes the issue with you first.
 - **Reviews.** `dev review` takes one or more PRs, or an issue for all open PRs of others that close or mention it, as one review. The same call opens it again, also when its first PR is merged. The code is there only to be read: nothing is installed or run, git hooks are off, symbolic links are text files, and Claude does not load the PR's project settings.
+- **In the background.** With `--background`, or `AGENT_SESSION=background` in `config.sh`, `dev task` and `dev review` start the agent as a [background session](https://code.claude.com/docs/en/agent-view) of Claude Code instead of in tmux, so one terminal is enough for many tasks. The first call starts it and returns. The same call again, or `dev open 42`, shows the conversation; it goes on when you leave it with the left arrow or `Ctrl+Z`. A system notification with the project and the task tells when a turn ends or the agent asks (see [Claude Code](#claude-code)). `dev worktree ls` shows what each session does. After a restart of the machine `dev resume --all` lets those go on that worked, leaves those you had paused, and names those that wait for an answer. After two days without power Claude's list calls them all stopped, so one that you had stopped there by hand before the restart goes on too; `dev pause` is what keeps a session paused.
+- **What cannot run there.** An agent other than Claude Code, an account with `ENV`, `SECRET_ENV` or `PRE_CMD` (Claude's background service would not pass them on), and a repository in which you have not started that account once and trusted it. `dev` says so and starts nothing. Nor does it start one when Claude does not answer under one of your accounts, as a session might be there already. It also needs `jq` and `perl`.
 - **Outsiders.** An issue or PR that somebody else than an owner, member or collaborator wrote in is refused, as an agent would follow what it reads there. `--any-author` takes it once you have read it.
-- **Removing.** `dev worktree rm` refuses uncommitted files, commits that are neither on origin nor in a merged PR, a `.task/` that nothing saves, and a worktree in which a program runs in another tmux session. `--force` is for you to decide. The worktree's own sessions and servers end with it.
+- **Removing.** `dev worktree rm` refuses uncommitted files, commits that are neither on origin nor in a merged PR, a `.task/` that nothing saves, a background session that starts, works or waits for you, one that `dev` has not started (with `AGENT_SESSION=background`, also when Claude does not answer whether there is one; on a machine without `claude` there is none), and a worktree in which a program runs in another tmux session. `--force` is for you to decide. The worktree's own sessions and servers end with it.
 - **Servers.** `dev run app` replaces only the app that it started in the same worktree. If anything else holds the port, it says who and starts nothing. At a prompt the server has the keyboard; `dev stop` ends it from any other window of the same worktree.
 
 In zsh and in Omarchy's bash the Tab key completes commands, options and branches.
@@ -380,10 +386,11 @@ PROJECT_1_API_PORT=8080
 PROJECT_1_TEST="yarn nx affected -t test"   # dev run test; also _E2E, _STORYBOOK, _INSTALL, _REINSTALL
 PROJECT_1_TMUX_WINDOWS="bash:4:tiled agent:1 code:1"
 PROJECT_1_AGENT=claude-work                 # what dev task and dev review start (default: claude)
+PROJECT_1_AGENT_SESSION=background          # where they start it (default: AGENT_SESSION, else tmux)
 ```
 
 - **One block for a repository.** When two have the same `WT_REPO`, the first one counts, and `dev` says so. Two with the same `DIR` are an error for the repositories in it.
-- **Worktrees.** A new one gets a copy of `WT_ENV_FILES`, runs `WT_INSTALL`, and has a tmux session laid out by `TMUX_WINDOWS`. It goes next to the repo as `acme-<branch>`, or to `WT_DIR` (for all projects; `PROJECT_1_WT_DIR` for one). `{repo}` in it stands for the path of the repo: `WT_DIR="{repo}.worktrees"` gives `~/projects/acme.worktrees/<branch>`. In a folder without `{repo}`, which several projects may share, they are called `acme-<branch>`. Worktrees from before the setting stay where they are and are still found.
+- **Worktrees.** A new one gets a copy of `WT_ENV_FILES`, runs `WT_INSTALL`, and has a tmux session laid out by `TMUX_WINDOWS`, unless `dev task` or `dev review` starts its agent in the background. It goes next to the repo as `acme-<branch>`, or to `WT_DIR` (for all projects; `PROJECT_1_WT_DIR` for one). `{repo}` in it stands for the path of the repo: `WT_DIR="{repo}.worktrees"` gives `~/projects/acme.worktrees/<branch>`. In a folder without `{repo}`, which several projects may share, they are called `acme-<branch>`. Worktrees from before the setting stay where they are and are still found.
 - **Hooks.** Commands of your own that run in the worktree, with `WT_PROJECT`, `WT_BRANCH`, `WT_PATH` and `WT_REPO` set. `WT_AFTER_NEW` runs after a worktree was made and installed (a failure stops before the session), `WT_BEFORE_DONE` before one is removed (a failure stops the removal; without it a worktree with a `.task/` is only removed with `--force`). `PROJECT_1_WT_STOP` runs after `WT_BEFORE_DONE` and stops what still runs from that worktree, such as containers; its failure stops the removal too. It does not run for a review, as it is mostly code of the PR. The first two are for all projects, also for the repositories in a project's `DIR`; a repository of no project has no hooks.
 - **Task prompt.** In `CLAUDE_TASK_PROMPT`, `{url}` stands for the issue and `{lang}` for the language. A slash command serves tasks, reviews and tasks in words; any other prompt replaces only the task's.
 - **Modifiers.**
@@ -457,7 +464,9 @@ Each account uses `~/.claude-<name>` unless `CONFIG_DIR` says otherwise; an acco
 
 The status line shows the model, account, folder and branch on the left. On the right, pie glyphs show context-window usage and the 5-hour and weekly subscription limits; they turn yellow at 70% and red at 90%. The limits appear only for claude.ai Pro/Max logins.
 
-`install.sh` also registers [`tools/claude-bell.sh`](tools/claude-bell.sh) as a `Stop` and a `Notification` hook in each account's `settings.json`, next to any hooks of your own. The terminal bell then rings when Claude finishes a turn or waits for a permission or an answer. A turn that ends while background work will wake Claude up again stays silent; if Claude is still idle a minute later (a dev server never finishes), the bell rings then. In tmux the bell marks the window, and the status bar lists every session with a marked window in yellow before the clock as `session:window` (`myapp:2`), so from any session you see where an agent waits for you. Visiting that window clears the mark. `CLAUDE_BELL=false` removes the hooks.
+`install.sh` also registers [`tools/claude-bell.sh`](tools/claude-bell.sh) as a `Stop`, a `StopFailure` and a `Notification` hook in each account's `settings.json`, next to any hooks of your own. The terminal bell then rings when Claude finishes a turn or waits for a permission or an answer. A turn that ends while background work will wake Claude up again stays silent; if Claude is still idle a minute later (a dev server never finishes), the bell rings then. In tmux the bell marks the window, and the status bar lists every session with a marked window in yellow before the clock as `session:window` (`myapp:2`), so from any session you see where an agent waits for you. Visiting that window clears the mark.
+
+A background session has no terminal to ring in. One that `dev` started shows a system notification at the same moments instead, and when an error ends its turn (a limit of the account, for example), on macOS and on Linux (`notify-send`), with the project and the task and nothing of what Claude says. It stays silent while `dev open` or `claude attach` shows the conversation. `CLAUDE_BELL=false` removes the hooks, and with them the notifications.
 
 ## Updating
 

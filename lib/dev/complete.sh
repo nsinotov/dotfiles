@@ -30,8 +30,10 @@ dev_cmd_complete() {
     case "$last" in
       -*)
         case "$command" in
-          task) echo --lang --agent --any-author --new ;;
-          review) echo --lang --agent --any-author ;;
+          task) echo --lang --agent --any-author --new --background --tmux ;;
+          review) echo --lang --agent --any-author --background --tmux ;;
+          pause | resume) echo --all ;;
+          open) ;;
           'worktree new') echo --from ;;
           'worktree ls') echo --all ;;
           'worktree rm') echo --finished --force --dry-run --yes ;;
@@ -56,14 +58,17 @@ dev_cmd_complete() {
       --lang | --new) return ;;
     esac
     case "$command" in
-      '') printf '%s\n' task review worktree wt run stop help && return ;;
+      '') printf '%s\n' task review open pause resume worktree wt run stop help && return ;;
       worktree | wt) printf '%s\n' new ls rm ;;
-      help) if [ "$before" = help ]; then printf '%s\n' task review worktree run stop; else printf '%s\n' new ls rm; fi ;;
-      'worktree rm' | run | 'worktree new') dev_repo ;;
+      help) if [ "$before" = help ]; then printf '%s\n' task review open pause resume worktree run stop; else printf '%s\n' new ls rm; fi ;;
+      'worktree rm' | open | pause | resume | run | 'worktree new') dev_repo ;;
       *) return ;;
     esac
     case "$command:$before" in
-      'worktree rm':*) dev_complete_branches ;;
+      'worktree rm':* | open:open) dev_complete_branches ;;
+      pause:* | resume:*)
+        dev_complete_branches | while IFS= read -r name; do [ ! -e "$(dev_state agent "$name")" ] || echo "$name"; done
+        ;;
       run:*)
         for name in $DEV_RUN_NAMES; do ! dev_run_set "$name" || echo "$name"; done
         ;;

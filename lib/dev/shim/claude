@@ -1,0 +1,28 @@
+#!/bin/sh
+# Stands in for claude while dev starts an agent through the user's shell; see
+# dev_bg_agent in lib/dev/background.sh, the only one that puts it on PATH. The agent
+# may be any wrapper, and only here is it known what it calls claude with.
+#
+# DEV_SHIM_NOTE=<file>  Note the account folder there (- without one), start nothing
+# DEV_SHIM_DIR=<folder> Start claude under that account folder, whatever the wrapper chose
+
+here="${0%/*}"
+path=":$PATH:"
+while :; do
+  case "$path" in *":$here:"*) path="${path%%":$here:"*}:${path#*":$here:"}" ;; *) break ;; esac
+done
+path="${path#:}"
+PATH="${path%:}"
+export PATH
+
+if [ -n "${DEV_SHIM_NOTE:-}" ]; then
+  printf '%s\n' "${CLAUDE_CONFIG_DIR:--}" > "$DEV_SHIM_NOTE"
+  exit 0
+fi
+case "${DEV_SHIM_DIR:-}" in
+  '') echo "This claude is only for dev" >&2 && exit 1 ;;
+  -) unset CLAUDE_CONFIG_DIR ;;
+  *) export CLAUDE_CONFIG_DIR="$DEV_SHIM_DIR" ;;
+esac
+unset DEV_SHIM DEV_SHIM_DIR
+exec claude "$@"

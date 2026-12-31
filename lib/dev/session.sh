@@ -77,6 +77,18 @@ dev_session_own() {
   case $'\n'"$1" in *$'\n'"$cur:"*) ;; *) return 1 ;; esac
 }
 
+# dev_session_has <sessions as dev_sessions_in prints them> <pid> — whether the process
+# runs on the terminal of a pane of one of them, so that it ends with that
+dev_session_has() {
+  local line tty
+  tty="$(ps -o tty= -p "$2" 2> /dev/null | tr -d ' ')"
+  case "$1:$tty" in :* | *: | *:'?'*) return 1 ;; esac
+  while IFS= read -r line; do
+    ! tmux list-panes -s -t "${line%%:*}:" -F '#{pane_tty}' 2> /dev/null | grep -xF "/dev/$tty" > /dev/null || return 0
+  done <<< "$1"
+  return 1
+}
+
 # dev_session_of <worktree> <name> — its session: the one of that name, else the
 # first of its own; nothing when there is none
 dev_session_of() {
@@ -102,16 +114,28 @@ dev_session_saved() {
   [ ! -x "$save" ] || "$save" quiet > /dev/null 2>&1 || true
 }
 
-# dev_tmux_clean <args> — tmux for calls that may start its server, whose
-# environment every later session inherits: what dev_environment and
-# dev_quiet_ssh set for this process stays out. It starts in $HOME: where the folder of
+# dev_clean_env — before a call that may start a server, tmux or the background service
+# of Claude, whose environment every later session inherits: what dev_environment and
+# dev_quiet_ssh set for this process goes, and what a Claude that has called dev sets for
+# its commands, by which a later one would be taken for a part of that. Its account folder
+# and cloud provider stay. Only in a subshell
+dev_clean_env() {
+  local name
+  unset GIT_TERMINAL_PROMPT GH_PROMPT_DISABLED GIT_SSH_COMMAND
+  [ "$DEV_TTY" = true ] || unset GIT_ASKPASS SSH_ASKPASS_REQUIRE GCM_INTERACTIVE
+  [ -z "${DEV_SSH_BEFORE:-}" ] || export GIT_SSH_COMMAND="$DEV_SSH_BEFORE"
+  [ -n "${CLAUDECODE:-}" ] || return 0
+  for name in $(compgen -e); do
+    case "$name" in CLAUDE_CONFIG_DIR | CLAUDE_CODE_USE_*) ;; CLAUDE* | AI_AGENT) unset "$name" ;; esac
+  done
+}
+
+# dev_tmux_clean <args> — tmux for calls that may start its server. It starts in $HOME: where the folder of
 # the server is a removed worktree, tmux 3.8 opens every later pane in that one
 dev_tmux_clean() {
   (
     cd "$HOME" || exit 1
-    unset GIT_TERMINAL_PROMPT GH_PROMPT_DISABLED GIT_SSH_COMMAND
-    [ "$DEV_TTY" = true ] || unset GIT_ASKPASS SSH_ASKPASS_REQUIRE GCM_INTERACTIVE
-    [ -z "${DEV_SSH_BEFORE:-}" ] || export GIT_SSH_COMMAND="$DEV_SSH_BEFORE"
+    dev_clean_env
     tmux "$@"
   )
 }

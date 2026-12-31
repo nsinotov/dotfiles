@@ -1,0 +1,176 @@
+#!/usr/bin/env bash
+# ===========================================
+# A stand-in for claude that keeps background sessions, for test/dev.sh
+# ===========================================
+# It behaves as version 2.1.358 was seen to do: a list per account folder; a session is
+# listed before its process shows; one that is told to go on while it runs, while its
+# process still ends, or with options, is copied under a new id. One that an error of the
+# API has stopped is failed, with a process that is idle. One in a terminal is listed too,
+# without an id and a state.
+#
+# ~/claude/<account folder>/<id>/ has a file for each thing known of a session. Switches
+# are files in the account folder:
+#   off        background sessions are switched off
+#   silent     the list never comes
+#   broken     the list ends with an error
+#   fails      nothing starts in the background
+#   untrusted  the folder is not trusted
+#   slow       a stopped process ends only the seconds in this file later
+#   breaks     a session that is told to go on ends at once
+#   copies     every session that is told to go on is copied
+#   late       the process of a session shows only the seconds in this file after its start
+#   unnoticed  a session whose process has crashed stays at work, not failed
+#   held       a start comes into the list only when this file is gone, or after a minute
+#   hangs      a start does not return after the session is in the list
+#   stuck      no session can be removed
+#   clears     the user gives /clear in a session that is opened
+
+dir="$HOME/claude/$(basename "${CLAUDE_CONFIG_DIR:-default}")"
+mkdir -p "$dir"
+{ printf '%s|' "$(basename "$dir")" "$@"; echo; } >> "$HOME/claude.log"
+
+get() { cat "$dir/$1/$2" 2> /dev/null; }
+put() { printf '%s' "$3" > "$dir/$1/$2"; }
+alive() { [ -n "$(get "$1" pid)" ] && kill -0 "$(get "$1" pid)" 2> /dev/null; }
+begin() {
+  # Nothing of it may hold the caller, or end with it
+  perl -MPOSIX=setsid -e 'setsid; exec @ARGV' sleep 300 < /dev/null > /dev/null 2>&1 &
+  # In this order, as another call may list it between two of them
+  put "$1" since "$(perl -MTime::HiRes=time -e 'print time')"
+  put "$1" pid $!
+  put "$1" state working
+}
+# new <id> <conversation>
+new() {
+  mkdir -p "$dir/$1"
+  put "$1" session "$2"
+  put "$1" cwd "$(pwd -P)"
+  put "$1" name "${name:-$1}"
+  put "$1" env "$(env)"
+  # Whether dev knew the name before the start, as a call may be cut off
+  put "$1" noted "$(cat "$HOME"/*/*/.git/dev/agent-* 2> /dev/null | grep -xF -- "${name:-none}")"
+  printf '%s\n' "${words[@]}" > "$dir/$1/args"
+}
+said() {
+  echo "backgrounded · $1 · $(get "$1" name)"
+  echo "  claude attach $1    open in this terminal"
+}
+
+[ ! -e "$dir/off" ] || { echo "'$1' is disabled by CLAUDE_CODE_DISABLE_AGENT_VIEW." >&2; exit 1; }
+
+case "$1" in
+  --version) echo "2.1.358 (Claude Code)" && exit ;;
+  agents)
+    [ ! -e "$dir/silent" ] || sleep 98
+    [ ! -e "$dir/broken" ] || { echo "Cannot reach the service" >&2; exit 1; }
+    # In one process, as dev asks often
+    perl -MTime::HiRes=time -e '
+      my $dir = shift;
+      sub get { open(my $in, "<", $_[0]) or return ""; local $/; my $all = <$in>; $all // "" }
+      my $late = get("$dir/late") || 0.5;
+      for my $one (glob("\"$dir\"/*/")) {
+        $one =~ s{/$}{};
+        my ($id) = $one =~ m{([^/]*)$};
+        my ($state, $pid, $shown) = (get("$one/state"), get("$one/pid"), 0);
+        if ($pid && kill(0, $pid)) {
+          $shown = $pid if !-e "$one/ending" && time - get("$one/since") >= $late;
+        } elsif ($state eq "working" && !-e "$dir/unnoticed") {
+          $state = "failed"; # its process ended by itself, or with the machine
+          open(my $out, ">", "$one/state"); print $out $state; close $out;
+        }
+        print join("\t", $id, get("$one/session"), get("$one/cwd"), get("$one/name"), $state || "working", $shown), "\n";
+      }' "$dir" | jq -R 'split("\t") | (.[5] | tonumber) as $pid
+        | {id: .[0], sessionId: .[1], cwd: .[2], kind: "background", name: .[3], state: .[4]}
+        + if $pid == 0 then {} else {pid: $pid, status: (if .[4] == "working" then "busy" else "idle" end)} end' > "$dir.list.$$"
+    for one in "$dir.terminals"/*; do
+      pid="$(basename "$one")"
+      kill -0 "$pid" 2> /dev/null || continue
+      jq -n --arg cwd "$(cat "$one")" --argjson pid "$pid" '
+        {pid: $pid, cwd: $cwd, kind: "interactive", sessionId: "in-a-terminal", name: "a terminal", status: "idle"}' >> "$dir.list.$$"
+    done
+    jq -s . "$dir.list.$$"
+    rm "$dir.list.$$"
+    exit
+    ;;
+  stop)
+    [ -d "$dir/$2" ] || { echo "No session matching '$2'" >&2; exit 1; }
+    pid="$(get "$2" pid)"
+    [ "$(get "$2" state)" = failed ] || put "$2" state stopped
+    if ! alive "$2"; then :; elif [ -e "$dir/slow" ]; then
+      : > "$dir/$2/ending"
+      (sleep "$(cat "$dir/slow")"; kill "$pid"; rm -f "${dir:?}/${2:?}/ending") < /dev/null > /dev/null 2>&1 &
+    else
+      kill "$pid"
+    fi
+    echo "stopped $2"
+    exit
+    ;;
+  rm)
+    [ -d "$dir/$2" ] && [ ! -e "$dir/stuck" ] || { echo "No session matching '$2'" >&2; exit 1; }
+    ! alive "$2" || kill "$(get "$2" pid)"
+    mkdir -p "$dir.conversations"
+    # One that never had a process never had a conversation either
+    [ -z "$(get "$2" pid)" ] || : > "$dir.conversations/$(get "$2" session)"
+    rm -r "${dir:?}/${2:?}"
+    echo "removed $2"
+    exit
+    ;;
+  logs)
+    [ "$(get "$2" state)" != failed ] || [ -e "$dir/breaks" ] || echo "No conversation found with session ID: $(get "$2" session)"
+    exit
+    ;;
+  attach)
+    # As any program with a screen of its own it needs the terminal
+    { stty -echo && stty echo; } < /dev/tty || exit 1
+    echo "the screen of $2"
+    pwd -P > "$HOME/attached"
+    [ ! -e "$dir/clears" ] || put "$2" session "$(printf '%04x%04x' "$RANDOM" "$RANDOM")-after-clear"
+    find "$HOME"/*/*/.git/dev -name 'lock-*' >> "$HOME/locks"
+    exit
+    ;;
+esac
+
+bg=false resume="" name="" word="" options="" words=("$@")
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --bg) bg=true ;;
+    --resume) resume="$2" && shift ;;
+    --name) name="$2" options=true && shift ;;
+    --setting-sources | --settings) options=true && shift ;;
+    --*) options=true ;;
+    *) word="$1" ;;
+  esac
+  shift
+done
+
+if [ "$bg" = false ]; then # the agent of a tmux session, as the other stand-in notes it
+  mkdir -p "$dir.terminals"
+  pwd -P > "$dir.terminals/$$"
+  { echo claude; pwd -P; printf '%s\n' "${words[@]}"; } > "$HOME/agents/$$.new"
+  mv "$HOME/agents/$$.new" "$HOME/agents/$$"
+  exec sleep 300
+fi
+[ ! -e "$dir/fails" ] || { echo "Nothing starts here" >&2; exit 1; }
+[ ! -e "$dir/untrusted" ] || { echo "Workspace not trusted. Run claude there once." >&2; exit 1; }
+
+for _ in $(seq 600); do [ -e "$dir/held" ] || break; sleep 0.1; done
+id="${resume%%-*}" fresh="$(printf '%04x%04x' "$RANDOM" "$RANDOM")"
+if [ -z "$resume" ]; then
+  id="$fresh"
+  new "$id" "$id-0000-4000-8000-000000000000"
+  begin "$id"
+elif [ ! -d "$dir/$id" ] && [ ! -e "$dir/copies" ]; then # it is no longer in the list
+  new "$id" "$resume"
+  printf '%s\n' "$word" > "$dir/$id/told"
+  if [ -e "$dir.conversations/$resume" ]; then begin "$id"; else put "$id" state failed; fi
+elif [ -n "$options" ] || [ -e "$dir/copies" ] || alive "$id"; then
+  id="$fresh"
+  new "$id" "$id-0000-4000-8000-000000000000"
+  begin "$id"
+  echo "note: this started a copy as $id."
+else
+  printf '%s\n' "$word" >> "$dir/$id/told"
+  if [ -e "$dir/breaks" ]; then put "$id" state failed; else begin "$id"; fi
+fi
+[ ! -e "$dir/hangs" ] || sleep 98
+said "$id"

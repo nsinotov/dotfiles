@@ -213,17 +213,22 @@ dev_run_lock() { dev_lock "run:${RUN_GIT##*/}"; }
 # ----
 # dev_run_left <worktree> [end] — before a worktree is removed: the servers dev run has
 # started there, which would go on in a folder that is gone and keep their ports. Names
-# them, and refuses when one may not be ended; with "end" it ends them
+# them, and refuses when one may not be ended; with "end" it ends them, with "keep"
+# (dev pause) it only says that they go on
 dev_run_left() {
   local file
   [ -d "$1" ] || return 0
   RUN_GIT="$(git -C "$1" rev-parse --absolute-git-dir)" || return 0
   for file in "$RUN_GIT"/dev/run-*; do
     [ -f "$file" ] || continue
-    [ -z "${2:-}" ] || dev_run_lock
+    [ "${2:-}" != end ] || dev_run_lock
     RUN_NOTE="$(cat "$file")"
     RUN_OWN="$(dev_group "$RUN_NOTE" | xargs)"
     [ -n "$RUN_OWN" ] || continue
+    if [ "${2:-}" = keep ]; then
+      dev_say "The ${file##*-} that dev run started there keeps running (process $RUN_OWN). To stop it: dev stop -C $(dev_quote "$1")"
+      continue
+    fi
     if ! dev_may_end "$RUN_OWN" "${RUN_NOTE%%.*}"; then
       RUN_UNSURE="$RUN_OWN"
       dev_run_unsure "${file##*-}"

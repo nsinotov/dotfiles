@@ -1,6 +1,6 @@
 # shellcheck shell=bash
 # Sourced by tools/dev — dev task and dev review: from a number on GitHub to an
-# agent that works on it in a worktree and tmux session of its own
+# agent that works on it in a worktree of its own, in tmux or in a background session
 #
 # T_WAY is what was asked, task or review; neither ever becomes the other. T_SET
 # holds the PRs of a review, T_ISSUES the issues it started from.
@@ -35,8 +35,13 @@ dev_ready() {
   T_LANG="${OPT_lang:-}" T_AGENT="${OPT_agent:-}" T_ANY="${OPT_any_author:-}"
   T_SET="" T_ISSUES="" T_ISSUE_URLS="" T_UNTOLD="" T_OTHERS="" DEV_START=""
   [ -z "$T_LANG" ] || dev_is_lang "$T_LANG" || dev_usage "Not a language code: $T_LANG" "Two or three letters, maybe with a region: ru, ua, pt-BR"
+  [ "$OPT_background$OPT_tmux" != truetrue ] || dev_usage "Either --background or --tmux"
   dev_repo "$NUMBERS_REPO"
-  dev_agent_set pane
+  case "$S_SESSION" in
+    tmux | background) ;;
+    *) dev_die 1 "AGENT_SESSION in config.sh is tmux or background, not $S_SESSION" "Nothing was created" ;;
+  esac
+  if [ "$OPT_background" = true ] || { [ "$S_SESSION" = background ] && [ "$OPT_tmux" != true ]; }; then dev_agent_set background; else dev_agent_set pane; fi
   command -v gh > /dev/null 2>&1 || dev_die 1 "A $DEV_COMMAND needs gh (GitHub CLI)" "Nothing was created"
   dev_has_origin || dev_die 4 "The repository has no origin, so it has no issues or PRs on GitHub" "$DEV_MAIN"
 }
@@ -61,7 +66,7 @@ dev_numbers() {
 # ----
 # dev task <issue|own PR> | dev task --new "<words>"
 dev_cmd_task() {
-  dev_options "any-author new" "lang agent" "$@"
+  dev_options "any-author new background tmux" "lang agent" "$@"
   [ "$OPT_new" != true ] || { dev_new_issue; return; }
   dev_numbers
   [ ${#NUMBERS[@]} -eq 1 ] || dev_usage "Give the number or address of one issue, or of a PR of yours"
@@ -74,7 +79,7 @@ dev_cmd_task() {
 # dev review <PR|issue>... — one review, of one PR or of a set
 dev_cmd_review() {
   local n
-  dev_options "any-author" "lang agent" "$@"
+  dev_options "any-author background tmux" "lang agent" "$@"
   dev_numbers
   [ ${#NUMBERS[@]} -gt 0 ] || dev_usage "Give the number or address of a PR, of several, or of an issue"
   T_WAY=review
@@ -258,8 +263,14 @@ dev_open_review() {
   dev_lock reviews
   dev_lock "$branch"
   dev_locate "$branch"
+  dev_bg_choose "$branch" review
   dev_prompt review "$3"
-  dev_agent_ready "$(dev_agent_command review)"
+  # shellcheck disable=SC2086  # numbers
+  if [ "$DEV_BG" = true ]; then
+    dev_bg_prepare "$branch" "$(dev_agent_command review)" $T_SET $T_ISSUES
+  else
+    dev_agent_ready "$(dev_agent_command review)"
+  fi
   DEV_CREATED=false DEV_FROM="" DEV_INSTALL=none REVIEW_BEHIND=false
   if [ "$DEV_KNOWN" = true ]; then
     # One made before reviews had their own git config gets it now
@@ -290,9 +301,10 @@ dev_open_review() {
 dev_open_task() {
   dev_lock "$2"
   dev_locate "$2"
+  dev_bg_choose "$2" task
   [ "$DEV_KNOWN" = true ] || dev_task_back "$1" "$2"
   dev_prompt task "$IS_URL"
-  dev_agent_ready "$(dev_agent_command task)"
+  if [ "$DEV_BG" = true ]; then dev_bg_prepare "$2" "$(dev_agent_command task)" "$1"; else dev_agent_ready "$(dev_agent_command task)"; fi
   dev_make "$2"
   dev_agent_open task "$IS_WHAT" "$IS_URL"
   dev_opened task "$2" "$IS_URL"
@@ -361,6 +373,10 @@ dev_agent_open() {
   if [ "$1" = review ]; then
     label=Review note=" (nothing was installed or run there)" started="Review started; nothing was installed or run"
   fi
+  if [ "$DEV_BG" = true ]; then
+    dev_bg_open "$label" "$2" "$3"
+    return
+  fi
   [ "$DEV_CREATED" = true ] || started="$label opened again, agent started"
   if [ -z "$DEV_SESSION" ]; then
     DEV_AGENT=none
@@ -388,17 +404,24 @@ dev_agent_open() {
 # dev_opened task|review <branch> <urls> — the result on stdout, then the session on
 # the screen when it was open before
 dev_opened() {
+  local background=null
   if [ "${OPT_json:-}" = true ]; then
-    jq -n --arg repo "$DEV_MAIN" --arg project "$S_NAME" --arg kind "$1" --arg branch "$2" --arg path "$DEV_WT" \
+    [ "$DEV_BG" = false ] || background="$(dev_bg_json)"
+    jq -n --argjson background "$background" --arg repo "$DEV_MAIN" --arg project "$S_NAME" --arg kind "$1" --arg branch "$2" --arg path "$DEV_WT" \
       --arg session "$DEV_SESSION" --argjson created "$DEV_CREATED" --arg from "$DEV_FROM" --arg install "$DEV_INSTALL" \
       --arg agent "$DEV_AGENT" --arg start "$DEV_START" --arg urls "$3" --arg prs "$T_SET" --arg untold "$T_UNTOLD" --arg others "$T_OTHERS" --argjson behind "${REVIEW_BEHIND:-false}" '
       def value: if . == "" then null else . end;
       def words: split(" ") | map(select(. != ""));
       {repo: $repo, project: ($project | value), kind: $kind, urls: ($urls | words), prs: ($prs | words | map(tonumber)),
         branch: $branch, path: $path, session: ($session | value), created: $created, from: ($from | value), install: $install,
-        agent: $agent, start: ($start | value), untold: ($untold | words), others: ($others | words), behind: $behind}'
+        agent: $agent, start: ($start | value), untold: ($untold | words), others: ($others | words), behind: $behind,
+        background: $background}'
   else
     printf '%s\n' "$DEV_WT"
+  fi
+  if [ "$DEV_BG" = true ]; then
+    [ "$DEV_BG_NEW" = true ] || dev_bg_screen
+    return
   fi
   [ -z "$DEV_SESSION" ] || [ "$DEV_CREATED" = true ] || dev_go
 }
@@ -419,7 +442,7 @@ dev_words() {
 # dev_new_issue — dev task --new "<words>"
 dev_new_issue() {
   [ ${#ARGS[@]} -gt 0 ] || dev_usage "Give the task in words"
-  [ "$OPT_any_author$OPT_json" = "" ] || dev_usage "--new takes no --any-author and no --json"
+  [ "$OPT_any_author$OPT_json$OPT_background$OPT_tmux" = "" ] || dev_usage "--new takes no --any-author, --json, --background or --tmux"
   [ "$DEV_TTY" = true ] && [ -t 1 ] ||
     dev_die 4 "--new talks with the user, so it needs a terminal" "Write the issue yourself: gh issue create; then: dev task <number>"
   T_LANG="$OPT_lang" T_AGENT="$OPT_agent" T_ANY=""

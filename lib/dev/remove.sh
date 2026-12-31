@@ -169,7 +169,7 @@ dev_rm_find() {
           [ ! -e "$RM_PATH" ] || dev_die 4 "This folder is not a worktree of the repository" "$RM_PATH" "repository: $DEV_MAIN"
           RM_BRANCH="$want"
           if ! git -C "$DEV_MAIN" show-ref --verify --quiet "refs/heads/$want"; then
-            [ -n "$(dev_sessions_in "$RM_PATH" "$(dev_session_name "$want")")" ] ||
+            [ -n "$(dev_sessions_in "$RM_PATH" "$(dev_session_name "$want")")" ] || [ -e "$(dev_state agent "$want")" ] ||
               dev_die 3 "Nothing to clean up: there is no worktree, branch or session $want" "repository: $DEV_MAIN" "See: dev worktree ls$DEV_AT"
           elif dev_base && [ "$want" = "$S_BASE" ]; then
             dev_die 4 "$want is the base branch of the repository" "$DEV_MAIN"
@@ -289,6 +289,7 @@ dev_rm_there() {
 # dev_rm_forget <branch> <path> — drop what .git/dev/ has of a removed worktree, the note last
 dev_rm_forget() {
   [ -z "$1" ] || rm -f "$(dev_state setup "$1")" "$(dev_state install "$1")"
+  dev_bg_forget "$1" "$2"
   rm -f "$(dev_state removing "${1:-detached-${2##*/}}")"
 }
 
@@ -344,13 +345,10 @@ dev_rm_away() {
 # to be kept elsewhere. Runs in a subshell, as it exits
 dev_rm_one() {
   local list branch lock path name task failed="" closed=""
-  DEV_RM_ARG="$1" RM_ASKED="$1" RM_KEPT="${2:-}"
+  DEV_RM_ARG="$1" RM_KEPT="${2:-}"
   RM_SESSIONS="" RM_OTHERS="" RM_BRANCH="" RM_PATH="" RM_TIP="" RM_BROKEN=false RM_AWAY=""
   dev_repo
-  case "$1" in
-    '~/'*) RM_ASKED="$(dev_real "$HOME${1#\~}")" ;;
-    /* | . | ./* | .. | ../*) RM_ASKED="$(dev_real "$1")" ;;
-  esac
+  RM_ASKED="$(dev_path_given "$1")"
   if dev_rm_rest && ! dev_rm_there; then
     # Asked for by its path, or by its name with dashes: what is left has the name in the
     # note. By name that is also a worktree made since, with the checks of any other
@@ -392,6 +390,7 @@ dev_rm_one() {
   dev_rm_panes
   ! dev_session_own "$RM_SESSIONS" ||
     dev_die 4 "This command runs in the tmux session of the worktree" "$RM_PATH" "Run it from another session or terminal"
+  dev_bg_rm check
   dev_rm_guard
   [ "$RM_BROKEN" = true ] || dev_run_left "$RM_PATH"
   if [ "$OPT_dry_run" = true ]; then
@@ -424,6 +423,7 @@ dev_rm_one() {
   # tmux server that restarted during the hooks gives the same ids to others
   dev_rm_panes
   dev_rm_say_panes Closing
+  dev_bg_rm end
   if [ -n "$RM_SESSIONS" ]; then
     while IFS= read -r name; do tmux kill-session -t "${name%%:*}" || failed="$failed session ${name#*:};"; done <<< "$RM_SESSIONS"
     dev_session_saved
@@ -508,6 +508,15 @@ dev_finished() {
       dev_rm_result kept "this command runs in its tmux session"
       continue
     fi
+    if dev_bg_find "$branch" "$path"; then
+      dev_bg_look
+      [ "$BG_STATE" != starting ] || dev_bg_settle
+      if dev_bg_own; then DEV_WHY="this command runs in its background session"; elif dev_bg_busy; then DEV_WHY="its background session $DEV_WHY"; else DEV_WHY=""; fi
+      if [ -n "$DEV_WHY" ]; then
+        dev_rm_result kept "$DEV_WHY"
+        continue
+      fi
+    fi
     if [ -d "$path" ] && dev_files_lost "$path" "$branch"; then
       dev_rm_result kept "$DEV_WHY"
       continue
@@ -568,7 +577,7 @@ dev_rm_finished() {
   fi
   if [ "$dry" != true ] && [ "$OPT_yes" != true ]; then
     if [ "$DEV_TTY" = true ]; then
-      printf 'Remove these with their .task/, tmux session and local branch: %s? [y/N] ' "${FINISHED[*]}" >&2
+      printf 'Remove these with their .task/, tmux and background sessions and local branch: %s? [y/N] ' "${FINISHED[*]}" >&2
       read -r answer
       case "$answer" in
         y | Y) ;;
@@ -596,6 +605,7 @@ dev_rm_finished() {
 dev_cmd_rm() {
   local out code
   dev_options "force dry-run finished yes" "" "$@"
+  DEV_BG_CACHE="$(mktemp -d)"
   if [ "$OPT_finished" = true ]; then
     [ ${#ARGS[@]} -eq 0 ] || dev_usage "--finished finds the worktrees itself: give no branch"
     [ "$OPT_force" != true ] || dev_usage "--finished removes only what is saved, so it takes no --force"

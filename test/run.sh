@@ -205,7 +205,7 @@ accounts="$HOME/.aliases.d/claude-accounts.sh"
 [ -f "$HOME/.ci-hook-ran" ] || die "local install.sh hook did not run"
 [ "$(jq -r '.statusLine.command' "$HOME/.claude-ci/settings.json")" = "$REPO/tools/claude-statusline.sh" ] ||
   die "status line not added to claude-ci settings.json"
-for event in Stop Notification; do
+for event in Stop StopFailure Notification; do
   [ "$(jq -r --arg e "$event" '.hooks[$e][0].hooks[0].command' "$HOME/.claude-other/settings.json")" = \
     "$REPO/tools/claude-bell.sh" ] || die "bell hook not added to $event in claude-other settings.json"
 done
@@ -313,7 +313,7 @@ cd "$HOME"
 offered() {
   zsh -i -c 'compadd() { shift; print -r -- "$@"; }; words=("$@"); CURRENT=$#; _dev_complete_zsh' _ "$@" 2>/dev/null | xargs
 }
-[ "$(offered dev r)" = "review run" ] || die "completion of dev r: $(offered dev r)"
+[ "$(offered dev r)" = "review resume run" ] || die "completion of dev r: $(offered dev r)"
 [ "$(offered dev worktree rm -C "$wt_root/acme-core" '')" = "feature/login other" ] ||
   die "completion of dev worktree rm: $(offered dev worktree rm -C "$wt_root/acme-core" '')"
 echo work > "$wt_root/elsewhere/notes"
