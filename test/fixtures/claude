@@ -1,0 +1,139 @@
+#!/usr/bin/env bash
+# ===========================================
+# A stand-in for claude that keeps background sessions, for test/dev.sh
+# ===========================================
+# It behaves as version 2.1.358 was seen to do: a list per account folder; a session is
+# listed before its process shows; one that is told to go on while it runs, while its
+# process still ends, or with options, is copied under a new id.
+#
+# ~/claude/<account folder>/<id>/ has a file for each thing known of a session. Switches
+# are files in the account folder:
+#   off        background sessions are switched off
+#   silent     the list never comes
+#   untrusted  the folder is not trusted
+#   slow       a stopped process ends a second later
+#   breaks     a session that is told to go on ends at once
+#   copies     every session that is told to go on is copied
+
+dir="$HOME/claude/$(basename "${CLAUDE_CONFIG_DIR:-default}")"
+mkdir -p "$dir"
+{ printf '%s|' "$(basename "$dir")" "$@"; echo; } >> "$HOME/claude.log"
+
+get() { cat "$dir/$1/$2" 2> /dev/null; }
+put() { printf '%s' "$3" > "$dir/$1/$2"; }
+alive() { [ -n "$(get "$1" pid)" ] && kill -0 "$(get "$1" pid)" 2> /dev/null; }
+now() { perl -MTime::HiRes=time -e 'printf "%d", time * 10'; }
+begin() {
+  # shellcheck disable=SC2217  # nothing of it may hold the caller
+  sleep 300 < /dev/null > /dev/null 2>&1 &
+  put "$1" pid $!
+  put "$1" since "$(now)"
+  put "$1" state working
+}
+# new <id> <conversation>
+new() {
+  mkdir -p "$dir/$1"
+  put "$1" session "$2"
+  put "$1" cwd "$(pwd -P)"
+  put "$1" name "${name:-$1}"
+  put "$1" env "$(env)"
+  printf '%s\n' "${words[@]}" > "$dir/$1/args"
+}
+said() {
+  echo "backgrounded · $1 · $(get "$1" name)"
+  echo "  claude attach $1    open in this terminal"
+}
+
+[ ! -e "$dir/off" ] || { echo "'$1' is disabled by CLAUDE_CODE_DISABLE_AGENT_VIEW." >&2; exit 1; }
+
+case "$1" in
+  agents)
+    [ ! -e "$dir/silent" ] || sleep 98
+    for one in "$dir"/*/; do
+      [ -d "$one" ] || continue
+      id="$(basename "$one")" pid=0
+      if alive "$id"; then
+        [ -e "$one/ending" ] || [ $(($(now) - $(get "$id" since))) -lt 5 ] || pid="$(get "$id" pid)"
+      elif [ "$(get "$id" state)" = working ]; then
+        put "$id" state failed # its process ended by itself, or with the machine
+      fi
+      jq -n --arg id "$id" --arg session "$(get "$id" session)" --arg cwd "$(get "$id" cwd)" --arg name "$(get "$id" name)" \
+        --argjson pid "$pid" --arg state "$(get "$id" state)" '
+        {id: $id, sessionId: $session, cwd: $cwd, kind: "background", name: $name, state: $state}
+        + if $pid == 0 then {} else {pid: $pid, status: (if $state == "working" then "busy" else "idle" end)} end'
+    done | jq -s .
+    exit
+    ;;
+  stop)
+    [ -d "$dir/$2" ] || { echo "No session matching '$2'" >&2; exit 1; }
+    pid="$(get "$2" pid)"
+    put "$2" state stopped
+    if ! alive "$2"; then :; elif [ -e "$dir/slow" ]; then
+      : > "$dir/$2/ending"
+      (sleep 1.5; kill "$pid"; rm -f "${dir:?}/${2:?}/ending") < /dev/null > /dev/null 2>&1 &
+    else
+      kill "$pid"
+    fi
+    echo "stopped $2"
+    exit
+    ;;
+  rm)
+    [ -d "$dir/$2" ] || { echo "No session matching '$2'" >&2; exit 1; }
+    ! alive "$2" || kill "$(get "$2" pid)"
+    mkdir -p "$dir.conversations"
+    # One that never had a process never had a conversation either
+    [ -z "$(get "$2" pid)" ] || : > "$dir.conversations/$(get "$2" session)"
+    rm -r "${dir:?}/${2:?}"
+    echo "removed $2"
+    exit
+    ;;
+  logs)
+    [ "$(get "$2" state)" != failed ] || [ -e "$dir/breaks" ] || echo "No conversation found with session ID: $(get "$2" session)"
+    exit
+    ;;
+  attach)
+    echo "the screen of $2"
+    find "$HOME"/*/*/.git/dev -name 'lock-*' >> "$HOME/locks"
+    exit
+    ;;
+esac
+
+bg=false resume="" name="" word="" options="" words=("$@")
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --bg) bg=true ;;
+    --resume) resume="$2" && shift ;;
+    --name) name="$2" options=true && shift ;;
+    --setting-sources | --settings) options=true && shift ;;
+    --*) options=true ;;
+    *) word="$1" ;;
+  esac
+  shift
+done
+
+if [ "$bg" = false ]; then # the agent of a tmux session, as the other stand-in notes it
+  { echo claude; pwd -P; printf '%s\n' "${words[@]}"; } > "$HOME/agents/$$.new"
+  mv "$HOME/agents/$$.new" "$HOME/agents/$$"
+  exec sleep 60
+fi
+[ ! -e "$dir/untrusted" ] || { echo "Workspace not trusted. Run claude there once." >&2; exit 1; }
+
+id="${resume%%-*}" fresh="$(printf '%04x%04x' "$RANDOM" "$RANDOM")"
+if [ -z "$resume" ]; then
+  id="$fresh"
+  new "$id" "$id-0000-4000-8000-000000000000"
+  begin "$id"
+elif [ ! -d "$dir/$id" ]; then # it is no longer in the list
+  new "$id" "$resume"
+  printf '%s\n' "$word" > "$dir/$id/told"
+  if [ -e "$dir.conversations/$resume" ]; then begin "$id"; else put "$id" state failed; fi
+elif [ -n "$options" ] || [ -e "$dir/copies" ] || alive "$id"; then
+  id="$fresh"
+  new "$id" "$id-0000-4000-8000-000000000000"
+  begin "$id"
+  echo "note: this started a copy as $id."
+else
+  printf '%s\n' "$word" >> "$dir/$id/told"
+  if [ -e "$dir/breaks" ]; then put "$id" state failed; else begin "$id"; fi
+fi
+said "$id"

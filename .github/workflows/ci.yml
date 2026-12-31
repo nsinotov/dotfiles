@@ -22,7 +22,8 @@ jobs:
             tools/vpn tools/wm tools/claude-statusline.sh tools/claude-bell.sh \
             lib/omarchy.sh omarchy/bashrc.sh shell/aliases/dev.sh \
             test/run.sh test/macos-dry-run.sh test/claude-bell.sh test/omarchy.sh \
-            test/uninstall-prompts.sh tools/dev test/dev.sh
+            test/uninstall-prompts.sh tools/dev test/dev.sh \
+            lib/dev/shim/claude test/fixtures/claude
 
   fresh-install:
     name: Fresh install (Ubuntu in Docker)

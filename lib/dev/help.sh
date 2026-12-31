@@ -15,12 +15,15 @@ dev_help() {
 Usage: dev <command> [-C <path>] [--json] [args]
 
 Tasks, reviews and git worktrees of any repository on this machine, each with its
-branch, its tmux session and its agent. No setup is needed; projects in config.sh
-add settings.
+branch, its agent, and a tmux session or a background session of Claude Code. No setup is
+needed; projects in config.sh add settings.
 
 Commands:
   task <issue|own PR>                Start its agent in a worktree of its own, or open it again
   review <PR|issue>...               The same to review PRs of others; nothing of them is run
+  open <number|branch>               Show the conversation of a task or review
+  pause <number|branch>... | --all   Pause background sessions of tasks and reviews
+  resume <number|branch>... | --all  Let them go on, with --all those that a restart has ended
   worktree new <branch>              Make a worktree, or finish one that was interrupted
   worktree ls [--all]                List the worktrees of the repository, or of all known ones
   worktree rm <branch|path>...       Remove worktrees with their branches and sessions
@@ -59,7 +62,8 @@ HELP
       ;;
     task)
       cat << 'HELP'
-Usage: dev task <issue|own PR> [--lang <code>] [--agent <name>] [--any-author] [--json]
+Usage: dev task <issue|own PR> [--lang <code>] [--agent <name>] [--background|--tmux]
+                [--any-author] [--json]
        dev task --new "<words>" [--lang <code>] [--agent <name>]
 
 Start an agent on an issue of GitHub in a worktree of its own (branch issue-<n>), or on
@@ -74,6 +78,16 @@ that has ended, and leaves one that runs alone. In a terminal it then goes to th
 A removed task comes back from its branch: the local one, moved fast-forward to origin's,
 the one on origin, or a new one. A stale origin/issue-<n> that origin no longer has is dropped.
 
+In the background (--background, or AGENT_SESSION=background in config.sh) Claude Code gets
+the same worktree, prompt and account, and no tmux session. The first call starts it and
+returns; it sends a system notification when a turn ends or it asks. The same call again
+opens the conversation in a terminal, and lets one that is paused or has ended go on. It
+goes on when you leave it (left arrow, or ctrl+z back to the shell). An agent that is there
+already, in tmux or in the background, stays where it is, whatever the setting says now.
+Refused in the background (exit 4): an agent other than Claude Code; an account with ENV,
+SECRET_ENV or PRE_CMD; a Claude Code without background sessions; a repository that the
+account does not trust yet; a worktree with a session of Claude that dev has not started.
+
 Refused, with nothing made: a closed issue; a PR of somebody else (dev review), or of yours
 from a fork; a branch whose PR is merged or closed, or belongs to someone else; a local branch
 that has diverged from origin's; an author of the issue, or of a comment or review, who is not
@@ -84,6 +98,8 @@ the issue are named ("others"), and the task starts all the same.
                   (ru, ua, pt-BR); default English
   --agent <name>  A command of your interactive shell, such as claude-<account>; default: AGENT
                   of the project, else claude
+  --background    Start the agent as a background session of Claude Code
+  --tmux          Start it in tmux, whatever AGENT_SESSION says
   --any-author    Take what outsiders wrote. Only the user, who has read it, decides this
   --new           A task in words, in a terminal only: the agent writes its issue with you, in
                   the main repository where it changes no file, and then starts its task
@@ -92,17 +108,20 @@ The prompt is CLAUDE_TASK_PROMPT of config.sh: {url} is the issue or PR, {lang} 
 Only the number and the address of an issue reach a command line, never its title or text.
 
 JSON: {repo, project, kind, urls, prs, branch, path, session, created, from, install,
-       agent (started|running|ended|pending|none), start, untold, others, behind}
+       agent (started|continued|running|ended|pending|none), start, untold, others, behind,
+       background (null in tmux, else {id, name, state, config_dir}; see dev help worktree ls)}
 
 Examples:
   dev task 42
+  dev task 42 --background
   dev task https://github.com/acme/core/issues/42 --lang ru --agent claude-work --json
   dev task --new "add a CSV export"
 HELP
       ;;
     review)
       cat << 'HELP'
-Usage: dev review <PR|issue>... [--lang <code>] [--agent <name>] [--any-author] [--json]
+Usage: dev review <PR|issue>... [--lang <code>] [--agent <name>] [--background|--tmux]
+                  [--any-author] [--json]
 
 Start an agent that reviews open PRs of others, in the worktree review-<n> of the lowest
 number, or open that review again, and print the path. Each <PR> or <issue> is a number or
@@ -126,7 +145,7 @@ Refused, with nothing made: your own PR (dev task); a merged or closed one; an i
 such PRs; an author of a PR, a comment, a review or a review comment from outside the
 repository. GitHub's type Bot does not count among reviews and review comments.
 
-  --lang, --agent, --any-author   As in dev help task
+  --lang, --agent, --background, --tmux, --any-author   As in dev help task
 
 JSON: as in dev help task, with kind "review"
 
@@ -134,6 +153,54 @@ Examples:
   dev review 57
   dev review 57 58 --lang ru
   dev review https://github.com/acme/core/issues/42 --json
+HELP
+      ;;
+    open)
+      cat << 'HELP'
+Usage: dev open <number|address|branch> [--json]
+
+Show the conversation of a task or review on this terminal, under the account it was
+started with. The number or address is that of its issue or PR; the path of the worktree
+works too. A background session that is paused, stopped or has ended is told to go on
+first. One in tmux is shown there. It never starts a new one: that is dev task and dev
+review. Without a terminal it opens nothing (exit 4).
+
+A background session goes on when you leave it: the left arrow leads to Claude's list of
+sessions, ctrl+z back to the shell.
+
+JSON: {repo, branch, path, session, agent (running|continued|pending), background}
+
+Examples:
+  dev open 42
+  dev open feature/login -C ~/work/acme
+HELP
+      ;;
+    pause | resume)
+      cat << 'HELP'
+Usage: dev pause <number|address|branch>... [--json]
+       dev pause --all [--json]
+       dev resume <number|address|branch>... [--json]
+       dev resume --all [--json]
+
+Pause background sessions of tasks and reviews, and let them go on. pause ends the process
+of a session and keeps its conversation; the app and the api of dev run keep running, and
+dev stop ends them. resume tells it to go on, and to ask again what it was asking.
+
+  --all  Every session of this repository and of the known ones (dev help worktree ls).
+         dev resume --all is for after a restart of the machine: it lets those go on that
+         worked then. It leaves what waits for an answer, has finished, was paused by dev
+         pause, or was stopped or removed in Claude's own list, and names it
+
+A line for each, tabs between: status, name, path or reason. The statuses of pause: paused,
+done (it has finished). Of resume: resumed, running, waiting (open it to answer), done,
+pending (it has not come up within half a minute); with --all also paused, stopped, gone,
+unstarted. Of both: refused, not-found, failed.
+
+JSON: [{name, status, reason, repo, branch, path, background}]
+
+Examples:
+  dev pause 42 57
+  dev resume --all
 HELP
       ;;
     'worktree new')
@@ -162,14 +229,18 @@ Usage: dev worktree ls [--all] [--json]
 List the worktrees, a line each with tabs between: branch, state, path, tmux session.
 The state is clean, or a list of: uncommitted, unpushed:<commits>, detached, locked,
 missing (the folder is gone), setup-unfinished, install-failed, prs:<n>+<n> (a review of
-several), prs-unknown (its mark is damaged). Origin is not asked: unpushed counts what the
+several), prs-unknown (its mark is damaged), agent:<state of its background session>: working,
+waiting (for you), done, paused (dev pause), stopped (in Claude's own list), ended (it crashed,
+or the machine was restarted), gone (from Claude's list), unstarted (its start was cut off),
+unknown (Claude did not answer). Origin is not asked: unpushed counts what the
 last fetch did not see there.
 
   --all  Every known repository with its main checkout: the projects of config.sh, and the
          repositories directly in their folders (PROJECT_<N>_DIR)
 
 JSON: [{repo, project, settings, kind (main|worktree), branch, path, session,
-        uncommitted, unpushed, locked, missing, setup_finished, install_failed, prs}]
+        uncommitted, unpushed, locked, missing, setup_finished, install_failed, prs, background}]
+background is null, or {id, name, state, config_dir (null for Claude's default folder)}
 
 Examples:
   dev worktree ls
@@ -181,18 +252,21 @@ HELP
 Usage: dev worktree rm <branch|path>... [--force] [--dry-run] [--json]
        dev worktree rm --finished [--yes] [--dry-run] [--json]
 
-Remove worktrees of the repository, each with its local branch, its own tmux sessions and
-the servers dev run started there. Its own are the sessions opened in it that have its
+Remove worktrees of the repository, each with its local branch, its background session
+(taken out of Claude's list; Claude keeps the conversation), its own tmux sessions and the
+servers dev run started there. Its own in tmux are the sessions opened in it that have its
 name, or no pane elsewhere; what runs in them, an agent too, is named and ends.
 
 Refused, with nothing changed (exit 4): uncommitted or untracked files; commits neither on
-origin nor in a merged PR; what cannot be found out; a .task/ that nothing saves; a program
-that runs in the worktree in another tmux session; the main checkout; a locked worktree; the
-one this command is called from. Other ignored files are not looked at. WT_BEFORE_DONE and
+origin nor in a merged PR; what cannot be found out; a .task/ that nothing saves; a background
+session that works or waits for you (dev pause puts it aside); a program that runs in the
+worktree in another tmux session; the main checkout; a locked worktree; the one this command
+is called from. Other ignored files are not looked at. WT_BEFORE_DONE and
 WT_STOP of config.sh run first, and their failure refuses too; for a review WT_STOP does not
 run, as it is mostly code of the PR.
 
-  --force     Lose uncommitted files, unpushed commits and .task/. Only the user decides this
+  --force     Lose uncommitted files, unpushed commits and .task/, and end a background
+              session that works or waits. Only the user decides this
   --finished  Every issue-<n> whose commits are in a merged PR, also after a squash merge,
               and every review-<n> of which no PR is open any more. The others are kept,
               with the reason. It asks; without a terminal it needs --yes. When GitHub

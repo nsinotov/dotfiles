@@ -169,7 +169,7 @@ dev_rm_find() {
           [ ! -e "$RM_PATH" ] || dev_die 4 "This folder is not a worktree of the repository" "$RM_PATH" "repository: $DEV_MAIN"
           RM_BRANCH="$want"
           if ! git -C "$DEV_MAIN" show-ref --verify --quiet "refs/heads/$want"; then
-            [ -n "$(dev_sessions_in "$RM_PATH" "$(dev_session_name "$want")")" ] ||
+            [ -n "$(dev_sessions_in "$RM_PATH" "$(dev_session_name "$want")")" ] || [ -e "$(dev_state agent "$want")" ] ||
               dev_die 3 "Nothing to clean up: there is no worktree, branch or session $want" "repository: $DEV_MAIN" "See: dev worktree ls$DEV_AT"
           elif dev_base && [ "$want" = "$S_BASE" ]; then
             dev_die 4 "$want is the base branch of the repository" "$DEV_MAIN"
@@ -289,6 +289,7 @@ dev_rm_there() {
 # dev_rm_forget <branch> <path> — drop what .git/dev/ has of a removed worktree, the note last
 dev_rm_forget() {
   [ -z "$1" ] || rm -f "$(dev_state setup "$1")" "$(dev_state install "$1")"
+  ! dev_bg_find "$1" "$2" || rm -f "$BG_FILE"
   rm -f "$(dev_state removing "${1:-detached-${2##*/}}")"
 }
 
@@ -392,6 +393,7 @@ dev_rm_one() {
   dev_rm_panes
   ! dev_session_own "$RM_SESSIONS" ||
     dev_die 4 "This command runs in the tmux session of the worktree" "$RM_PATH" "Run it from another session or terminal"
+  dev_bg_rm check
   dev_rm_guard
   [ "$RM_BROKEN" = true ] || dev_run_left "$RM_PATH"
   if [ "$OPT_dry_run" = true ]; then
@@ -424,6 +426,7 @@ dev_rm_one() {
   # tmux server that restarted during the hooks gives the same ids to others
   dev_rm_panes
   dev_rm_say_panes Closing
+  dev_bg_rm end
   if [ -n "$RM_SESSIONS" ]; then
     while IFS= read -r name; do tmux kill-session -t "${name%%:*}" || failed="$failed session ${name#*:};"; done <<< "$RM_SESSIONS"
     dev_session_saved
@@ -507,6 +510,14 @@ dev_finished() {
     if dev_session_own "$(dev_sessions_in "$path" "$(dev_session_name "$branch")")"; then
       dev_rm_result kept "this command runs in its tmux session"
       continue
+    fi
+    if dev_bg_find "$branch" "$path"; then
+      dev_bg_look
+      if dev_bg_own; then DEV_WHY="this command runs in its background session"; elif dev_bg_busy; then DEV_WHY="its background session $DEV_WHY"; else DEV_WHY=""; fi
+      if [ -n "$DEV_WHY" ]; then
+        dev_rm_result kept "$DEV_WHY"
+        continue
+      fi
     fi
     if [ -d "$path" ] && dev_files_lost "$path" "$branch"; then
       dev_rm_result kept "$DEV_WHY"

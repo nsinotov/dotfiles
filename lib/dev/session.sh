@@ -102,16 +102,21 @@ dev_session_saved() {
   [ ! -x "$save" ] || "$save" quiet > /dev/null 2>&1 || true
 }
 
-# dev_tmux_clean <args> — tmux for calls that may start its server, whose
-# environment every later session inherits: what dev_environment and
-# dev_quiet_ssh set for this process stays out. It starts in $HOME: where the folder of
+# dev_clean_env — before a call that may start a server, tmux or the background service
+# of Claude, whose environment every later session inherits: what dev_environment and
+# dev_quiet_ssh set for this process goes. Only in a subshell
+dev_clean_env() {
+  unset GIT_TERMINAL_PROMPT GH_PROMPT_DISABLED GIT_SSH_COMMAND
+  [ "$DEV_TTY" = true ] || unset GIT_ASKPASS SSH_ASKPASS_REQUIRE GCM_INTERACTIVE
+  [ -z "${DEV_SSH_BEFORE:-}" ] || export GIT_SSH_COMMAND="$DEV_SSH_BEFORE"
+}
+
+# dev_tmux_clean <args> — tmux for calls that may start its server. It starts in $HOME: where the folder of
 # the server is a removed worktree, tmux 3.8 opens every later pane in that one
 dev_tmux_clean() {
   (
     cd "$HOME" || exit 1
-    unset GIT_TERMINAL_PROMPT GH_PROMPT_DISABLED GIT_SSH_COMMAND
-    [ "$DEV_TTY" = true ] || unset GIT_ASKPASS SSH_ASKPASS_REQUIRE GCM_INTERACTIVE
-    [ -z "${DEV_SSH_BEFORE:-}" ] || export GIT_SSH_COMMAND="$DEV_SSH_BEFORE"
+    dev_clean_env
     tmux "$@"
   )
 }

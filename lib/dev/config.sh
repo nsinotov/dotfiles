@@ -109,6 +109,7 @@ dev_blocks() {
 dev_settings() {
   local i found="" names="" up
   S_NAME="" S_PREFIX="${DEV_MAIN##*/}" S_SOURCE=defaults S_REPO="$DEV_MAIN" S_BASE="" S_AGENT=claude
+  S_SESSION="${AGENT_SESSION:-tmux}"
   S_WTDIR="${WT_DIR:-}" S_TMUX="${TMUX_SESSION_WINDOWS:-bash:4:tiled agent:1 code:1}"
   S_ENV_FILES="" S_INSTALL="" S_PRETEST="" S_STOP="" S_COMMANDS=""
   for i in $(dev_blocks); do
@@ -159,6 +160,8 @@ dev_settings() {
   fi
   i="$(dev_block "$found" AGENT)"
   S_AGENT="${i:-claude}"
+  i="$(dev_block "$found" AGENT_SESSION)"
+  S_SESSION="${i:-$S_SESSION}"
   i="$(dev_block "$found" WT_DIR)"
   S_WTDIR="${i:-$S_WTDIR}"
 }

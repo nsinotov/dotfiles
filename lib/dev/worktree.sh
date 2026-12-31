@@ -223,9 +223,11 @@ dev_make() {
 }
 
 # dev_session_open <branch> — after dev_locate: its tmux session, unless there is
-# one or none is wanted. DEV_SESSION_NEW tells whether it was made now
+# one or none is wanted, as for an agent in the background. DEV_SESSION_NEW tells whether
+# it was made now
 dev_session_open() {
   DEV_SESSION_NEW=false
+  [ "$DEV_BG" = false ] || return 0
   [ -z "$DEV_SESSION" ] && dev_tmux_on || return 0
   DEV_SESSION="$(dev_session_name "$1")"
   dev_session_make "$DEV_SESSION" "$DEV_WT" || dev_die 1 "tmux could not open the session $DEV_SESSION" "worktree: $DEV_WT"
@@ -261,7 +263,7 @@ dev_cmd_new() {
 # dev_ls_line <kind> <branch> <lock> <path> — one worktree of dev worktree ls. Nothing is
 # asked from origin: "unpushed" counts what the last fetch did not see there
 dev_ls_line() {
-  local kind="$1" branch="$2" path="$4" state="" dirty=null unpushed=null locked=false missing=false setup=true installed=true session prs=""
+  local kind="$1" branch="$2" path="$4" state="" dirty=null unpushed=null locked=false missing=false setup=true installed=true session prs="" background=null
   [ "$branch" != - ] || branch=""
   session="$(dev_session_of "$path" "$(dev_session_name "$branch")")"
   [ -n "$branch" ] || state="$state,detached"
@@ -288,15 +290,21 @@ dev_ls_line() {
   esac
   if [ -n "$branch" ] && [ -e "$(dev_state setup "$branch")" ]; then setup=false state="$state,setup-unfinished"; fi
   if [ -n "$branch" ] && [ -e "$(dev_state install "$branch")" ]; then installed=false state="$state,install-failed"; fi
+  if [ "$kind" = worktree ] && dev_bg_find "$branch" "$path"; then
+    dev_bg_look
+    state="$state,agent:$BG_STATE"
+    [ "$OPT_json" != true ] || background="$(dev_bg_json)"
+  fi
   state="${state#,}"
   if [ "$OPT_json" = true ]; then
     jq -cn --arg repo "$DEV_MAIN" --arg project "$S_NAME" --arg settings "$S_SOURCE" --arg kind "$kind" \
       --arg branch "$branch" --arg path "$path" --arg session "$session" --argjson dirty "$dirty" \
-      --argjson unpushed "$unpushed" --argjson locked "$locked" --argjson missing "$missing" --argjson setup "$setup" --argjson installed "$installed" --arg prs "$prs" '
+      --argjson unpushed "$unpushed" --argjson locked "$locked" --argjson missing "$missing" --argjson setup "$setup" --argjson installed "$installed" --arg prs "$prs" --argjson background "$background" '
       def value: if . == "" then null else . end;
       {repo: $repo, project: ($project | value), settings: $settings, kind: $kind, branch: ($branch | value),
         path: $path, session: ($session | value), uncommitted: $dirty, unpushed: $unpushed, locked: $locked,
-        missing: $missing, setup_finished: $setup, install_failed: ($installed | not), prs: ($prs | split(" ") | map(tonumber))}'
+        missing: $missing, setup_finished: $setup, install_failed: ($installed | not), prs: ($prs | split(" ") | map(tonumber)),
+        background: $background}'
   else
     [ "$kind" != main ] || printf '%s\t%s\n' "$DEV_MAIN" "($S_SOURCE)"
     printf '%s\t%s\t%s\t%s\n' "${branch:--}" "${state:-clean}" "$path" "${session:--}"
@@ -319,6 +327,7 @@ dev_cmd_ls() {
   local out code=0 dir
   dev_options all "" "$@"
   [ ${#ARGS[@]} -eq 0 ] || dev_usage "ls takes no arguments"
+  DEV_BG_CACHE="$(mktemp -d)"
   if [ "$OPT_all" = true ]; then
     # One that cannot be listed is named and does not hide the others
     out="$(dev_known | {

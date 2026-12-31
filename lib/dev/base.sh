@@ -13,17 +13,18 @@ dev_say() {
 # ----
 # dev_die <exit code> <line>... — say it and stop. Exit codes: 1 failed, 2 wrong
 # usage, 3 not found or ambiguous, 4 refused (nothing was changed). Where a
-# command goes on with its other arguments, dev_rm_result adds the line of this one;
+# command goes on with its other arguments, DEV_RESULT adds the line of this one;
 # else with --json the error is the result (dev_end prints it)
+DEV_RESULT=dev_rm_result
 dev_die() {
   local code="$1"
   shift
   dev_say "$@"
   if [ -n "${DEV_RM_ARG:-}" ]; then
     case "$code" in
-      3) dev_rm_result not-found "$1" ;;
-      4) dev_rm_result refused "$1" ;;
-      *) dev_rm_result failed "$1" ;;
+      3) "$DEV_RESULT" not-found "$1" ;;
+      4) "$DEV_RESULT" refused "$1" ;;
+      *) "$DEV_RESULT" failed "$1" ;;
     esac
   elif [ -n "$DEV_ERROR" ]; then
     printf '%s\n' "$@" | jq -R -s --argjson code "$code" '
@@ -50,6 +51,7 @@ dev_end() {
   dev_unlock
   [ "$BASH_SUBSHELL" = 0 ] || return 0
   [ -z "${T_PROMPT:-}" ] || rm -rf "$T_PROMPT"
+  [ -z "${DEV_BG_CACHE:-}" ] || rm -rf "$DEV_BG_CACHE"
   [ -z "$DEV_ERROR" ] || cat "$DEV_ERROR"
   [ -z "$DEV_ERROR" ] || rm -f "$DEV_ERROR"
 }

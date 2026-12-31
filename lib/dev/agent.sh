@@ -14,7 +14,7 @@ dev_shell() {
 }
 
 # ----
-# dev_agent_set pane|here — set DEV_AGENT_CMD to the agent: that of --agent, else of
+# dev_agent_set pane|here|background — set DEV_AGENT_CMD to the agent: that of --agent, else of
 # the settings. One given by hand becomes part of a command line, so only a plain
 # name passes, and it must exist there: a Claude account is a function of the
 # interactive shell, which no other shell knows
@@ -28,7 +28,7 @@ dev_agent_set() {
   DEV_AGENT_CMD="$T_AGENT"
   shell="$(dev_shell "$1")"
   case "${shell##*/}" in sh | bash | zsh | dash | ksh) ;; *) return 0 ;; esac # others have other words for it
-  [ "$1" != pane ] || start=-lic # tmux starts login shells, and bash reads other files then
+  [ "$1" = here ] || start=-lic # tmux starts login shells, and bash reads other files then
   "$shell" "$start" 'command -v "$1"' _ "$T_AGENT" < /dev/null > /dev/null 2>&1 ||
     dev_die 3 "No command $T_AGENT in $shell" "Claude accounts: CLAUDE_ACCOUNT_<N>_NAME in config.sh" "Nothing was created"
 }
@@ -156,6 +156,11 @@ dev_agent_ready() {
     "$shell" "$DEV_WT" "$1 \"\$(cat $file; rm -f $file)\"" "$T_PROMPT")
 }
 
+# dev_agent_pane — the first pane of the window agent of DEV_SESSION, as <window>:<pane>
+dev_agent_pane() {
+  tmux list-panes -s -t "=$DEV_SESSION:" -F '#{window_name}:#{window_id}:#{pane_id}' 2> /dev/null | sed -n 's/^agent://p' | head -n 1
+}
+
 # ----
 # dev_agent_start — start DEV_PANE in the window agent of DEV_SESSION, unless the new
 # session did that. An idle shell there makes room for it, with whatever stands at its
@@ -165,9 +170,8 @@ dev_agent_ready() {
 # is left alone. Stays until that is known, under the lock of the branch
 dev_agent_start() {
   local line pane="" state="" tries
-  line="$(tmux list-panes -s -t "=$DEV_SESSION:" -F '#{window_name}:#{window_id}:#{pane_id}' 2> /dev/null | grep '^agent:' | head -n 1)"
-  DEV_WINDOW="${line#agent:}" pane="${line##*:}"
-  DEV_WINDOW="${DEV_WINDOW%%:*}"
+  line="$(dev_agent_pane)"
+  DEV_WINDOW="${line%%:*}" pane="${line##*:}"
   DEV_AGENT=running
   if [ "$DEV_PANE_USED" = false ]; then
     if [ -n "$pane" ]; then
