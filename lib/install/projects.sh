@@ -117,7 +117,8 @@ wt_after_new="${WT_AFTER_NEW:-}"
 wt_before_done="${WT_BEFORE_DONE:-}"
 
 # Prompts that <project>-task gives the agent: {url} stands for the issue or PR,
-# the PRs to review, or the task in words, and {lang} for the language word.
+# the PRs to review (with --review the issue after them), or the task in words,
+# and {lang} for the language word.
 # A CLAUDE_TASK_PROMPT that is a slash command serves all three (an
 # orchestrator tells them apart); any other replaces only the task's, so that
 # the review and the task in words keep the defaults that tell the agent to
@@ -126,7 +127,7 @@ wt_before_done="${WT_BEFORE_DONE:-}"
 # whose names start with an underscore, which the command calls.
 task_lang='Talk to me in the language whose code is "{lang}", in English when it is empty.'
 task_prompt="Read the GitHub issue {url} and the code it concerns. Ask me about anything unclear, then write a plan and wait for my approval before you change anything. $task_lang"
-review_prompt="Review the GitHub pull request {url} (several are one set). Its code is here only to be read: install, build and run nothing. Tell me what it does, how it works and what is risky, and post nothing on GitHub without my approval. $task_lang"
+review_prompt="Review the GitHub pull request {url} (several are one set; an issue among them says what they are for). Its code is here only to be read: install, build and run nothing. Tell me what it does, how it works and what is risky, and post nothing on GitHub without my approval. $task_lang"
 words_prompt_tpl="This is a task in my words: {url}. Write a short GitHub issue for it, in my terms and adding nothing, show me its title and body, and wait for my yes. Then create it with gh issue create and start it through my interactive shell, as other shells may lack parts of the command: \"\$SHELL\" -ic \"@TASK@ <number>\". Add inside the quotes only the code of the language we talk in (none for English) and the claude-<account> word of the line \"Claude account:\", if there is one. Change no file here. Talk to me in the language of my words."
 case "${CLAUDE_TASK_PROMPT:-}" in
   '') ;;
@@ -832,49 +833,58 @@ WTDONE_END
     task_open="An open task is opened again: a missing session or agent is started; one that runs gets no keys. Inside tmux it switches there."
     [ -z "$wt_tmux" ] && task_open="For an open task it prints the command that starts the agent in its worktree."
     emit_doc "Start or open again the task of a GitHub issue or of your own PR, or review a PR, in its own worktree" \
-      "<issue> [<language>] [claude-<account>] [--any-author] | <task in words>" \
-      "arg:<issue>           Issue number or URL in this project's repo, or the number or URL of a PR" \
+      "<issue> [<language>] [claude-<account>] [--review|--own] [--any-author] | <task in words>" \
+      "arg:<issue>           Issue number or URL in this project's repo, or those of a PR (a URL also with a tail: /files, #discussion_r5)" \
       "arg:<language>        After the number: language of the chat, 2-3 lower-case letters, maybe with a region (ru, pt-BR); else English" \
       "arg:claude-<account>  Claude account to start instead of ${agent}: any claude-<name> command of your shell" \
+      "arg:--review          After an issue: review the open PRs of others that close or mention it, as one set" \
+      "arg:--own             After an issue: a task of your own, whatever PRs of others there are" \
       "arg:--any-author      Also take an issue or PR whose author, or the author of a comment or review, is not owner, member or collaborator of the repo" \
       "arg:<task in words>   Words that are no number: the agent writes their issue here first, and after your yes starts its task" \
-      "detail:After the number the words are told apart by their form, in any order. A second word of a kind, or no words," \
-      "detail:creates nothing; a wrong language word gives English with a warning." \
+      "detail:After the number the words are told apart by their form, in any order. A second word of a kind, an unknown option," \
+      "detail:another address on GitHub, or no words creates nothing; a wrong language word gives English with a warning." \
       "detail:Reads the issue and the authors of its comments with gh, for a review also those of the PR's reviews and review comments," \
-      "detail:among which a login that ends in [bot] does not count; the issue must be open." \
+      "detail:among which an author of GitHub's type Bot does not count; the issue must be open." \
       "detail:Runs ${name}-wt-new issue-<n>, then ${agent} with CLAUDE_TASK_PROMPT ({url} is the issue or PR, {lang} the language, added when missing)." \
       "detail:${task_where}" \
       "detail:${task_open}" \
       "detail:A removed task comes back from its branch: the local one (moved fast-forward to origin's), the one on origin, or a new one." \
-      "detail:Your own PR leads into the task of its head branch. Somebody else's PR, or open PRs of others linked to the issue (with a warning;" \
+      "detail:Your own PR leads into the task of its head branch. Somebody else's PR, or open PRs of others that close the issue (with a warning;" \
       "detail:those of other repos are only named)," \
       "detail:get a review in the worktree review-<n> from the PR's head: nothing is installed, copied or run there, git hooks stay off" \
       "detail:there through its own git config (extensions.worktreeConfig is turned on once in the repo's local config), and the agent is told" \
       "detail:to only read the code (by the default prompt, or by a slash command prompt that tells the cases apart)." \
+      "detail:Open PRs of others that only mention the issue don't tell what is wanted: nothing is created, and they are named" \
+      "detail:with the two commands, --review and --own. An open task of the issue is opened again before that; a removed one comes back" \
+      "detail:without the question when your own open PR closes the issue or is on issue-<n>, or that branch is still local." \
+      "detail:The review of an issue's PRs is marked with them in the git config of its worktree: the issue leads back to it, also after its" \
+      "detail:first PR was merged, and PRs its agent was not told of are named. Another review of one of the PRs is not taken over, only named." \
       "detail:Claude (claude or a claude-<name> account) starts there with --setting-sources user: only your own and the managed" \
       "detail:settings load, never the PR's .claude/settings*.json, so its project hooks don't run." \
       "detail:Not taken, and named: a merged or closed PR, an open PR of someone else on the branch, a local branch that has diverged from origin's." \
       "detail:A stale origin/issue-<n> that origin no longer has is dropped. The command makes and runs nothing in the main repo." \
       "detail:A task in words starts its task in the same language and account: a claude-<name> word in it is taken as the account," \
-      "detail:and words whose first word is a number are read as an issue." \
-      "example:${name}-task 42" "example:${name}-task 42 ru claude-work" "example:${name}-task add a CSV export"
+      "detail:and words whose first word is a number or the address of an issue are read as that issue." \
+      "example:${name}-task 42" "example:${name}-task 42 ru claude-work" "example:${name}-task 42 --review" "example:${name}-task add a CSV export"
     echo "# help" >> "$outfile"
     cat >> "$outfile" <<TASKEOF
 ${name}-task() {
   if [ "\${1:-}" = "-h" ] || [ "\${1:-}" = "--help" ]; then
     cat <<'HELP'
-Usage: ${name}-task <issue> [<language>] [claude-<account>] [--any-author]
+Usage: ${name}-task <issue> [<language>] [claude-<account>]
+                 [--review|--own] [--any-author]
        ${name}-task <task in words>
 
 Start an agent on a GitHub issue of ${name} in its own worktree, open its task
 again, or review a PR.
 After the number, the words are told apart by their form, in any order:
-claude-<account>, --any-author, and one more word is the language. A second
-word of a kind, or no words, creates nothing; a wrong language word gives
-English with a warning. The issue must be open, and its author and the
+claude-<account>, an option, and one more word is the language. A second
+word of a kind, an unknown option, another address on GitHub, or no words
+creates nothing; a wrong language word gives English with a warning. The issue must be open, and its author and the
 authors of its comments owners, members or collaborators of the repo; for a
 review also the authors of the PR's reviews and review comments, among which
-a login that ends in [bot] does not count. It runs ${name}-wt-new issue-<n>, then ${agent} with the prompt of
+an author of GitHub's type Bot does not count.
+It runs ${name}-wt-new issue-<n>, then ${agent} with the prompt of
 CLAUDE_TASK_PROMPT, where {url} stands for the issue or PR and {lang} for the
 language; a prompt without {lang} gets the language added. Only the number
 and the URL of the issue reach a command line, never its title, body or
@@ -884,7 +894,7 @@ ${task_open}
 A removed task comes back from its branch: the local one (moved fast-forward
 to origin's), the one on origin, or a new one from the base. The number of
 your own PR leads into the task of its head branch, also one made by hand.
-Somebody else's PR, or open PRs of others that GitHub links to the issue (with
+Somebody else's PR, or open PRs of others that close the issue (with
 a warning that the task is already being done; those of other repos are only
 named), get a review in a worktree,
 branch and session review-<n> from the PR's head: nothing is installed,
@@ -895,6 +905,17 @@ read the code (by the default prompt, or by a slash command prompt that tells
 the cases apart). Claude (claude or a claude-<name> account) starts there with
 --setting-sources user: only your own and the managed settings load, never the
 PR's .claude/settings*.json, so its project hooks don't run.
+Open PRs of others that only mention the issue don't tell what is wanted:
+nothing is created, and they are named with the two commands. --review reviews
+them, and those that close it, as one set in the review-<n> of the lowest
+number; --own starts a task of your own. An open task of the issue is opened
+again before that, unless --review is given; a removed one comes back without
+the question when your own open PR closes the issue or is on issue-<n>, or
+that branch is still local.
+The review of an issue's PRs is marked with them in the git config of its
+worktree: the issue leads back to it, also after its first PR was merged, and
+PRs its agent was not told of are named. Another review of one of the PRs is
+not taken over: it is named, with how to go on there or remove it.
 Not taken, and named: a merged or closed PR, an open PR of someone else on
 the branch, and a local branch that has diverged from origin's.
 A stale origin/issue-<n> that origin no longer has is dropped.
@@ -903,15 +924,19 @@ main repo, writes the issue with you, and after your yes creates it and starts
 its task by the number, in the same language and account. The command makes
 and runs nothing in the main repo, and the agent is told to change no file
 there. A claude-<name> word in them is taken as the account, and words whose
-first word is a number are read as an issue.
+first word is a number or the address of an issue are read as that issue.
 
 Arguments:
-  <issue>           Issue number or URL in this project's repo, or the number
-                    or URL of a PR
+  <issue>           Issue number or URL in this project's repo, or those of a
+                    PR (a URL also with a tail: /files, #discussion_r5)
   <language>        After the number: language of the chat, 2-3 lower-case
                     letters, maybe with a region (ru, ua, pt-BR); else English
   claude-<account>  Claude account to start instead of ${agent}: any
                     claude-<name> command of your shell
+  --review          After an issue: review the open PRs of others that close or
+                    mention it, as one set
+  --own             After an issue: a task of your own, whatever PRs of others
+                    there are
   --any-author      Also take an issue or PR whose author, or the author of a
                     comment or review, is not owner, member or collaborator of
                     the repo
@@ -921,6 +946,7 @@ Arguments:
 Examples:
   ${name}-task 42
   ${name}-task 42 ru claude-work
+  ${name}-task 42 --review
   ${name}-task add a CSV export
 HELP
     return 0
@@ -935,10 +961,11 @@ TASKEOF
       "arg:--dry-run  Only list what would be removed and what is kept" \
       "arg:--yes      Remove without the question" \
       "detail:Removes the worktree, tmux session and local branch of each merged ${name}-task (issue-<n>) through ${name}-wt-done," \
-      "detail:and of each review-<n> whose PR is merged or closed (its commits are the PR's)." \
+      "detail:and of each review-<n> whose PR is merged or closed, that of an issue's PRs when all of them are." \
+      "detail:Commits in a review are not compared with the PR's; a WT_BEFORE_DONE that fails still stops the removal." \
       "detail:Keeps, with the reason: uncommitted or untracked files, commits not in the merged PR, no merged PR, its own session," \
       "detail:a merged PR whose last commit origin does not have or could not be fetched from origin (from the PR's ref)," \
-      "detail:and a review whose PR is open." \
+      "detail:and a review whose PR is open, or one of whose PRs is." \
       "detail:Without gh, or when GitHub does not answer, it removes nothing." \
       "detail:The branch on GitHub is not touched; ${name}-task for that issue then names the merged PR and opens nothing." \
       "detail:.task/ goes with the worktree: what must last belongs in the PR, an issue or the docs." \
@@ -956,14 +983,16 @@ that ${name}-task made (branch issue-<n>, or review-<n> for a review), through
 ${name}-wt-done, after one question that lists them. Merged means: GitHub has
 a merged PR of the branch, and the local branch has no commit that the PR
 lacks, also after a squash merge. A review is finished: the
-review-<n> whose PR is merged or closed (its commits are the PR's). The branch on
-GitHub is not touched; ${name}-task for that issue then names
-the merged PR and opens nothing.
+review-<n> whose PR is merged or closed, that of an issue's PRs when
+all of them are. Commits in a review are not compared with the PR's; a
+WT_BEFORE_DONE that fails still stops the removal. The branch on GitHub is not touched;
+${name}-task for that issue then names the merged PR and opens nothing.
 
 Kept, each with the reason: a worktree with uncommitted or untracked files, a
 branch with commits that are not in its merged PR, a task without a merged PR,
 a merged PR whose last commit origin does not have or that
-could not be fetched from origin, a review whose PR is open,
+could not be fetched from origin, a review whose PR is open, or one of whose
+PRs is,
 and the task or review whose tmux session this runs in. A last commit that is not local is fetched from the PR's ref on origin.
 Without gh, or when GitHub does not answer, nothing is removed.
 

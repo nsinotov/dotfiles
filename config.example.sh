@@ -154,10 +154,10 @@ DOTFILES_MODULES="zsh git cli tmux nvim starship sesh ghostty aerospace"
 # review of somebody else's PR and a task in words alike (an orchestrator tells
 # them apart); any other prompt is only the task's, and the review and the task
 # in words keep their defaults, which tell the agent to run nothing and to
-# change no file. {url} stands for the issue or PR, the PRs to review, or the
-# words, and {lang} for the language word after the number (empty, meaning
-# English, without one or with a wrong one). A prompt without {lang} gets the
-# language added: after a slash command as its argument, else on a line
+# change no file. {url} stands for the issue or PR, the PRs to review (with
+# --review the issue after them), or the words, and {lang} for the language
+# word after the number (empty, meaning English, without one or with a wrong
+# one). A prompt without {lang} gets the language added: after a slash command as its argument, else on a line
 # "Chat language: <code>". The Claude account of a task in words is added the
 # same way (else on a line "Claude account: claude-<name>"), so that its task
 # starts under it too. Without it, each case has its default: plan the issue
