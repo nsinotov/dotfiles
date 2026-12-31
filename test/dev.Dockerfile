@@ -9,7 +9,8 @@
 #
 # One part: docker run --rm --init dotfiles-dev-test test/dev.sh servers
 # With jq 1.6: docker build --build-arg BASE=debian:12 ..., for the parts background,
-# again, pausing and putaway; words needs a login shell that keeps PATH, unlike Debian's
+# refused, again, pausing, restart, putaway and starting; words needs a login shell that keeps PATH,
+# unlike Debian's
 
 ARG BASE=ubuntu:24.04
 FROM $BASE

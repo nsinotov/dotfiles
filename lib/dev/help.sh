@@ -238,11 +238,11 @@ List the worktrees, a line each with tabs between: branch, state, path, tmux ses
 The state is clean, or a list of: uncommitted, unpushed:<commits>, detached, locked,
 missing (the folder is gone), setup-unfinished, install-failed, prs:<n>+<n> (a review of
 several), prs-unknown (its mark is damaged), agent:<state of its background session>: working,
-waiting (for you), done, paused (dev pause), stopped (in Claude's own list, or after a restart
-of a machine that was off for two days), failed (an error, such as a limit, ended its turn),
-ended (it crashed, or the machine was restarted), gone (from Claude's list), unstarted (its
-start was cut off), unknown (Claude did not answer). Origin is not asked: unpushed counts
-what the last fetch did not see there.
+starting (its process is not there yet), waiting (for you), done, paused (dev pause), stopped
+(in Claude's own list, or after a restart of a machine that was off for two days), failed (an
+error, such as a limit, ended its turn), ended (it crashed, or the machine was restarted), gone
+(from Claude's list), unstarted (its start was cut off), unknown (Claude did not answer).
+Origin is not asked: unpushed counts what the last fetch did not see there.
 
   --all  Every known repository with its main checkout: the projects of config.sh, and the
          repositories directly in their folders (PROJECT_<N>_DIR)
@@ -268,12 +268,12 @@ name, or no pane elsewhere; what runs in them, an agent too, is named and ends.
 
 Refused, with nothing changed (exit 4): uncommitted or untracked files; commits neither on
 origin nor in a merged PR; what cannot be found out; a .task/ that nothing saves; a background
-session that works or waits for you (dev pause puts it aside), or with AGENT_SESSION=background
-one of Claude there that dev has not started, also when an account does not answer and this is
-not known; a program that runs in the worktree in another tmux session; the main checkout; a
-locked worktree; the one this command is called from. Other ignored files are not looked at.
-WT_BEFORE_DONE and WT_STOP of config.sh run first, and their failure refuses too; for a review
-WT_STOP does not run, as it is mostly code of the PR.
+session that starts, works or waits for you (dev pause puts it aside), or with
+AGENT_SESSION=background one of Claude there that dev has not started, also when an account
+does not answer and this is not known; a program that runs in the worktree in another tmux
+session; the main checkout; a locked worktree; the one this command is called from. Other
+ignored files are not looked at. WT_BEFORE_DONE and WT_STOP of config.sh run first, and their
+failure refuses too; for a review WT_STOP does not run, as it is mostly code of the PR.
 
   --force     Lose uncommitted files, unpushed commits and .task/, and end a background
               session that works or waits. One that dev has not started stays and is named, as

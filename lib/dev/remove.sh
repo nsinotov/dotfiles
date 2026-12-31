@@ -510,6 +510,7 @@ dev_finished() {
     fi
     if dev_bg_find "$branch" "$path"; then
       dev_bg_look
+      [ "$BG_STATE" != starting ] || dev_bg_settle
       if dev_bg_own; then DEV_WHY="this command runs in its background session"; elif dev_bg_busy; then DEV_WHY="its background session $DEV_WHY"; else DEV_WHY=""; fi
       if [ -n "$DEV_WHY" ]; then
         dev_rm_result kept "$DEV_WHY"
