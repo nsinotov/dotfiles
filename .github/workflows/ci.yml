@@ -97,4 +97,6 @@ jobs:
 
       - name: Run the checks of dev (bash 3.2, BSD ps)
         run: /bin/bash test/dev.sh
-        timeout-minutes: 5
+        # 144 s before the parts of background sessions; with them 240 s in a container that is
+        # as slow as this machine, and some machines are slower than others
+        timeout-minutes: 8
