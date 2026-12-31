@@ -241,7 +241,11 @@ several), prs-unknown (its mark is damaged), agent:<state of its background sess
 starting (its process is not there yet), waiting (for you), done, paused (dev pause), stopped
 (in Claude's own list, or after a restart of a machine that was off for two days), failed (an
 error, such as a limit, ended its turn), ended (it crashed, or the machine was restarted), gone
-(from Claude's list), unstarted (its start was cut off), unknown (Claude did not answer).
+(from Claude's list), unstarted (its start was cut off), unknown (Claude did not answer, or is
+not on the PATH). The list does not wait to tell starting from ended: without a process a
+session is starting until ten seconds after dev has last started it, woken it or seen it alive.
+So one that has just crashed may still show as starting, and one that was just woken without
+dev as ended, for a moment. The commands that act on a session wait and look again.
 Origin is not asked: unpushed counts what the last fetch did not see there.
 
   --all  Every known repository with its main checkout: the projects of config.sh, and the
@@ -270,15 +274,16 @@ Refused, with nothing changed (exit 4): uncommitted or untracked files; commits 
 origin nor in a merged PR; what cannot be found out; a .task/ that nothing saves; a background
 session that starts, works or waits for you (dev pause puts it aside), or with
 AGENT_SESSION=background one of Claude there that dev has not started, also when an account
-does not answer and this is not known; a program that runs in the worktree in another tmux
-session; the main checkout; a locked worktree; the one this command is called from. Other
-ignored files are not looked at. WT_BEFORE_DONE and WT_STOP of config.sh run first, and their
-failure refuses too; for a review WT_STOP does not run, as it is mostly code of the PR.
+does not answer and this is not known (without claude on the PATH there is none, and dev says
+so); a program that runs in the worktree in another tmux session; the main checkout; a locked
+worktree; the one this command is called from. Other ignored files are not looked at.
+WT_BEFORE_DONE and WT_STOP of config.sh run first, and their failure refuses too; for a review
+WT_STOP does not run, as it is mostly code of the PR.
 
   --force     Lose uncommitted files, unpushed commits and .task/, and end a background
               session that works or waits. One that dev has not started stays and is named, as
-              does its own while Claude does not answer or while it is still being started;
-              the same command again removes that. Only the user decides this
+              does its own while Claude does not answer or while it is still being started
+              or woken; the same command again removes that. Only the user decides this
   --finished  Every issue-<n> whose commits are in a merged PR, also after a squash merge,
               and every review-<n> of which no PR is open any more. The others are kept,
               with the reason. It asks; without a terminal it needs --yes. When GitHub

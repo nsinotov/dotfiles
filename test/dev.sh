@@ -2466,18 +2466,22 @@ crash() {
   [ -z "${2:-}" ] || printf '%s' "$2" > "$1/state"
 }
 told() { cat "$1/told" 2> /dev/null || true; }
-# killed_start <n> — dev alone is killed in the start of a task, and its start goes on. Its
-# session comes into the list when the file held is gone
-killed_start() {
+# killed <arguments> — dev alone is killed while it starts or wakes a session, and that goes
+# on. Claude takes it when the file held is gone
+killed() {
   local pid
-  issue jane/tool "$1"
   touch "$DEFAULT/held"
   : > "$HOME/claude.log"
-  (cd "$TOOL" && exec dev task "$1" --background > /dev/null 2>&1 < /dev/null) &
+  (cd "$TOOL" && exec dev "$@" > /dev/null 2>&1 < /dev/null) &
   pid=$!
   for _ in $(seq 300); do ! grep -q -- '|--bg|' "$HOME/claude.log" || break; sleep 0.1; done
   kill -9 "$pid"
   wait "$pid" 2> /dev/null || true
+}
+# killed_start <n> — the same in the start of a task
+killed_start() {
+  issue jane/tool "$1"
+  killed task "$1" --background
 }
 # listed_when_waited — that happens when the next dev says that it waits for the start
 listed_when_waited() {
@@ -2610,6 +2614,10 @@ part_refused() {
   local wt="$TOOL.worktrees"
   claude_background
   issue jane/tool 6
+  mv "$HOME/bin/claude" "$HOME/claude.away"
+  fails 1 "Background sessions need claude on the PATH" "$TOOL" task 6 --background
+  mv "$HOME/claude.away" "$HOME/bin/claude"
+  gone "$wt/issue-6" "$TOOL" issue-6 "a background task without claude"
   # Refusals start nothing
   : > "$HOME/claude.log"
   fails 4 "this agent is another one: other" "$TOOL" task 6 --background --agent other
@@ -2904,18 +2912,34 @@ part_pausing() {
   is "$(printf '%s\n' "$OUT" | cut -f 1):$(told "$a" | wc -l | xargs)" resumed:1 "resume after an error"
   runs "$a" && [ "$(cat "$a/pid")" != "$n" ] || die "it does not go on with a new process"
   is "$(jobs_of "$DEFAULT" | wc -w | xargs)" 3 "sessions after an error"
-  # One that has just been woken has no process yet, and is stopped all the same
-  echo 8 > "$DEFAULT/late"
+  # One that has just been woken has no process yet. ls does not wait for that, so it goes by
+  # the time at which dev has last seen the session alive, or has started or woken it
+  echo 60 > "$DEFAULT/late"
   ok "$TOOL" pause 1
   by_hand --resume "$(cat "$a/session")" --bg go
+  touch -t 200102030405 "$TOOL/.git/dev/agent-issue-1"
+  ok "$TOOL" worktree ls --json
+  is "$(json '.[] | select(.branch == "issue-1") | .background.state')" ended "a session without a process that was last seen long ago"
+  touch "$TOOL/.git/dev/agent-issue-1"
   ok "$TOOL" worktree ls --json
   is "$(json '.[] | select(.branch == "issue-1") | .background.state')" starting "a session whose process is not there yet"
   in_lib 'a="[{\"id\": \"a\", \"state\": \"working\"}, {\"id\": \"b\", \"state\": \"working\"}]" BG_JOB=a
     say() { if dev_bg_young "$1"; then echo may; else echo ended; fi; }
-    say "$a"; SECONDS=$((SECONDS + 11)); DEV_BG_KEEP=true; say "$a"; DEV_BG_KEEP=""; say "$a"
+    say "$a"; say "$a"; SECONDS=$((SECONDS + 11)); say "$a"
     BG_JOB=b; say "[{\"id\": \"a\", \"pid\": 7, \"state\": \"working\"}, {\"id\": \"b\", \"state\": \"working\"}]"; BG_JOB=a; say "$a"'
-  is "$(xargs <<< "$OUT")" "may may ended ended may" "a new one, in a kept list, after ten seconds, another one, and after it had a process"
-  ok "$TOOL" pause 1
+  is "$(xargs <<< "$OUT")" "may may ended ended may" "a new one, again, after ten seconds, another one, and after it had a process"
+  # A start and a wake renew the time, and a copy does not
+  in_lib 'BG_NAME=b BG_NUMBERS=1 BG_PAUSED=- BG_DIR=- BG_PATH="$PWD" BG_AGENT=claude BG_TITLE="t: b" BG_ID=0a0a0a0a-1 BG_FILE="$HOME/record"
+    dev_bg_agent() { echo "backgrounded · $new · x"; }; dev_claude() { :; }
+    dev_bg_up() { perl -e "print time - (stat shift)[9] < 1000 ? qq{new\n} : qq{old\n}" "$BG_FILE"; }
+    old() { BG_JOB=0a0a0a0a BG_STATE="$1" new="$2"; dev_bg_save; touch -t 200102030405 "$BG_FILE"; }
+    old "" 0a0a0a0a; dev_bg_start x; old ended 0a0a0a0a; dev_bg_wake x; old gone 0b0b0b0b; dev_bg_wake x
+    old stopped 0c0c0c0c; (dev_bg_wake x 2> /dev/null); unset -f dev_bg_up; perl -e "print +(stat shift)[9] < 1e9 ? qq{old\n} : qq{new\n}" "$BG_FILE"'
+  is "$(xargs <<< "$OUT")" "new new new old" "the time of the record after a start, a wake, one that was gone from the list, and a copy"
+  # Its process does not show in ten seconds, which pass at once here: it is stopped all the
+  # same, as there may be one
+  in_lib 'sleep() { SECONDS=$((SECONDS + 4)); }; cd "$HOME/lab/tool"; OPT_json="" OPT_all=""; dev_bg_one pause issue-1'
+  is "$(cut -f 1 <<< "$OUT")" paused "a pause of a session that shows no process"
   if runs "$a"; then die "a session that has just been woken goes on"; fi
   rm "${DEFAULT:?}/late"
   pass "a session after an error, and one that is just starting"
@@ -2930,15 +2954,19 @@ part_restart() {
   a="$DEFAULT/$(job issue-1)" c="$DEFAULT/$(job issue-3)"
   d="$DEFAULT/$(job issue-4)" e="$DEFAULT/$(job issue-5)" f="$(job issue-6)"
   ok "$TOOL" pause 1 2
-  # Those that never get one have ended: that is waited for once, not for each
-  touch "$DEFAULT/unnoticed"
-  for n in "$c" "$e" "$DEFAULT/$f"; do crash "$n"; done
+  # Those that never get one have ended: that is waited for once, not for each, nor for each account
+  issue acme/core 7
+  ok "$ACME" task 7 --agent claude-work
+  one_job "$WORK"
+  touch "$DEFAULT/unnoticed" "$WORK/unnoticed"
+  for n in "$c" "$e" "$DEFAULT/$f" "$WORK/$JOB"; do crash "$n"; done
   ok / resume --all --json
   rm "${DEFAULT:?}/unnoticed"
   is "$(json 'map([.name, .status] | join(" ")) | sort | join(", ")')" \
-    "issue-1 paused, issue-2 paused, issue-3 resumed, issue-4 running, issue-5 resumed, issue-6 resumed" "resume --all without processes"
+    "issue-1 paused, issue-2 paused, issue-3 resumed, issue-4 running, issue-5 resumed, issue-6 resumed, issue-7 resumed" "resume --all without processes"
   is "$(printf '%s\n' "$ERR" | grep -c "shows no process")" 1 "how often a process is waited for"
   is "$(jobs_of "$DEFAULT" | wc -w | xargs)" 6 "sessions after that"
+  ok "$ACME" worktree rm issue-7 --force
   pass "those that never show a process are waited for once"
 
   # A restart of the machine: 1 and 2 paused, 3 worked, 4 waits, 5 is done, 6 was stopped by hand
@@ -3024,7 +3052,7 @@ part_putaway() {
   crash "$a" blocked
   fails 4 "Its background session waits for you" "$TOOL" worktree rm issue-1 --dry-run
   touch "$DEFAULT/silent"
-  DEV_LIMIT=1 fails 4 "Claude does not say" "$TOOL" worktree rm issue-1
+  DEV_LIMIT=1 fails 4 "Claude does not answer, so it is not known whether the background session" "$TOOL" worktree rm issue-1
   rm "${DEFAULT:?}/silent"
   # In the middle of a rebase it has no branch, and is found by its path
   git -C "$wt/issue-2" checkout -q --detach
@@ -3057,6 +3085,18 @@ part_putaway() {
   [ ! -e "$b" ] || die "the same removal again does not take the session out of the list"
   [ ! -e "$TOOL/.git/dev/agent-issue-6" ] || die "the record is left after the second removal"
   pass "a folder that is gone, and a Claude that was silent"
+
+  # A machine without claude has no sessions, but where dev has started one that is not known
+  ok "$TOOL" worktree new no-claude
+  mv "$HOME/bin/claude" "$HOME/claude.away"
+  ok "$TOOL" worktree rm no-claude
+  is "$(printf '%s\n' "$ERR" | grep -c "claude is not on the PATH, so it is taken to have no session")" 1 "lines about a claude that is missing"
+  gone "$wt/no-claude" "$TOOL" no-claude "a worktree without a session of dev, on a machine without claude"
+  fails 4 "claude is not on the PATH, so it is not known" "$TOOL" worktree rm issue-5
+  stays "$wt/issue-5" "$TOOL" issue-5 "a worktree with a session of dev, on a machine without claude"
+  fails 1 "claude is not on the PATH, so it is not known" "$TOOL" pause 5
+  mv "$HOME/claude.away" "$HOME/bin/claude"
+  pass "a machine without claude"
 
   # A session that dev has not started
   ok "$TOOL" worktree new by-hand
@@ -3146,7 +3186,7 @@ part_putaway() {
 
 # dev worktree rm of one whose session is just being started or woken
 part_starting() {
-  local wt="$TOOL.worktrees" b
+  local wt="$TOOL.worktrees" b n
   claude_background
   echo 'AGENT_SESSION=background' >> "$CONFIG"
   # Claude lists it before its process is there: that is no session that has ended
@@ -3171,6 +3211,12 @@ part_starting() {
   fails 4 "Its background session is just starting" "$TOOL" worktree rm issue-9
   stays "$wt/issue-9" "$TOOL" issue-9 "a removal in which its session is woken"
   sed -i.bak '/^WT_BEFORE_DONE=.claude/d' "$CONFIG"
+  # The call that wakes it outlives its dev: it is waited for, also when the list has no session
+  by_hand rm "$(basename "$b")"
+  killed resume 9
+  listed_when_waited
+  fails 4 "Its background session works" "$TOOL" worktree rm issue-9
+  stays "$wt/issue-9" "$TOOL" issue-9 "a removal while its session is woken"
   rm "${DEFAULT:?}/late"
   # One that never gets a process has ended, and goes
   touch "$DEFAULT/unnoticed"
@@ -3189,6 +3235,36 @@ part_starting() {
   ok "$TOOL" worktree rm issue-10 --force
   [ ! -e "$b" ] && [ ! -e "$TOOL/.git/dev/agent-issue-10" ] || die "the session that came later, or its record, is left"
   pass "a start that was cut off and is still under way"
+
+  # The same for one that is woken: it stays in the list, or it would come up again there
+  issue jane/tool 11
+  ok "$TOOL" task 11
+  b="$DEFAULT/$(job issue-11)"
+  ok "$TOOL" pause 11
+  killed resume 11
+  ok "$TOOL" worktree rm issue-11 --force
+  case "$ERR" in *"is still being started"*) ;; *) die "a session that is being woken is not named" ;; esac
+  gone "$wt/issue-11" "$TOOL" issue-11 "a removal forced while its session is woken"
+  [ -d "$b" ] || die "a session that is being woken was taken out of the list"
+  in_lib 'cd "$HOME/lab/tool"; dev_repo; dev_bg_look() { BG_STATE=gone; }; dev_bg_forget issue-11 "$DEV_MAIN.worktrees/issue-11"
+    dev_bg_look() { BG_STATE=stopped BG_RAW=stopped BG_PID=""; }; dev_bg_read .git/dev/agent-issue-11
+    OPT_force="" RM_PATH=/x; (dev_bg_rm_own end) || echo "code $?"'
+  is "$OUT" "code 4" "a removal whose session is being woken since the first look"
+  case "$ERR" in *"is still being started"*) ;; *) die "why it is refused is not named" ;; esac
+  [ -e "$TOOL/.git/dev/agent-issue-11" ] || die "the record of a session that is being woken is gone"
+  rm "${DEFAULT:?}/held"
+  for _ in $(seq 400); do ! runs "$b" || break; sleep 0.1; done
+  runs "$b" || die "the session was not woken"
+  # Forced, one that shows no process yet is stopped too, and nothing is left
+  echo 60 > "$DEFAULT/late"
+  n="$(cat "$b/pid")"
+  : > "$HOME/claude.log"
+  ok "$TOOL" worktree rm issue-11 --force
+  case "$ERR" in *"Removing the background session"*"(starting)"*) ;; *) die "the state of a session without a process is not named" ;; esac
+  grep -q "|stop|$(basename "$b")|" "$HOME/claude.log" || die "a session without a process was not stopped"
+  if kill -0 "$n" 2> /dev/null; then die "its process still runs"; fi
+  [ ! -e "$b" ] && [ ! -e "$TOOL/.git/dev/agent-issue-11" ] || die "the session without a process, or its record, is left"
+  pass "one that is being woken, and one that shows no process yet"
 }
 
 "part_$PART"
