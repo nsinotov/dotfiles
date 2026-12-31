@@ -77,6 +77,18 @@ dev_session_own() {
   case $'\n'"$1" in *$'\n'"$cur:"*) ;; *) return 1 ;; esac
 }
 
+# dev_session_has <sessions as dev_sessions_in prints them> <pid> — whether the process
+# runs on the terminal of a pane of one of them, so that it ends with that
+dev_session_has() {
+  local line tty
+  tty="$(ps -o tty= -p "$2" 2> /dev/null | tr -d ' ')"
+  case "$1:$tty" in :* | *: | *:'?'*) return 1 ;; esac
+  while IFS= read -r line; do
+    ! tmux list-panes -s -t "${line%%:*}:" -F '#{pane_tty}' 2> /dev/null | grep -xF "/dev/$tty" > /dev/null || return 0
+  done <<< "$1"
+  return 1
+}
+
 # dev_session_of <worktree> <name> — its session: the one of that name, else the
 # first of its own; nothing when there is none
 dev_session_of() {

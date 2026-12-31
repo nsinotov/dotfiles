@@ -64,11 +64,13 @@ dev_bg_find() {
 # has a % for a slash, as for a % of the branch
 dev_bg_branch() { printf '%s\n' "${BG_TITLE##*: }"; }
 
-# dev_bg_save — write BG_* to BG_FILE, in one step
+# dev_bg_save — write BG_* to BG_FILE, in one step. A record that is there keeps its time,
+# which tells when the session was last seen with a process: dev_bg_look alone renews it
 dev_bg_save() {
   local new="${BG_FILE%/*}/new-${BG_FILE##*/}"
   mkdir -p "${BG_FILE%/*}" && printf '%s\n' "$BG_NAME" "$BG_JOB" "$BG_ID" "$BG_DIR" "$BG_PAUSED" "$BG_PATH" \
-    "$BG_NUMBERS" "$BG_AGENT" "$BG_TITLE" > "$new" && mv "$new" "$BG_FILE" ||
+    "$BG_NUMBERS" "$BG_AGENT" "$BG_TITLE" > "$new" &&
+    { [ ! -e "$BG_FILE" ] || touch -r "$BG_FILE" "$new"; } && mv "$new" "$BG_FILE" ||
     dev_die 1 "Cannot write $BG_FILE"
 }
 
@@ -116,21 +118,29 @@ dev_bg_by_hand() {
 }
 
 # ----
-# dev_bg_list <account folder> — its sessions as JSON; status 124 when Claude does not
-# answer, 1 when it has no such list. A folder in DEV_BG_CACHE notes that one did not
-# answer, so that nobody waits for it again; with DEV_BG_KEEP the answers are kept too
+# dev_bg_list <account folder> — its sessions as JSON. Status 4: it has none, as its Claude
+# Code knows no background sessions or they are switched off. Any other status, 124 when it
+# did not answer in time, means that nothing is known, never that there are none. A folder in
+# DEV_BG_CACHE notes that one did not answer, so that nobody waits for it again; with
+# DEV_BG_KEEP the answers are kept too
 dev_bg_list() {
-  local file="" out code
+  local file="" out code err
   if [ -n "${DEV_BG_CACHE:-}" ]; then
     file="$DEV_BG_CACHE/$(printf '%s' "$1" | cksum | tr ' ' -)"
     [ ! -e "$file.silent" ] || return 124
     if [ "${DEV_BG_KEEP:-}" = true ] && [ -e "$file" ]; then cat "$file" && return; fi
   fi
-  out="$(dev_claude "$1" 20 agents --json --all)"
+  err="$(mktemp)" || return 1
+  out="$(dev_claude "$1" 20 agents --json --all 2> "$err")"
   code=$?
-  [ "$code" != 124 ] || [ -z "$file" ] || : > "$file.silent"
+  case "$code" in
+    0) [ -n "$out" ] && jq -e 'type == "array"' > /dev/null 2>&1 <<< "$out" || code=1 ;; # jq 1.6 takes no input for a yes
+    124) [ -z "$file" ] || : > "$file.silent" ;;
+    *) if grep -E 'is disabled by|unknown (option|command)' "$err" > /dev/null; then code=4; else code=1; fi ;;
+  esac
+  case "$code" in 0 | 4) ;; *) cat "$err" >&2 ;; esac
+  rm -f "$err"
   [ "$code" = 0 ] || return "$code"
-  jq -e 'type == "array"' > /dev/null 2>&1 <<< "$out" || return 1
   [ -z "$file" ] || printf '%s\n' "$out" > "$file"
   printf '%s\n' "$out"
 }
@@ -161,7 +171,7 @@ dev_bg_look() {
   [ "$id" = null ] || BG_ID="$id"
   [ "$pid" = null ] || BG_PID="$pid"
   [ "$BG_JOB $BG_ID" = "$before" ] || dev_bg_ids
-  [ -z "$BG_PID" ] || touch -c "$BG_FILE" # for dev_bg_restarted
+  [ -z "$BG_PID" ] || touch -c "$BG_FILE" # for dev_bg_stopped_by
   case "$BG_PID:$BG_RAW:$status" in
     :blocked:*) BG_STATE=waiting ;;
     :stopped:*) BG_STATE=stopped ;;
@@ -178,24 +188,37 @@ dev_bg_look() {
   esac
 }
 
-# dev_bg_ask — dev_bg_look for those who cannot go on without the answer. A dev that was
-# killed may have left its start under way, and then the session is not in the list yet: it
-# is waited for, a moment also when no process of the start is seen. dev_bg_agent ends it
-# after two minutes
-dev_bg_ask() {
+# dev_bg_starting — whether a start of the session is still under way. A dev that was killed
+# may have left one, and then the session is not in the list yet
+dev_bg_starting() { ps -A -ww -o args= | NAME="$BG_NAME" awk 'index($0, ENVIRON["NAME"]) { hit = 1 } END { exit !hit }'; }
+
+# dev_bg_settle [<seconds>] — dev_bg_look, which waits for a start that is still under way: two
+# minutes, after which dev_bg_agent has ended it, or the seconds given. It waits a moment also
+# when no process of a start is seen. Status 1 when Claude did not answer, 2 when the time was over
+dev_bg_settle() {
   local tries=0 starting
   while :; do
     starting=true
-    ps -A -ww -o args= | NAME="$BG_NAME" awk 'index($0, ENVIRON["NAME"]) { hit = 1 } END { exit !hit }' || starting=false
-    dev_bg_look || dev_die 1 "Claude does not say what the session of this worktree does" "session: $BG_NAME" "worktree: $BG_PATH" \
-      "Ask it yourself: $(dev_bg_by_hand agents)" "Nothing was started or stopped"
+    dev_bg_starting || starting=false
+    dev_bg_look || return 1
     [ "$BG_STATE" = unstarted ] || return 0
     [ "$starting" = true ] || [ "$tries" -lt 3 ] || return 0
-    [ "$tries" -lt 130 ] || dev_die 4 "The session of this worktree is still being started" "session: $BG_NAME" "worktree: $BG_PATH" "Nothing was started or stopped"
+    [ "$tries" -lt "${1:-130}" ] || return 2
     [ "$tries" != 3 ] || dev_say "A start of this session was cut off and is still under way; waiting for it"
     tries=$((tries + 1))
     sleep 1
   done
+}
+
+# dev_bg_ask — dev_bg_settle for those who cannot go on without the answer
+dev_bg_ask() {
+  dev_bg_settle
+  case $? in
+    0) ;;
+    2) dev_die 4 "The session of this worktree is still being started" "session: $BG_NAME" "worktree: $BG_PATH" "Nothing was started or stopped" ;;
+    *) dev_die 1 "Claude does not say what the session of this worktree does" "session: $BG_NAME" "worktree: $BG_PATH" \
+      "Ask it yourself: $(dev_bg_by_hand agents)" "Nothing was started or stopped" ;;
+  esac
 }
 
 # dev_bg_own — whether this command runs in the session of the record
@@ -232,21 +255,38 @@ dev_bg_agent() {
 }
 
 # ----
-# dev_bg_others <folder> [<account folder>] — set BG_OTHERS to the sessions that work or
-# wait in the folder and are not that of the record, a line each: id or process, name, the
-# command that ends it. Asked are the given account and all known ones. One that does not
-# answer is named, and one without background sessions has none
+# dev_bg_others <folder> [<account folder> [<tmux sessions>]] — look for sessions that work or
+# wait in the folder and are not that of the record, under the given account and all known
+# ones. BG_OTHERS gets those it finds, a line each: id or process, name, the command that
+# ends it. BG_SILENT gets the command that asks an account of which this is not known: only
+# with both empty there is none. BG_OFF tells that the given account has no background
+# sessions at all. One in a terminal of the given tmux sessions, as dev_sessions_in prints
+# them, is left out
 dev_bg_others() {
-  local BG_DIR="${2:--}" i=0 list found
-  BG_OTHERS=""
+  local BG_DIR="${2:--}" i=0 list found code id pid name
+  BG_OTHERS="" BG_SILENT="" BG_OFF=false
   while :; do
-    list="$(DEV_BG_KEEP=true dev_bg_list "$BG_DIR" 2> /dev/null)"
-    [ $? != 124 ] || dev_say "Claude does not answer, so it is not known whether it has a session in this worktree" "account: $BG_DIR"
-    found="$(jq -r --arg dir "$1" --arg name "$BG_NAME" --arg job "$BG_JOB" --arg end "$(dev_bg_by_hand rm)" '.[]
-      | select((.cwd == $dir or ((.cwd // "") | startswith($dir + "/"))) and ($name == "" or .name != $name) and (.id // "-") != $job)
-      | select(.pid != null or .state == "blocked" or .state == "working")
-      | if .id then "\(.id) \(.name // ""), to end it: \($end) \(.id)" else "in a terminal, process \(.pid)" end' <<< "${list:-[]}")"
-    [ -z "$found" ] || BG_OTHERS="$BG_OTHERS${BG_OTHERS:+$'\n'}$found"
+    found="" list="$(dev_bg_list "$BG_DIR")"
+    code=$?
+    if [ "$code" = 0 ]; then
+      found="$(jq -r --arg dir "$1" --arg name "$BG_NAME" --arg job "$BG_JOB" '.[]
+        | select((.cwd == $dir or ((.cwd // "") | startswith($dir + "/"))) and ($name == "" or .name != $name) and (.id // "-") != $job)
+        | select(.pid != null or .state == "blocked" or .state == "working")
+        | "\(.id // "-") \(.pid // "-") \(.name // "")"' <<< "$list")" || code=1
+    fi
+    case "$code" in
+      0) ;;
+      4) [ "$i" != 0 ] || BG_OFF=true ;;
+      *) BG_SILENT="$BG_SILENT${BG_SILENT:+$'\n'}$(dev_bg_by_hand agents)" ;;
+    esac
+    while read -r id pid name; do
+      case "$id" in
+        '') continue ;;
+        -) ! dev_session_has "${3:-}" "$pid" || continue && found="in a terminal, process $pid" ;;
+        *) found="$id $name, to end it: $(dev_bg_by_hand "rm $id")" ;;
+      esac
+      BG_OTHERS="$BG_OTHERS${BG_OTHERS:+$'\n'}$found"
+    done <<< "$found"
     while :; do
       if [ "$i" = 0 ]; then
         BG_DIR=-
@@ -268,7 +308,7 @@ dev_bg_others() {
 # run in the background is replaced by a function that notes only that, as its own may
 # do anything first
 dev_bg_ready() {
-  local note i name dir stubs="" refused=""
+  local note code i name dir stubs="" refused=""
   case "$1" in
     claude | claude" "* | claude-*) ;;
     *) dev_die 4 "Only Claude Code has background sessions, and this agent is another one: $1" "Start it in tmux: --tmux" "Nothing was started" ;;
@@ -289,11 +329,15 @@ dev_bg_ready() {
   esac
   note="$(mktemp)" || dev_die 1 "Cannot write to the temporary folder"
   DEV_SHIM_NOTE="$note" dev_bg_agent "$DEV_MAIN" "$stubs$1" --version > /dev/null 2>&1
+  code=$?
   BG_DIR="$(cat "$note")"
   rm -f "$note"
   case "$BG_DIR" in
-    '') dev_die 4 "It cannot be told under which account this agent runs: $1" \
-      "It has to call claude by its name, as claude-<account> does" "Start it in tmux: --tmux" "Nothing was started" ;;
+    '')
+      [ "$code" != 124 ] || dev_die 1 "The shell or this agent did not answer in time, so its account is not known: $1" "Try it yourself: $1 --version" "Nothing was started"
+      dev_die 4 "It cannot be told under which account this agent runs: $1" \
+        "It has to call claude by its name, as claude-<account> does" "Start it in tmux: --tmux" "Nothing was started"
+      ;;
     'account '*) refused="${BG_DIR#account }" ;;
     *)
       # The agent may set the folder of such an account itself; another may have the same one
@@ -313,19 +357,14 @@ dev_bg_ready() {
     dev_die 4 "The account $(claude_account "$refused" NAME) cannot run in the background: it has ENV, SECRET_ENV or PRE_CMD (CLAUDE_ACCOUNT_${refused}_* in config.sh)" \
       "Claude's background service would not give them to the session, which might then run under another login or model" \
       "Start it in tmux: --tmux" "Nothing was started"
-  DEV_BG_CACHE="${DEV_BG_CACHE:-$(mktemp -d)}"
-  dev_bg_list "$BG_DIR" > /dev/null
-  case $? in
-    0) ;;
-    124) dev_die 1 "Claude does not answer, so it is not known whether it has a session there already" "account: $BG_DIR" \
-      "Ask it yourself: $(dev_bg_by_hand agents)" "Nothing was started" ;;
-    *) dev_die 4 "This Claude Code has no background sessions, or they are switched off" \
-      "account: $BG_DIR" "Look yourself: $(dev_bg_by_hand agents --json)" "Start it in tmux: --tmux" "Nothing was started" ;;
-  esac
   # Also where no worktree is yet: one may be left of an earlier worktree there
   dev_bg_others "$2" "$BG_DIR"
+  [ "$BG_OFF" = false ] || dev_die 4 "This Claude Code has no background sessions, or they are switched off" \
+    "account: $BG_DIR" "Look yourself: $(dev_bg_by_hand agents --json)" "Start it in tmux: --tmux" "Nothing was started"
   [ -z "$BG_OTHERS" ] || dev_die 4 "Claude has a session in this worktree already, which dev has not started: $BG_OTHERS" "worktree: $2" \
     "Go on there, or end it first" "Nothing was started"
+  [ -z "$BG_SILENT" ] || dev_die 1 "Claude does not answer, so it is not known whether it has a session in this worktree already" "worktree: $2" \
+    "Ask it yourself: $BG_SILENT" "Without one, it can start in tmux: --tmux" "Nothing was started"
 }
 
 # ----
@@ -370,7 +409,7 @@ dev_bg_start() {
   dev_bg_save
   out="$(DEV_SHIM_DIR="$BG_DIR" dev_bg_agent "$BG_PATH" "$BG_AGENT" "$@" 2>&1)"
   code=$?
-  out="$(printf '%s\n' "$out" | tr -d '\r' | sed $'s/\033][^\007]*\007//g')"
+  out="$(printf '%s\n' "$out" | tr -d '\r' | sed -e $'s/\033][^\007]*\007//g' -e '/: no job control in this shell$/d' -e '/: cannot set terminal process group /d')"
   # Without an answer in time Claude may have it all the same: then it is looked for below
   if [ "$code" != 0 ] && [ "$code" != 124 ]; then
     dev_bg_look
@@ -863,30 +902,47 @@ dev_bg_run() {
 }
 
 # ----
-# dev_bg_rm check|end — the session of a worktree that dev worktree rm removes, by
-# RM_BRANCH and RM_PATH. "check" refuses one that works or waits, and one of which that
-# cannot be found out, unless forced. "end" ends its process and takes it out of
-# Claude's list. The conversation stays with Claude; the record goes with the worktree
+# dev_bg_rm check|end — the sessions of a worktree that dev worktree rm removes, by RM_BRANCH
+# and RM_PATH. "check" refuses, unless forced, when one works or waits, and when that is not
+# known. "end" ends its own and takes it out of Claude's list; the conversation stays with
+# Claude, and the record goes with the worktree. Those that dev has not started are asked for
+# only where background sessions are the setting: nobody else waits for Claude at a removal.
+# The agent of its own tmux session is no such one: that is named and closed
 dev_bg_rm() {
-  if ! dev_bg_find "$RM_BRANCH" "$RM_PATH"; then
-    # Only where background sessions are the setting: nobody else waits for Claude at a removal
-    [ "$1:$S_SESSION" = check:background ] || return 0
-    dev_bg_others "$RM_PATH"
-    [ -z "$BG_OTHERS" ] || [ "$OPT_force" = true ] ||
+  if dev_bg_find "$RM_BRANCH" "$RM_PATH"; then dev_bg_rm_own "$1"; fi
+  [ "$1:$S_SESSION" = check:background ] || return 0
+  dev_bg_others "$RM_PATH" - "$RM_SESSIONS"
+  if [ "$OPT_force" != true ]; then
+    [ -z "$BG_OTHERS" ] ||
       dev_die 4 "Claude has a session in this worktree, which dev has not started: $BG_OTHERS" "$RM_PATH" "Nothing was removed. End it first"
-    [ -z "$BG_OTHERS" ] || dev_say "A session that dev has not started stays in Claude's list: $BG_OTHERS"
-    return 0
+    [ -z "$BG_SILENT" ] || dev_die 4 "Claude does not answer, so it is not known whether it has a session in this worktree" "$RM_PATH" \
+      "Ask it yourself: $BG_SILENT" "Nothing was removed"
   fi
+  [ -z "$BG_OTHERS" ] || dev_say "A session that dev has not started stays in Claude's list: $BG_OTHERS"
+  [ -z "$BG_SILENT" ] || dev_say "Claude does not answer, so it is not known whether another session of it is in this worktree" "Ask it yourself: $BG_SILENT"
+}
+
+# dev_bg_rm_own check|end — the session of the record
+dev_bg_rm_own() {
   ! dev_bg_own || dev_die 4 "This command runs in the background session of the worktree" "$RM_PATH" "Run it from another terminal"
-  if ! dev_bg_look; then
+  # A start that was cut off may still bring it, into a folder that is gone then. Forced, it
+  # is not waited for, and the record stays
+  if [ "$1" = check ]; then dev_bg_settle ${OPT_force:+3}; else dev_bg_look; fi || {
     [ "$OPT_force" = true ] || dev_die 4 "Claude does not say whether the background session of this worktree still works" "session: $BG_NAME" "$RM_PATH" "Nothing was removed"
     [ "$1" = check ] || dev_say "Claude does not answer, so the background session $BG_NAME stays in its list" "Once it answers, the same command again removes it"
     return 0
-  fi
+  }
   if [ "$OPT_force" != true ] && dev_bg_busy; then
     dev_die 4 "Its background session $DEV_WHY" "$RM_PATH" "Nothing was removed"
   fi
-  case "$BG_STATE" in gone | unstarted) return 0 ;; esac
+  case "$BG_STATE" in
+    gone) return 0 ;;
+    unstarted)
+      [ "$1" = check ] || ! dev_bg_starting ||
+        dev_say "The background session $BG_NAME is still being started, and comes into Claude's list" "The same command again removes it then"
+      return 0
+      ;;
+  esac
   if [ "$1" = check ]; then
     [ "$OPT_dry_run" != true ] || dev_say "Would remove the background session $BG_NAME ($BG_STATE)"
     return 0
@@ -897,10 +953,14 @@ dev_bg_rm() {
 }
 
 # dev_bg_forget <branch> <worktree> — drop the record with its worktree. It stays when
-# the session may still be in Claude's list: the next task or removal of the branch finds it by that
+# the session is in Claude's list or may still come there: the next task or removal of the
+# branch finds it by that
 dev_bg_forget() {
   dev_bg_find "$1" "$2" && dev_bg_look || return 0
-  case "$BG_STATE" in gone | unstarted) rm -f "$BG_FILE" ;; esac
+  case "$BG_STATE" in
+    gone) rm -f "$BG_FILE" ;;
+    unstarted) dev_bg_starting || rm -f "$BG_FILE" ;;
+  esac
 }
 
 # dev_bg_busy — whether the session, after a look, forbids a removal; why, in DEV_WHY

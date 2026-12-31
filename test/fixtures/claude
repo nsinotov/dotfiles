@@ -5,12 +5,15 @@
 # It behaves as version 2.1.358 was seen to do: a list per account folder; a session is
 # listed before its process shows; one that is told to go on while it runs, while its
 # process still ends, or with options, is copied under a new id. One that an error of the
-# API has stopped is failed, with a process that is idle.
+# API has stopped is failed, with a process that is idle. One in a terminal is listed too,
+# without an id and a state.
 #
 # ~/claude/<account folder>/<id>/ has a file for each thing known of a session. Switches
 # are files in the account folder:
 #   off        background sessions are switched off
 #   silent     the list never comes
+#   broken     the list ends with an error
+#   fails      nothing starts in the background
 #   untrusted  the folder is not trusted
 #   slow       a stopped process ends a second later
 #   breaks     a session that is told to go on ends at once
@@ -58,6 +61,7 @@ said() {
 case "$1" in
   agents)
     [ ! -e "$dir/silent" ] || sleep 98
+    [ ! -e "$dir/broken" ] || { echo "Cannot reach the service" >&2; exit 1; }
     for one in "$dir"/*/; do
       [ -d "$one" ] || continue
       id="$(basename "$one")" pid=0
@@ -70,7 +74,14 @@ case "$1" in
         --argjson pid "$pid" --arg state "$(get "$id" state)" '
         {id: $id, sessionId: $session, cwd: $cwd, kind: "background", name: $name, state: $state}
         + if $pid == 0 then {} else {pid: $pid, status: (if $state == "working" then "busy" else "idle" end)} end'
-    done | jq -s .
+    done > "$dir.list"
+    for one in "$dir.terminals"/*; do
+      pid="$(basename "$one")"
+      kill -0 "$pid" 2> /dev/null || continue
+      jq -n --arg cwd "$(cat "$one")" --argjson pid "$pid" '
+        {pid: $pid, cwd: $cwd, kind: "interactive", sessionId: "in-a-terminal", name: "a terminal", status: "idle"}' >> "$dir.list"
+    done
+    jq -s . "$dir.list"
     exit
     ;;
   stop)
@@ -125,10 +136,13 @@ while [ $# -gt 0 ]; do
 done
 
 if [ "$bg" = false ]; then # the agent of a tmux session, as the other stand-in notes it
+  mkdir -p "$dir.terminals"
+  pwd -P > "$dir.terminals/$$"
   { echo claude; pwd -P; printf '%s\n' "${words[@]}"; } > "$HOME/agents/$$.new"
   mv "$HOME/agents/$$.new" "$HOME/agents/$$"
   exec sleep 60
 fi
+[ ! -e "$dir/fails" ] || { echo "Nothing starts here" >&2; exit 1; }
 [ ! -e "$dir/untrusted" ] || { echo "Workspace not trusted. Run claude there once." >&2; exit 1; }
 
 [ ! -e "$dir/delayed" ] || sleep "$(cat "$dir/delayed")"

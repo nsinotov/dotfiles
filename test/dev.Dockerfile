@@ -8,13 +8,16 @@
 #   docker build -f test/dev.Dockerfile -t dotfiles-dev-test . && docker run --rm --init dotfiles-dev-test
 #
 # One part: docker run --rm --init dotfiles-dev-test test/dev.sh servers
+# With jq 1.6: docker build --build-arg BASE=debian:12 ..., for the parts background,
+# again, pausing and putaway; words needs a login shell that keeps PATH, unlike Debian's
 
-FROM ubuntu:24.04
+ARG BASE=ubuntu:24.04
+FROM $BASE
 
 ENV DEBIAN_FRONTEND=noninteractive LANG=C.UTF-8
 
 RUN apt-get update \
- && apt-get install -y --no-install-recommends git ca-certificates jq tmux lsof perl procps \
+ && apt-get install -y --no-install-recommends git ca-certificates jq tmux lsof perl procps zsh \
  && rm -rf /var/lib/apt/lists/*
 
 # A normal user: root could end the processes of anybody

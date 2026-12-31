@@ -87,6 +87,7 @@ already, in tmux or in the background, stays where it is, whatever the setting s
 Refused in the background (exit 4): an agent other than Claude Code; an account with ENV,
 SECRET_ENV or PRE_CMD; a Claude Code without background sessions; a repository that the
 account does not trust yet; a worktree with a session of Claude that dev has not started.
+When one account does not answer, that is not known, and nothing starts either (exit 1).
 
 Refused, with nothing made: a closed issue; a PR of somebody else (dev review), or of yours
 from a fork; a branch whose PR is merged or closed, or belongs to someone else; a local branch
@@ -268,14 +269,16 @@ name, or no pane elsewhere; what runs in them, an agent too, is named and ends.
 Refused, with nothing changed (exit 4): uncommitted or untracked files; commits neither on
 origin nor in a merged PR; what cannot be found out; a .task/ that nothing saves; a background
 session that works or waits for you (dev pause puts it aside), or with AGENT_SESSION=background
-one of Claude there that dev has not started; a program that runs in the worktree in another
-tmux session; the main checkout; a locked worktree; the one this command is called from. Other ignored files are not looked at. WT_BEFORE_DONE and
-WT_STOP of config.sh run first, and their failure refuses too; for a review WT_STOP does not
-run, as it is mostly code of the PR.
+one of Claude there that dev has not started, also when an account does not answer and this is
+not known; a program that runs in the worktree in another tmux session; the main checkout; a
+locked worktree; the one this command is called from. Other ignored files are not looked at.
+WT_BEFORE_DONE and WT_STOP of config.sh run first, and their failure refuses too; for a review
+WT_STOP does not run, as it is mostly code of the PR.
 
   --force     Lose uncommitted files, unpushed commits and .task/, and end a background
               session that works or waits. One that dev has not started stays and is named, as
-              does its own while Claude does not answer. Only the user decides this
+              does its own while Claude does not answer or while it is still being started;
+              the same command again removes that. Only the user decides this
   --finished  Every issue-<n> whose commits are in a merged PR, also after a squash merge,
               and every review-<n> of which no PR is open any more. The others are kept,
               with the reason. It asks; without a terminal it needs --yes. When GitHub

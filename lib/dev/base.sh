@@ -194,8 +194,8 @@ dev_lock() {
 # dev_limit <seconds> <command> — run a command that asks a server. Without a terminal
 # nobody is there to end one that gets no answer, so after the time it is ended, with
 # what it started: perl puts it in a session of its own, without a terminal it could take
-# or wait for, and signals that group only while the command is its child. DEV_LIMIT sets
-# other seconds
+# or wait for, and signals that group only while the command is its child. Status 124 when
+# the time was over, whatever the command made of the signal. DEV_LIMIT sets other seconds
 dev_limit() {
   local seconds="${DEV_LIMIT:-$1}"
   shift
@@ -217,5 +217,5 @@ dev_limit() {
     $SIG{$_} = sub { kill("TERM", -$pid) || kill("TERM", $pid) } for qw(TERM INT HUP);
     alarm $limit;
     while ((my $got = waitpid($pid, 0)) != $pid) { exit 1 if $got < 0 && $! != 4 } # 4: a signal came
-    exit($? & 127 ? 124 : $? >> 8)' "$seconds" "$@"
+    exit($late || $? & 127 ? 124 : $? >> 8)' "$seconds" "$@"
 }
