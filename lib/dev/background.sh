@@ -320,8 +320,8 @@ dev_bg_start() {
 }
 
 # ----
-# dev_bg_wait — wait until the process that the last look saw has ended; status 1 after
-# 20 seconds. Told to go on while it still ends, Claude makes a copy of the session
+# dev_bg_wait — after a stop: wait until the process that the last look saw has ended;
+# status 1 after 20 seconds. Told to go on while it still ends, Claude makes a copy of the session
 dev_bg_wait() {
   local tries process=""
   [ -z "$BG_PID" ] || process="$(dev_process "$BG_PID")"
@@ -336,10 +336,10 @@ dev_bg_wait() {
 # dev_bg_wake <word> — go on with a session that is in the list without a process. Only
 # without options does Claude wake it with those it was started with, so no wrapper is
 # called; but it goes through the user's shell, whose PATH and gateway the session gets
-# again. A copy, which Claude would make of one that runs, is known by its id and removed
+# again. A copy, which Claude makes of one whose process has not ended yet, as right after
+# somebody has stopped it in Claude's list, is known by its id and removed
 dev_bg_wake() {
   local out job
-  dev_bg_wait || dev_die 1 "The session of this worktree still runs or ends, so it was not started again" "session: $BG_NAME"
   out="$(DEV_SHIM_DIR="$BG_DIR" dev_bg_agent "$BG_PATH" "command claude" --resume "$BG_ID" --bg "$1" 2>&1)" ||
     dev_die 1 "Claude could not go on with the session" "session: $BG_NAME" "$out"
   job="$(dev_bg_printed "$out")"
@@ -366,7 +366,7 @@ dev_bg_go_on() {
   DEV_AGENT=running was="$BG_STATE"
   case "$BG_STATE:$BG_RAW" in
     working:* | waiting:* | done:*) code=0 ;;
-    paused:blocked) code=0 ;; # its question is still there, and no word may answer it
+    paused:blocked) code=0 BG_STATE=waiting ;; # its question is still there, and no word may answer it
     paused:* | stopped:* | ended:*)
       DEV_AGENT=continued
       dev_bg_wake "$word"

@@ -37,6 +37,8 @@ new() {
   put "$1" cwd "$(pwd -P)"
   put "$1" name "${name:-$1}"
   put "$1" env "$(env)"
+  # Whether dev knew the name before the start, as a call may be cut off
+  put "$1" noted "$(cat "$HOME"/*/*/.git/dev/agent-* 2> /dev/null | grep -xF -- "${name:-none}")"
   printf '%s\n' "${words[@]}" > "$dir/$1/args"
 }
 said() {

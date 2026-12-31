@@ -2471,6 +2471,7 @@ part_background() {
   is "$(head -n 3 "$WORK/$JOB/args" | xargs)" "--bg --name $(json .background.name)" "the options of the session"
   case "$(cat "$WORK/$JOB/args")" in *"issue $url/1 and"*'code is "ru"'*) ;; *) die "the agent got: $(cat "$WORK/$JOB/args")" ;; esac
   is "$(cat "$WORK/$JOB/cwd")" "$wt/issue-1" "the folder of the session"
+  is "$(cat "$WORK/$JOB/noted")" "$(json .background.name)" "the name in the record at the start"
   # Its service would hand these to every later session
   if grep -E '^(TMUX|TMUX_PANE|CLAUDECODE|CLAUDE_CODE_SESSION_ID|GIT_TERMINAL_PROMPT|GH_PROMPT_DISABLED|GIT_SSH_COMMAND|DEV_SHIM[A-Z_]*)=' "$WORK/$JOB/env"; then
     die "the session has variables of the caller"
@@ -2676,6 +2677,12 @@ part_pausing() {
   if runs "$a"; then die "dev pause returned while the process still runs"; fi
   ok "$TOOL" resume 1
   is "$(jobs_of "$DEFAULT" | wc -w | xargs)" 6 "sessions after a quick resume"
+  # Stopped by hand, it is out of the list while its process still ends
+  by_hand stop "$(basename "$a")"
+  fails 1 "made a copy of the session" "$TOOL" resume 1
+  sleep 2
+  ok "$TOOL" resume 1
+  is "$(jobs_of "$DEFAULT" | wc -w | xargs)" 6 "sessions after one stopped by hand"
   rm "${DEFAULT:?}/slow"
   # A copy that Claude makes all the same is removed, and is an error
   ok "$TOOL" pause 1
