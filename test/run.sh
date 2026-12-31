@@ -119,6 +119,7 @@ for pair in \
   ".config/git/ignore:git/.gitignore" \
   ".config/sesh/sesh.toml:tools/sesh.toml" \
   ".config/ghostty/config:terminal/ghostty/config" \
+  "bin/dev:tools/dev" \
   "bin/vpn:tools/vpn"; do
   dst="$HOME/${pair%%:*}" src="$REPO/${pair#*:}"
   [ "$(readlink "$dst")" = "$src" ] || die "$dst does not link to $src"
@@ -232,15 +233,13 @@ zsh_out="$(zsh -i -c '
   echo "EXPORTED=$(printenv CI_PUBLIC_VAR || true)"
   echo "LOCAL=$(ci-local)"
   [[ "$(dotfiles)" == *ci-local* ]] && echo "LISTING=ok"
-  [[ "$(dotfiles acme-test)" == *"Runs: echo"*quoted\ test* ]] && echo "DOC_PROJECT=ok"
+  [[ "$(dotfiles dev)" == *"worktree rm <branch>"* ]] && echo "DOC_SCRIPT_ARGS=ok"
   [[ "$(dotfiles tmux-session)" == *Examples*tmux-session\ ~/projects/acme* ]] && echo "DOC_STATIC=ok"
   [[ "$(dotfiles vpn)" == *"vpn up"* ]] && echo "DOC_SCRIPT=ok"
   [[ "$(dotfiles -v)" == *"e.g. gl main..HEAD"* ]] && echo "DOC_VERBOSE=ok"
   [[ "$(dotfiles claude)" == *claude-ci* ]] && echo "DOC_FILTER=ok"
   [[ "$(dotfiles)" != *compress-pdf* ]] && ! type compress-pdf > /dev/null 2>&1 && echo "DOC_MODULE=ok"
   claude --version
-  acme-test
-  acme-app
 ' 2>&1)"
 echo "$zsh_out"
 if grep -Eiq 'not found|no such file|error' <<< "$zsh_out"; then
@@ -253,12 +252,10 @@ grep -q '^EXPORTED=exported$'  <<< "$zsh_out" || die "DOTFILES_EXPORT variable w
 grep -q '^LOCAL=local-ok$'     <<< "$zsh_out" || die "local extension not sourced"
 [ ! -e "$HOME/.ci-hook-ran" ] || die "zsh sourced the local install.sh hook"
 grep -q '^LISTING=ok$'         <<< "$zsh_out" || die "dotfiles listing misses local extensions"
-for doc in PROJECT STATIC SCRIPT VERBOSE FILTER MODULE; do
+for doc in SCRIPT_ARGS STATIC SCRIPT VERBOSE FILTER MODULE; do
   grep -q "^DOC_$doc=ok$" <<< "$zsh_out" || die "dotfiles docs check DOC_$doc failed"
 done
 grep -q '^pre-ok$'             <<< "$zsh_out" || die "PRE_CMD did not run"
-grep -q '^quoted test$'        <<< "$zsh_out" || die "project alias with single quotes broke"
-grep -q "^it's the app$"       <<< "$zsh_out" || die "project alias with pretest + port + quotes broke"
 grep -q 'FAKE_CLAUDE dir=.claude-ci env=plain token=claude-secret-value leak=$' <<< "$zsh_out" ||
   die "default account did not pass config dir, env and secret (or leaked others)"
 zsh -i -c 'print -l $path' 2>/dev/null | grep -qx "$HOME/ci-path" || die "DOTFILES_PATH not on PATH"
@@ -297,26 +294,47 @@ done
 rm -rf "$pdf"
 pass "no command from a name, quotes kept, subfolders done"
 
-step "wt-ls prints the names wt-done accepts"
+step "dev, its completion, and a removal that keeps what is not saved, in zsh"
 # The main repo is named acme-core on purpose: it shares the acme- prefix of its worktrees
 wt_root="$HOME/projects"
 git init -q "$wt_root/acme-core"
 git -C "$wt_root/acme-core" commit -q --allow-empty -m init
 git -C "$wt_root/acme-core" worktree add "$wt_root/acme-feature-login" -b feature/login > /dev/null 2>&1
-# Not named acme-<name>, so wt-done cannot address it and wt-ls must skip it
+# Not named acme-<name>, as one made by hand: it is found by its branch
 git -C "$wt_root/acme-core" worktree add "$wt_root/elsewhere" -b other > /dev/null 2>&1
-wt_names="$(zsh -i -c acme-wt-ls 2>/dev/null)"
-[ "$wt_names" = "feature-login" ] || die "wt-ls printed: $wt_names"
-pass "only worktrees named acme-<name>, without the main repo"
+cd "$wt_root/elsewhere"
+[ "$(zsh -i -c 'dev worktree ls --json' 2>/dev/null | jq -r 'map(.branch) | sort | join(" ")')" = "feature/login other" ] ||
+  die "dev worktree ls does not list the worktrees of the repository it runs in"
+[ "$(zsh -i -c 'dev run test' 2>/dev/null)" = "quoted test" ] || die "a command with single quotes broke"
+[ "$(zsh -i -c 'dev run app' 2>/dev/null)" = "it's the app" ] || die "a command with pretest + port + quotes broke"
+cd "$HOME"
+[ "$(zsh -i -c 'print -r -- $_comps[dev]' 2>/dev/null)" = _dev_complete_zsh ] || die "dev has no completion in zsh"
+# offered <words> — what the Tab key gets for the last of them, without the zsh around it
+offered() {
+  zsh -i -c 'compadd() { shift; print -r -- "$@"; }; words=("$@"); CURRENT=$#; _dev_complete_zsh' _ "$@" 2>/dev/null | xargs
+}
+[ "$(offered dev r)" = "review run" ] || die "completion of dev r: $(offered dev r)"
+[ "$(offered dev worktree rm -C "$wt_root/acme-core" '')" = "feature/login other" ] ||
+  die "completion of dev worktree rm: $(offered dev worktree rm -C "$wt_root/acme-core" '')"
+echo work > "$wt_root/elsewhere/notes"
+if done_out="$(zsh -i -c 'cd "$1" && dev worktree rm other' _ "$wt_root/acme-core" 2>&1)"; then die "a file that is nowhere else was removed"; fi
+grep -q -- --force <<< "$done_out" || die "dev worktree rm does not say how to go on: $done_out"
+[ -e "$wt_root/elsewhere/notes" ] || die "dev worktree rm removed a file that is nowhere else"
+# From inside, where the shell would be left in a removed folder
+if done_out="$(zsh -i -c 'cd "$1" && dev worktree rm --force other' _ "$wt_root/elsewhere" 2>&1)"; then die "the current folder was removed"; fi
+grep -qF "cd '$wt_root/acme-core' && dev worktree rm 'other'" <<< "$done_out" || die "it does not say where to go: $done_out"
+zsh -i -c 'dev worktree rm --force other -C "$1"' _ "$wt_root/acme-core" > /dev/null 2>&1 || die "dev worktree rm --force failed"
+[ ! -e "$wt_root/elsewhere" ] || die "dev worktree rm --force kept the worktree"
+pass "dev is on PATH, runs the project's commands, Tab offers its words, a removal asks for --force"
 
-step "wt-new checks out a branch that already exists locally"
+step "dev worktree new checks out a branch that already exists locally"
 git init -q --bare "$wt_root/origin.git"
 git -C "$wt_root/acme-core" remote add origin "$wt_root/origin.git"
 git -C "$wt_root/acme-core" push -q origin HEAD:main
 git -C "$wt_root/acme-core" branch existing/local
-zsh -i -c 'acme-wt-new existing/local' > /dev/null 2>&1 || die "wt-new failed on an existing local branch"
+zsh -i -c 'cd ~/projects/acme-core && dev worktree new existing/local' > /dev/null 2>&1 || die "dev worktree new failed on an existing local branch"
 [ "$(git -C "$wt_root/acme-existing-local" branch --show-current)" = "existing/local" ] ||
-  die "wt-new did not check out the existing local branch"
+  die "dev worktree new did not check out the existing local branch"
 pass "existing local branch reused"
 
 step "Task commands in zsh"
@@ -346,29 +364,21 @@ expected_args() {
 }
 claude_ran() { [ -e "$HOME/.ci-claude-args" ]; }
 # Without TMUX_WINDOWS it prints the command; run as printed, it gives the prompt unchanged
-task_out="$(PATH="$gh_stub:$PATH" zsh -i -c 'acme-task 3' 2>&1)" || die "acme-task failed: $task_out"
-[ "$(git -C "$wt_root/acme-issue-3" branch --show-current)" = issue-3 ] || die "acme-task made no worktree"
+task_out="$(PATH="$gh_stub:$PATH" zsh -i -c 'cd ~/projects/acme-core && dev task 3' 2>&1 > /dev/null)" || die "dev task failed: $task_out"
+[ "$(git -C "$wt_root/acme-issue-3" branch --show-current)" = issue-3 ] || die "dev task made no worktree"
 task_cmd="$(sed '1,/^Start the agent in the worktree:$/d' <<< "$task_out")"
 rm -f "$HOME/.ci-claude-args"
 zsh -i -c "${task_cmd#  }" > /dev/null 2>&1 || die "the printed command failed: $task_cmd"
 [ "$(cat "$HOME/.ci-claude-args")" = "$(expected_args "$wt_root/acme-issue-3" 3)" ] ||
   die "the printed command gave claude: $(cat "$HOME/.ci-claude-args")"
 # The task exists: the same command again, in the language given
-task_out="$(PATH="$gh_stub:$PATH" zsh -i -c 'acme-task 3 ru' 2>&1)" || die "acme-task for an open task failed: $task_out"
-grep -q 'has its worktree already' <<< "$task_out" || die "acme-task does not say that the task exists: $task_out"
+task_out="$(PATH="$gh_stub:$PATH" zsh -i -c 'cd ~/projects/acme-core && dev task 3 --lang ru' 2>&1 > /dev/null)" || die "dev task for an open task failed: $task_out"
+grep -q 'has its worktree already' <<< "$task_out" || die "dev task does not say that the task exists: $task_out"
 task_cmd="$(sed '1,/^Start the agent in the worktree:$/d' <<< "$task_out")"
 rm -f "$HOME/.ci-claude-args"
 zsh -i -c "${task_cmd#  }" > /dev/null 2>&1 || die "the printed command failed: $task_cmd"
 [ "$(cat "$HOME/.ci-claude-args")" = "$(expected_args "$wt_root/acme-issue-3" 3 ru)" ] ||
   die "the printed command for the open task gave claude: $(cat "$HOME/.ci-claude-args")"
-# A wrong language word: English, with a warning
-task_out="$(PATH="$gh_stub:$PATH" zsh -i -c 'acme-task 3 RU' 2>&1)" || die "acme-task 3 RU failed: $task_out"
-grep -q 'Not a language code: RU' <<< "$task_out" || die "acme-task 3 RU gives no warning: $task_out"
-task_cmd="$(sed '1,/^Start the agent in the worktree:$/d' <<< "$task_out")"
-rm -f "$HOME/.ci-claude-args"
-zsh -i -c "${task_cmd#  }" > /dev/null 2>&1 || die "the printed command failed: $task_cmd"
-[ "$(cat "$HOME/.ci-claude-args")" = "$(expected_args "$wt_root/acme-issue-3" 3)" ] ||
-  die "a wrong language word did not give English: $(cat "$HOME/.ci-claude-args")"
 # With a window agent in the layout, the agent starts there
 git init -q "$wt_root/shop-core"
 git -C "$wt_root/shop-core" commit -q --allow-empty -m init
@@ -376,57 +386,57 @@ git init -q --bare "$wt_root/shop.git"
 git -C "$wt_root/shop-core" remote add origin "$wt_root/shop.git"
 git -C "$wt_root/shop-core" push -q origin HEAD:main
 rm -f "$HOME/.ci-claude-args"
-task_out="$(PATH="$gh_stub:$PATH" zsh -i -c 'shop-task 4' 2>&1)" || die "shop-task failed: $task_out"
+task_out="$(PATH="$gh_stub:$PATH" zsh -i -c 'cd ~/projects/shop-core && dev task 4' 2>&1)" || die "dev task failed: $task_out"
 for _ in $(seq 100); do claude_ran && break; sleep 0.2; done
 claude_ran || die "claude did not start in the window agent"
 [ "$(cat "$HOME/.ci-claude-args")" = "$(expected_args "$wt_root/shop-issue-4" 4)" ] ||
   die "claude in the window agent got: $(cat "$HOME/.ci-claude-args")"
 [ "$(tmux list-windows -t =shop-issue-4 -F '#{window_name}' | xargs)" = "bash agent" ] ||
-  die "shop-task changed the layout"
+  die "dev task changed the layout"
 [ ! -e "$HOME/prompt-ran" ] && [ ! -e "$HOME/title-ran" ] || die "the prompt or the issue ran as shell code"
 # Its agent has ended, so it starts again in the zsh of the window agent
 rm -f "$HOME/.ci-claude-args"
-task_out="$(PATH="$gh_stub:$PATH" zsh -i -c 'shop-task 4' 2>&1)" || die "shop-task for an open task failed: $task_out"
-grep -q 'Task opened again, agent started' <<< "$task_out" || die "shop-task did not open the task again: $task_out"
+task_out="$(PATH="$gh_stub:$PATH" zsh -i -c 'cd ~/projects/shop-core && dev task 4' 2>&1)" || die "dev task for an open task failed: $task_out"
+grep -q 'Task opened again, agent started' <<< "$task_out" || die "dev task did not open the task again: $task_out"
 for _ in $(seq 100); do claude_ran && break; sleep 0.2; done
 claude_ran || die "claude did not start again in the window agent"
 [ "$(cat "$HOME/.ci-claude-args")" = "$(expected_args "$wt_root/shop-issue-4" 4)" ] ||
   die "claude in the open task got: $(cat "$HOME/.ci-claude-args")"
-pass "acme-task prints the command, shop-task starts claude in the window agent, also again for an open task"
+pass "dev task prints the command, or starts claude in the window agent, also again for an open task"
 
 # With an account, its function runs instead of the default one, in the tmux shell too
 rm -f "$HOME/.ci-claude-args"
-task_out="$(PATH="$gh_stub:$PATH" zsh -i -c 'shop-task 5 claude-other ua' 2>&1)" || die "shop-task 5 claude-other ua failed: $task_out"
+task_out="$(PATH="$gh_stub:$PATH" zsh -i -c 'cd ~/projects/shop-core && dev task 5 --agent claude-other --lang ua' 2>&1)" || die "dev task 5 claude-other ua failed: $task_out"
 for _ in $(seq 100); do claude_ran && break; sleep 0.2; done
 claude_ran || die "claude-other did not start in the window agent"
 [ "$(cat "$HOME/.ci-claude-args")" = "$(expected_args "$wt_root/shop-issue-5" 5 ua)" ] ||
   die "claude-other got: $(cat "$HOME/.ci-claude-args")"
 tmux capture-pane -p -t "=shop-issue-5:=agent" | grep -q 'FAKE_CLAUDE dir=.claude-other ' ||
-  die "shop-task 5 claude-other did not run the account other"
-if PATH="$gh_stub:$PATH" zsh -i -c 'shop-task 6 claude-nosuch' > /dev/null 2>&1; then die "shop-task took an unknown account"; fi
+  die "dev task 5 claude-other did not run the account other"
+if PATH="$gh_stub:$PATH" zsh -i -c 'cd ~/projects/shop-core && dev task 6 --agent claude-nosuch' > /dev/null 2>&1; then die "dev task took an unknown account"; fi
 [ ! -e "$wt_root/shop-issue-6" ] || die "an unknown account left a worktree"
-pass "shop-task starts the given Claude account in the given language and refuses an unknown one"
+pass "dev task starts the given Claude account in the given language and refuses an unknown one"
 
-# task-clean: issue-3 is merged, issue-4 has an untracked file
+# Clean-up: issue-3 is merged, issue-4 has an untracked file
 printf '3 %s\n' "$(git -C "$wt_root/acme-core" rev-parse issue-3)" > "$HOME/.ci-gh-merged"
-clean_out="$(PATH="$gh_stub:$PATH" zsh -i -c 'acme-task-clean --dry-run' 2>&1)" ||
-  die "acme-task-clean --dry-run failed: $clean_out"
-grep -qx '  issue-3' <<< "$clean_out" || die "acme-task-clean --dry-run does not list issue-3: $clean_out"
-PATH="$gh_stub:$PATH" zsh -i -c 'echo n | acme-task-clean' > /dev/null 2>&1 || true
-[ -d "$wt_root/acme-issue-3" ] || die "acme-task-clean removed a task after a no"
-PATH="$gh_stub:$PATH" zsh -i -c 'echo y | acme-task-clean' > /dev/null 2>&1 || die "acme-task-clean failed"
-[ ! -e "$wt_root/acme-issue-3" ] || die "acme-task-clean left the merged task"
+clean_out="$(PATH="$gh_stub:$PATH" zsh -i -c 'cd ~/projects/acme-core && dev worktree rm --finished --dry-run' 2>&1)" ||
+  die "dev worktree rm --finished --dry-run failed: $clean_out"
+grep -q '^would-remove	issue-3	' <<< "$clean_out" || die "dev worktree rm --finished --dry-run does not list issue-3: $clean_out"
+PATH="$gh_stub:$PATH" zsh -i -c 'cd ~/projects/acme-core && dev worktree rm --finished' > /dev/null 2>&1 < /dev/null || true
+[ -d "$wt_root/acme-issue-3" ] || die "dev worktree rm --finished removed a task without a yes"
+PATH="$gh_stub:$PATH" zsh -i -c 'cd ~/projects/acme-core && dev worktree rm --finished --yes' > /dev/null 2>&1 || die "dev worktree rm --finished failed"
+[ ! -e "$wt_root/acme-issue-3" ] || die "dev worktree rm --finished left the merged task"
 touch "$wt_root/shop-issue-4/notes"
 printf '4 %s\n' "$(git -C "$wt_root/shop-core" rev-parse issue-4)" > "$HOME/.ci-gh-merged"
-clean_out="$(PATH="$gh_stub:$PATH" zsh -i -c 'shop-task-clean --yes' 2>&1)" || die "shop-task-clean failed: $clean_out"
-grep -qx '  issue-4  uncommitted or untracked files' <<< "$clean_out" ||
-  die "shop-task-clean did not keep issue-4: $clean_out"
-[ -d "$wt_root/shop-issue-4" ] || die "shop-task-clean removed a task with an untracked file"
+clean_out="$(PATH="$gh_stub:$PATH" zsh -i -c 'cd ~/projects/shop-core && dev worktree rm --finished --yes' 2>&1)" || die "dev worktree rm --finished failed: $clean_out"
+grep -qx 'kept	issue-4	uncommitted or untracked files' <<< "$clean_out" ||
+  die "dev worktree rm --finished did not keep issue-4: $clean_out"
+[ -d "$wt_root/shop-issue-4" ] || die "dev worktree rm --finished removed a task with an untracked file"
 tmux kill-server
 rm -rf "$wt_root" "$gh_stub" "$HOME/.ci-gh-merged" "$HOME/.ci-claude-args"
 # A tmux layout requires the module tmux, which a later step turns off
 sed -i '/^PROJECT_2_TMUX_WINDOWS=/d' "$CONFIG"
-pass "task-clean asks, removes a merged task and keeps one with an untracked file"
+pass "dev worktree rm --finished needs a yes, removes a merged task and keeps one with an untracked file"
 
 # ------------------------------------
 # VPN script

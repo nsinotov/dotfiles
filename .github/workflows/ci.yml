@@ -15,14 +15,14 @@ jobs:
       - uses: actions/checkout@v4
 
       # -x follows the sourced lib/ files; shell/ is sourced by zsh, which
-      # ShellCheck cannot parse, except shell/aliases/tasks.sh, written for bash too
+      # ShellCheck cannot parse, except shell/aliases/dev.sh, written for bash too
       - name: Lint
         run: |
           shellcheck -x -S warning install.sh check.sh uninstall.sh \
             tools/vpn tools/wm tools/claude-statusline.sh tools/claude-bell.sh \
-            lib/omarchy.sh omarchy/bashrc.sh shell/aliases/tasks.sh \
+            lib/omarchy.sh omarchy/bashrc.sh shell/aliases/dev.sh \
             test/run.sh test/macos-dry-run.sh test/claude-bell.sh test/omarchy.sh \
-            test/uninstall-prompts.sh
+            test/uninstall-prompts.sh tools/dev test/dev.sh
 
   fresh-install:
     name: Fresh install (Ubuntu in Docker)
@@ -36,6 +36,19 @@ jobs:
 
       - name: Run fresh-install test
         run: docker run --rm dotfiles-test
+
+  dev:
+    name: The command dev (Ubuntu in Docker)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build test image
+        run: docker build -f test/dev.Dockerfile -t dotfiles-dev-test .
+
+      - name: Run the checks of dev
+        run: docker run --rm --init dotfiles-dev-test
 
   omarchy:
     name: Omarchy module (Omarchy's stock files, Ubuntu 26.04)
@@ -80,3 +93,7 @@ jobs:
 
       - name: Run macOS checks
         run: test/macos-dry-run.sh
+
+      - name: Run the checks of dev (bash 3.2, BSD ps)
+        run: /bin/bash test/dev.sh
+        timeout-minutes: 5

@@ -59,17 +59,6 @@ write_file() {
   success "$dst" ""
 }
 
-# shq <string> — single-quote for safe embedding in generated shell code
-shq() {
-  local q="'\\''"
-  printf "'%s'" "${1//\'/$q}"
-}
-
-# emit_alias <name> <command> — append a quoted alias line to $outfile
-emit_alias() {
-  printf 'alias %s=%s\n' "$1" "$(shq "$2")" >> "$outfile"
-}
-
 # emit_doc <desc> <usage> [kind:text ...] — doc markers for the `dotfiles`
 # command, written to $outfile above the next generated alias or function.
 # kind is arg, detail or example.
@@ -85,16 +74,6 @@ emit_doc() {
     done
   } >> "$outfile"
   return 0
-}
-
-# emit_simple <suffix> <desc> <raw cmd> <final cmd> <pretest-gated 0/1> <gets env 0/1>
-# — documented pass-through alias <project>-<suffix> (uses $name, $doc_pretest, $doc_env)
-emit_simple() {
-  [ -n "$4" ] || return 0
-  emit_doc "$2" "[args]" "detail:Runs: $3" \
-    "$([ "$5" = 1 ] && printf '%s' "$doc_pretest")" "$([ "$6" = 1 ] && printf '%s' "$doc_env")" \
-    "detail:Extra arguments are appended to the command." "example:${name}-$1"
-  emit_alias "${name}-$1" "$4"
 }
 
 # confirm "<question>" — yes/no prompt; always yes with --yes

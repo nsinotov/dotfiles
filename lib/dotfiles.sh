@@ -52,11 +52,10 @@ module_covered() {
 # missing_requirements — one "required|needed-by|reason" line per module that
 # the enabled modules or the configured features need but that isn't enabled
 missing_requirements() {
-  local i dir f has_projects=false has_tmux_windows=false has_git_emails=false has_local_sh=false
+  local i dir f has_tmux_windows=false has_git_emails=false has_local_sh=false
   for i in $(seq 1 99); do
     local name_var="PROJECT_${i}_NAME" tmux_var="PROJECT_${i}_TMUX_WINDOWS" email_var="PROJECT_${i}_GIT_EMAIL"
     [ -z "${!name_var:-}" ] && break
-    has_projects=true
     [ -n "${!tmux_var:-}" ] && has_tmux_windows=true
     [ -n "${!email_var:-}" ] && has_git_emails=true
   done
@@ -68,7 +67,6 @@ missing_requirements() {
 
   if ! module_covered zsh; then
     module_enabled claude && echo "zsh|claude|Claude account functions are loaded by .zshrc"
-    [ "$has_projects" = true ] && echo "zsh|projects|PROJECT_<N>_* commands are loaded by .zshrc"
     [ "$has_local_sh" = true ] && echo "zsh|local extensions|local *.sh files are sourced by .zshrc"
   fi
   if ! module_covered tmux; then

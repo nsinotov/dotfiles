@@ -102,7 +102,7 @@ for _f in "$DOTFILES_DIR/shell/aliases/"*.sh(N); do
 done
 
 # ------------------------------------
-# Aliases — generated (projects, Claude accounts, `dotfiles`)
+# Aliases — generated (Claude accounts)
 # ------------------------------------
 
 for _f in "$HOME/.aliases.d/"*.sh(N); do

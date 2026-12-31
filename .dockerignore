@@ -4,3 +4,4 @@ build/
 .history/
 .cursor/
 .claude/
+.task/
