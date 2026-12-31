@@ -1,8 +1,8 @@
 #!/bin/sh
 # Claude Code hook: ring the terminal bell when Claude needs you, or send a system
 # notification from a background session that dev started.
-# install.sh registers this script as a Stop and a Notification hook in each
-# Claude account's settings.json (CLAUDE_BELL=false opts out).
+# install.sh registers this script as a Stop, a StopFailure and a Notification hook in
+# each Claude account's settings.json (CLAUDE_BELL=false opts out).
 # Inside tmux the bell marks the window, and the status bar lists the sessions
 # that have a marked window (see tmux/.tmux.conf).
 #
@@ -16,16 +16,20 @@
 # A background session has no terminal, so nobody would hear the bell. One that dev
 # started (lib/dev/background.sh) sends a notification at the same moments, with the
 # project and the task and never what Claude says; not while its conversation is open.
+# It also sends one when an error of the API ends the turn (StopFailure), such as a limit
+# of the account; in a terminal, where the error is on the screen, nothing rings then.
 #
 # A hook has no terminal of its own: it returns the sequence, and Claude Code
 # writes it to its terminal (https://code.claude.com/docs/en/hooks).
 
 # The note of dev for this session holds its id in the second line and its title in the
-# last one. Prints the title; nothing for a session that is not dev's
+# last one. Prints the title; nothing for a session that is not dev's. The time of the
+# note tells dev when the session was last seen alive
 title() {
   dir="$(cd "${CLAUDE_PROJECT_DIR:-.}" 2> /dev/null && cd "$(git rev-parse --git-common-dir 2> /dev/null)" 2> /dev/null && pwd)" || return 0
   for note in "$dir"/dev/agent-*; do
     [ -f "$note" ] && [ "$(sed -n 2p "$note")" = "$1" ] || continue
+    touch -c "$note"
     sed -n '$p' "$note"
     return 0
   done
@@ -49,6 +53,7 @@ tell() {
 ring() {
   if [ -n "${CLAUDE_JOB_DIR:-}" ]; then
     case "${event:-}:${type:-}" in
+      StopFailure:*) tell "The agent has stopped with an error" ;;
       Stop:* | *:idle_prompt | *:agent_completed) tell "The agent has ended its turn" ;;
       *) tell "The agent waits for your answer" ;;
     esac
@@ -78,6 +83,11 @@ silent_dir="${XDG_STATE_HOME:-$HOME/.local/state}/dotfiles/claude-bell"
 silent="$silent_dir/$session"
 
 case "$event:$type" in
+  StopFailure:*)
+    [ -n "${CLAUDE_JOB_DIR:-}" ] || exit 0
+    rm -f "$silent"
+    ring
+    ;;
   Stop:*)
     if [ "$pending" -gt 0 ]; then
       # Without the note nothing would ring later, so ring now

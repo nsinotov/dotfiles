@@ -54,10 +54,10 @@ ensure_statusline() {
   success "$file" "statusLine"
 }
 
-# Attention bell: register tools/claude-bell.sh as a Stop and a Notification
-# hook in each account's settings.json, so the terminal bell rings when Claude
-# finishes a turn or waits for you. Other hooks in the file are kept;
-# CLAUDE_BELL=false removes the two entries again
+# Attention bell: register tools/claude-bell.sh as a Stop, a StopFailure and a
+# Notification hook in each account's settings.json, so the terminal bell rings when
+# Claude finishes a turn or waits for you. Other hooks in the file are kept;
+# CLAUDE_BELL=false removes these entries again
 ensure_bell() {
   local file label tmp
   file="$(target_path "$1")/settings.json"

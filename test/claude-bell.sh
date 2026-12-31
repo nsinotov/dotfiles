@@ -38,12 +38,17 @@ notify() {
   printf '{"hook_event_name":"Notification","session_id":"%s","notification_type":"%s"}' "$1" "$2"
 }
 
+# failure <session>
+failure() { printf '{"hook_event_name":"StopFailure","session_id":"%s","error":"rate_limit"}' "$1"; }
+
 shell_task='[{"id":"1","type":"shell","status":"running"}]'
 agent_task='[{"id":"2","type":"subagent","status":"running"}]'
 wakeup='[{"id":"3","schedule":"5 9 * * *","recurring":false}]'
 
 # A finished turn rings once; the idle reminder a minute later adds nothing
 expect ring   "turn finished" "$(stop a)"
+# The error is on the screen, as before the hook knew of it
+expect silent "turn ended by an error of the API" "$(failure a)"
 expect silent "idle reminder after a bell" "$(notify a idle_prompt)"
 
 # Background work will wake Claude up by itself
@@ -107,6 +112,9 @@ ended='osascript|acme: issue-26|The agent has ended its turn'
 asks='osascript|acme: issue-26|The agent waits for your answer'
 told "$ended" "a turn ended" "$(stop g)"
 told "" "the idle reminder after it" "$(notify g idle_prompt)"
+touch -t 200102030405 "$note"
+told 'osascript|acme: issue-26|The agent has stopped with an error' "an error of the API" "$(failure g)"
+[ "$note" -nt "$BELL" ] || { echo "FAIL: the note does not tell that the session was alive" >&2; exit 1; }
 told "$asks" "a permission or a question with options" "$(notify g permission_prompt)"
 told "" "background work runs" "$(stop h "$agent_task")"
 told "$ended" "idle a minute after a silent stop" "$(notify h idle_prompt)"
