@@ -98,8 +98,9 @@ DOTFILES_MODULES="zsh git cli tmux nvim starship sesh ghostty aerospace"
 # tools/claude-bell.sh is added to every Claude account's settings.json as a
 # Stop and a Notification hook, next to your own hooks: the terminal bell rings
 # when Claude finishes a turn or waits for you (not while background work will
-# wake it up again), and the tmux status bar lists that session; false removes
-# the two hooks
+# wake it up again), and the tmux status bar lists that session. A background
+# session that dev started shows a system notification instead. false removes the
+# two hooks
 # CLAUDE_BELL=false
 
 # Per-machine additions appended to tracked configs (untracked files, only
@@ -148,11 +149,17 @@ DOTFILES_MODULES="zsh git cli tmux nvim starship sesh ghostty aerospace"
 # PROJECT_1_TMUX_WINDOWS="bash:4:tiled agent:1 code:1"
 # PROJECT_1_AGENT=claude-work                    # what dev task and dev review start
 #                                                # (default: claude); --agent names another one
+# PROJECT_1_AGENT_SESSION=background             # where they start it (default: AGENT_SESSION below)
 
 # Folder of the new worktrees of every repository without one of its own (default:
 # next to it, as <name>-<branch>). {repo} stands for the path of the repository: in
 # this example acme's go to ~/projects/acme/repo.worktrees/<branch>
 # WT_DIR="{repo}.worktrees"
+
+# Where dev task and dev review start the agent: tmux (default), or background, a
+# background session of Claude Code, which dev open shows and which needs no tmux.
+# For one call: --background or --tmux. Not for accounts with ENV, SECRET_ENV or PRE_CMD
+# AGENT_SESSION=background
 
 # Prompt that dev task gives the agent. A slash command serves a task, a review
 # and a task in words (dev task --new) alike, as an orchestrator tells them apart.
