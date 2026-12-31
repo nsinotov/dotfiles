@@ -19,7 +19,7 @@
 # arg: resume <task>          Let it go on; --all after a restart of the machine
 # arg: worktree new <branch>  Make a worktree with its branch and tmux session
 # arg: worktree ls            List the worktrees; --all for every known repository
-# arg: worktree rm <branch>   Remove a worktree, its branch and its tmux session; --finished for merged tasks and reviews
+# arg: worktree rm <branch>   Remove a worktree, its branch and its sessions; --finished for merged tasks and reviews
 # arg: run <name>             Run app, api, test, e2e, storybook, install or reinstall of the project
 # arg: stop                   Stop the app and the api of this checkout
 # arg: help                   The commands, the options and the exit codes

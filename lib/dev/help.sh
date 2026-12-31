@@ -69,9 +69,9 @@ Usage: dev task <issue|own PR> [--lang <code>] [--agent <name>] [--background|--
 Start an agent on an issue of GitHub in a worktree of its own (branch issue-<n>), or on
 your own open PR in the one of its branch, and print the path. <issue> is a number or an
 address; one of another repository works when config.sh leads to a checkout of it. The
-worktree is made as by dev worktree new; the agent starts in the window agent of its tmux
-session, and leaves a shell there when it ends. Without tmux the command that starts it is
-printed on stderr and given as "start".
+worktree is made as by dev worktree new. In tmux, the default, the agent starts in the window
+agent of its session, and leaves a shell there when it ends. Without tmux the command that
+starts it is printed on stderr and given as "start".
 
 The same call again is safe: it opens the task again, starts a missing session or an agent
 that has ended, and leaves one that runs alone. In a terminal it then goes to that window.
