@@ -123,6 +123,16 @@ dev_real() {
   fi
 }
 
+# dev_path_given <word> — the path that a word names, for commands that take a branch
+# too: one that is neither absolute nor starts with ~, . or .. is no path, and stays
+dev_path_given() {
+  case "$1" in
+    '~/'*) dev_real "$HOME${1#\~}" ;;
+    /* | . | ./* | .. | ../*) dev_real "$1" ;;
+    *) printf '%s\n' "$1" ;;
+  esac
+}
+
 # ----
 # dev_quote <string> — single-quoted for a command line in a message
 dev_quote() {
@@ -183,8 +193,9 @@ dev_lock() {
 # ----
 # dev_limit <seconds> <command> — run a command that asks a server. Without a terminal
 # nobody is there to end one that gets no answer, so after the time it is ended, with
-# what it started: perl puts it in a process group of its own, and signals that group
-# only while the command is its child. DEV_LIMIT sets other seconds
+# what it started: perl puts it in a session of its own, without a terminal it could take
+# or wait for, and signals that group only while the command is its child. DEV_LIMIT sets
+# other seconds
 dev_limit() {
   local seconds="${DEV_LIMIT:-$1}"
   shift
@@ -192,18 +203,18 @@ dev_limit() {
     "$@"
     return
   fi
-  PERL_BADLANG=0 perl -e '
+  PERL_BADLANG=0 perl -MPOSIX=setsid -e '
     my ($limit, $late) = (shift, 0);
     my $pid = fork;
     defined $pid or exit 1;
-    if (!$pid) { setpgrp(0, 0); exec { $ARGV[0] } @ARGV; exit 127 }
-    setpgrp($pid, $pid);
+    if (!$pid) { setsid; exec { $ARGV[0] } @ARGV; exit 127 }
     $SIG{ALRM} = sub {
-      print STDERR "dev: no answer within $limit seconds: @ARGV\n" if !$late;
+      print STDERR "dev: no answer within $limit seconds: ", substr("@ARGV", 0, 200), "\n" if !$late;
       kill($late++ ? "KILL" : "TERM", -$pid);
       alarm 2;
     };
-    $SIG{$_} = sub { kill "TERM", -$pid } for qw(TERM INT HUP);
+    # Its group is there a moment after it
+    $SIG{$_} = sub { kill("TERM", -$pid) || kill("TERM", $pid) } for qw(TERM INT HUP);
     alarm $limit;
     while ((my $got = waitpid($pid, 0)) != $pid) { exit 1 if $got < 0 && $! != 4 } # 4: a signal came
     exit($? & 127 ? 124 : $? >> 8)' "$seconds" "$@"

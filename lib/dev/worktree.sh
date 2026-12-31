@@ -327,7 +327,7 @@ dev_cmd_ls() {
   local out code=0 dir
   dev_options all "" "$@"
   [ ${#ARGS[@]} -eq 0 ] || dev_usage "ls takes no arguments"
-  DEV_BG_CACHE="$(mktemp -d)"
+  DEV_BG_CACHE="$(mktemp -d)" DEV_BG_KEEP=true
   if [ "$OPT_all" = true ]; then
     # One that cannot be listed is named and does not hide the others
     out="$(dev_known | {

@@ -289,7 +289,7 @@ dev_rm_there() {
 # dev_rm_forget <branch> <path> — drop what .git/dev/ has of a removed worktree, the note last
 dev_rm_forget() {
   [ -z "$1" ] || rm -f "$(dev_state setup "$1")" "$(dev_state install "$1")"
-  ! dev_bg_find "$1" "$2" || rm -f "$BG_FILE"
+  dev_bg_forget "$1" "$2"
   rm -f "$(dev_state removing "${1:-detached-${2##*/}}")"
 }
 
@@ -345,13 +345,10 @@ dev_rm_away() {
 # to be kept elsewhere. Runs in a subshell, as it exits
 dev_rm_one() {
   local list branch lock path name task failed="" closed=""
-  DEV_RM_ARG="$1" RM_ASKED="$1" RM_KEPT="${2:-}"
+  DEV_RM_ARG="$1" RM_KEPT="${2:-}"
   RM_SESSIONS="" RM_OTHERS="" RM_BRANCH="" RM_PATH="" RM_TIP="" RM_BROKEN=false RM_AWAY=""
   dev_repo
-  case "$1" in
-    '~/'*) RM_ASKED="$(dev_real "$HOME${1#\~}")" ;;
-    /* | . | ./* | .. | ../*) RM_ASKED="$(dev_real "$1")" ;;
-  esac
+  RM_ASKED="$(dev_path_given "$1")"
   if dev_rm_rest && ! dev_rm_there; then
     # Asked for by its path, or by its name with dashes: what is left has the name in the
     # note. By name that is also a worktree made since, with the checks of any other
@@ -579,7 +576,7 @@ dev_rm_finished() {
   fi
   if [ "$dry" != true ] && [ "$OPT_yes" != true ]; then
     if [ "$DEV_TTY" = true ]; then
-      printf 'Remove these with their .task/, tmux session and local branch: %s? [y/N] ' "${FINISHED[*]}" >&2
+      printf 'Remove these with their .task/, tmux and background sessions and local branch: %s? [y/N] ' "${FINISHED[*]}" >&2
       read -r answer
       case "$answer" in
         y | Y) ;;
@@ -607,6 +604,7 @@ dev_rm_finished() {
 dev_cmd_rm() {
   local out code
   dev_options "force dry-run finished yes" "" "$@"
+  DEV_BG_CACHE="$(mktemp -d)"
   if [ "$OPT_finished" = true ]; then
     [ ${#ARGS[@]} -eq 0 ] || dev_usage "--finished finds the worktrees itself: give no branch"
     [ "$OPT_force" != true ] || dev_usage "--finished removes only what is saved, so it takes no --force"

@@ -104,11 +104,18 @@ dev_session_saved() {
 
 # dev_clean_env — before a call that may start a server, tmux or the background service
 # of Claude, whose environment every later session inherits: what dev_environment and
-# dev_quiet_ssh set for this process goes. Only in a subshell
+# dev_quiet_ssh set for this process goes, and what a Claude that has called dev sets for
+# its commands, by which a later one would be taken for a part of that. Its account folder
+# and cloud provider stay. Only in a subshell
 dev_clean_env() {
+  local name
   unset GIT_TERMINAL_PROMPT GH_PROMPT_DISABLED GIT_SSH_COMMAND
   [ "$DEV_TTY" = true ] || unset GIT_ASKPASS SSH_ASKPASS_REQUIRE GCM_INTERACTIVE
   [ -z "${DEV_SSH_BEFORE:-}" ] || export GIT_SSH_COMMAND="$DEV_SSH_BEFORE"
+  [ -n "${CLAUDECODE:-}" ] || return 0
+  for name in $(compgen -e); do
+    case "$name" in CLAUDE_CONFIG_DIR | CLAUDE_CODE_USE_*) ;; CLAUDE* | AI_AGENT) unset "$name" ;; esac
+  done
 }
 
 # dev_tmux_clean <args> — tmux for calls that may start its server. It starts in $HOME: where the folder of

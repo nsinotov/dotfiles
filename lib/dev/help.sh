@@ -161,12 +161,15 @@ Usage: dev open <number|address|branch> [--json]
 
 Show the conversation of a task or review on this terminal, under the account it was
 started with. The number or address is that of its issue or PR; the path of the worktree
-works too. A background session that is paused, stopped or has ended is told to go on
-first. One in tmux is shown there. It never starts a new one: that is dev task and dev
-review. Without a terminal it opens nothing (exit 4).
+works too. A background session that is paused, stopped, has ended or has failed is told
+to go on first. One in tmux is shown there. It never starts a new one: that is dev task
+and dev review. Without a terminal it opens nothing (exit 4). A number that no worktree is
+known by is looked up on GitHub, as it may be the PR of a task; so do dev pause and dev
+resume.
 
 A background session goes on when you leave it: the left arrow leads to Claude's list of
-sessions, ctrl+z back to the shell.
+sessions, ctrl+z back to the shell. What is typed into that list is no task of dev: it
+starts in the main checkout.
 
 JSON: {repo, branch, path, session, agent (running|continued|pending), background}
 
@@ -188,8 +191,12 @@ dev stop ends them. resume tells it to go on, and to ask again what it was askin
 
   --all  Every session of this repository and of the known ones (dev help worktree ls).
          dev resume --all is for after a restart of the machine: it lets those go on that
-         worked then. It leaves what waits for an answer, has finished, was paused by dev
-         pause, or was stopped or removed in Claude's own list, and names it
+         worked then, or whose last turn an error has ended. It leaves what waits for an
+         answer, has finished, was paused by dev pause, or was stopped or removed in Claude's
+         own list, and names it. When the machine was off for two days, Claude calls stopped
+         also what the restart has ended. So a stopped one goes on when the machine was
+         started after the session was last seen alive, also if you had stopped it by hand
+         before; without a restart since, or when that is not known, it is left
 
 A line for each, tabs between: status, name, path or reason. The statuses of pause: paused,
 done (it has finished). Of resume: resumed, running, waiting (open it to answer), done,
@@ -230,10 +237,11 @@ List the worktrees, a line each with tabs between: branch, state, path, tmux ses
 The state is clean, or a list of: uncommitted, unpushed:<commits>, detached, locked,
 missing (the folder is gone), setup-unfinished, install-failed, prs:<n>+<n> (a review of
 several), prs-unknown (its mark is damaged), agent:<state of its background session>: working,
-waiting (for you), done, paused (dev pause), stopped (in Claude's own list), ended (it crashed,
-or the machine was restarted), gone (from Claude's list), unstarted (its start was cut off),
-unknown (Claude did not answer). Origin is not asked: unpushed counts what the
-last fetch did not see there.
+waiting (for you), done, paused (dev pause), stopped (in Claude's own list, or after a restart
+of a machine that was off for two days), failed (an error, such as a limit, ended its turn),
+ended (it crashed, or the machine was restarted), gone (from Claude's list), unstarted (its
+start was cut off), unknown (Claude did not answer). Origin is not asked: unpushed counts
+what the last fetch did not see there.
 
   --all  Every known repository with its main checkout: the projects of config.sh, and the
          repositories directly in their folders (PROJECT_<N>_DIR)
@@ -259,14 +267,15 @@ name, or no pane elsewhere; what runs in them, an agent too, is named and ends.
 
 Refused, with nothing changed (exit 4): uncommitted or untracked files; commits neither on
 origin nor in a merged PR; what cannot be found out; a .task/ that nothing saves; a background
-session that works or waits for you (dev pause puts it aside); a program that runs in the
-worktree in another tmux session; the main checkout; a locked worktree; the one this command
-is called from. Other ignored files are not looked at. WT_BEFORE_DONE and
+session that works or waits for you (dev pause puts it aside), or with AGENT_SESSION=background
+one of Claude there that dev has not started; a program that runs in the worktree in another
+tmux session; the main checkout; a locked worktree; the one this command is called from. Other ignored files are not looked at. WT_BEFORE_DONE and
 WT_STOP of config.sh run first, and their failure refuses too; for a review WT_STOP does not
 run, as it is mostly code of the PR.
 
   --force     Lose uncommitted files, unpushed commits and .task/, and end a background
-              session that works or waits. Only the user decides this
+              session that works or waits. One that dev has not started stays and is named, as
+              does its own while Claude does not answer. Only the user decides this
   --finished  Every issue-<n> whose commits are in a merged PR, also after a squash merge,
               and every review-<n> of which no PR is open any more. The others are kept,
               with the reason. It asks; without a terminal it needs --yes. When GitHub
