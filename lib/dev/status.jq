@@ -226,6 +226,8 @@ def place($session; $waits; $theirs; $work):
          task: {phase, accepted: (.open | not), questions: (.questions // null), updated}, worktree: (if .exists then .worktree else null end), session: ($s | session_out)}]) as $task_entries
 | ($task_entries | map(select(.over or .unseen | not))) as $of_tasks
 | ($task_entries | map(select(.unseen) | .prs_url)) as $unseen
+# GitHub has said that there is none; of the others it has not said anything yet
+| ($unseen | map(select(. as $url | $parts.named // {} | has($url)))) as $none
 
 # Reviews, by their worktree review-<n>; those whose PRs are all closed are over
 | ([$in.repos[] | . as $r | .worktrees[] | .path as $path | select(.branch // "" | test("^review-[0-9]+$"))
@@ -297,8 +299,8 @@ def place($session; $waits; $theirs; $work):
              | unique | map("+repo%3A" + (. | @uri)) | join("")) end))} end) as $assigned
 
 | ($in.sources
-    + (if ($unseen | length) > 0 and $me != null then [{name: "GitHub", ok: false, error: "accepted tasks are left out, as GitHub does not show their PRs: \($unseen | join(", "))"}] else [] end)
-    + (if ($unseen | length) > 0 and $me == null then [{name: "GitHub", ok: false, error: "accepted tasks are left out, as the state of their PRs is not known: \($unseen | length)"}] else [] end)
+    + (if ($none | length) > 0 then [{name: "GitHub", ok: false, error: "accepted tasks are left out, as GitHub does not show their PRs: \($none | join(", "))"}] else [] end)
+    + (if ($unseen - $none | length) > 0 then [{name: "GitHub", ok: false, error: "accepted tasks are left out, as the state of their PRs is not known: \($unseen - $none | length)"}] else [] end)
     + [$prs[] | select(.facts.cuts // [] | length > 0) | {name: "GitHub", ok: false, error: "only the newest \(.facts.cuts | join(" and ")) were read of \(.url)"}]
     | map({name, ok, error: (.error // null), at: (.at // null)})) as $sources
 | {version: 1, at: $in.now, scope: {kind: $in.scope.kind, project: ($in.scope.project // null), path: ($in.scope.path // null)},

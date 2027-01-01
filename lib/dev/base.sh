@@ -170,24 +170,27 @@ dev_lock() {
   mkdir -p "${lock%/*}" 2> /dev/null
   [ -w "${lock%/*}" ] || dev_die 1 "Cannot write to ${lock%/*}"
   me="$(dev_process $$)" || dev_die 1 "ps does not show this process, so no lock can be taken"
-  while ! ln -s "$me" "$lock" 2> /dev/null; do
-    holder="$(readlink "$lock")"
-    if [ -n "$holder" ] && [ "$holder" != "$(dev_process "${holder%%.*}")" ]; then
-      # Only one process gets the name with the dead one in it, and it looks
-      # again: else a slow one could take away the lock of a third
-      if ln -s "$me" "$lock.over.$holder" 2> /dev/null; then
-        [ "$(readlink "$lock")" != "$holder" ] || rm -f "$lock"
-        rm -f "$lock.over.$holder"
-        continue
-      fi
-    fi
-    [ "$tries" -ne 5 ] || dev_say "Waiting for another dev that works on $1 (process ${holder%%.*})"
+  while ! dev_lock_take "$lock" "$me"; do
+    [ "$tries" -ne 5 ] || dev_say "Waiting for another dev that works on $1 (process ${DEV_HOLDER%%.*})"
     tries=$((tries + 1))
-    [ "$tries" -lt 3000 ] || dev_die 1 "Another dev still works on $1 (process ${holder%%.*})" "Its lock: $lock"
+    [ "$tries" -lt 3000 ] || dev_die 1 "Another dev still works on $1 (process ${DEV_HOLDER%%.*})" "Its lock: $lock"
     sleep 0.2
   done
   DEV_LOCKS+=("$lock")
   trap dev_end EXIT # a subshell has no trap of its own yet
+}
+
+# dev_lock_take <lock> <me> — try once. Status 1 when another dev has it: DEV_HOLDER
+dev_lock_take() {
+  ! ln -s "$2" "$1" 2> /dev/null || return 0
+  DEV_HOLDER="$(readlink "$1")"
+  [ -n "$DEV_HOLDER" ] && [ "$DEV_HOLDER" != "$(dev_process "${DEV_HOLDER%%.*}")" ] || return 1
+  # Only one process gets the name with the dead one in it, and it looks
+  # again: else a slow one could take away the lock of a third
+  ln -s "$2" "$1.over.$DEV_HOLDER" 2> /dev/null || return 1
+  [ "$(readlink "$1")" != "$DEV_HOLDER" ] || rm -f "$1"
+  rm -f "$1.over.$DEV_HOLDER"
+  ln -s "$2" "$1" 2> /dev/null
 }
 
 # ----

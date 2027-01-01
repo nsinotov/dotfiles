@@ -2,23 +2,26 @@
 # Sourced by tools/dev — the only place that asks GitHub for dev status
 #
 # All readers share one file, $STATUS_CACHE, which is replaced in one step:
-#   {version, login, at, tried, error, parts: {mine, asked, reviewed, commented, assigned, named, branches}}
+#   {version, login, at, tried, missing, error, parts: {mine, asked, reviewed, commented, assigned, named, branches}}
 # at is the time from which all of it is, null when GitHub has never answered. tried is when it was
-# asked last: later than at when it did not answer, or a part of it stayed as it was. mine to
+# asked last, and missing whether it then left a part without an answer, or an address that is in
+# no answer before either: then it is asked again after STATUS_PAUSE, whatever at is. mine to
 # assigned are searches over all repositories of the user. named holds the PRs and issues of tasks
 # and reviews by the address that was asked for; what it leads to may have another one, as of a
 # renamed repository. branches holds the address of the PR of a task that does not name one, which
 # is in named too. Both hold addresses in lower case, as the remotes of a checkout give them; only
-# a url is as GitHub writes it. null means that GitHub was asked and has none. Titles, states,
-# names and times are asked for, never the text of an issue, a PR or a comment. How an answer and
-# the old cache become the new one, also when a part is missing, is in lib/dev/status-merge.jq.
+# a url is as GitHub writes it. null means that GitHub has none, and one that it has never answered
+# is not there. Titles, states, names and times are asked for, never the text of an issue, a PR or
+# a comment. How an answer and the old cache become the new one, also when a part is missing, is in
+# lib/dev/status-merge.jq.
 #
 # GitHub counts what a question may find, not what it finds: a list inside each thread of each PR
 # of a page of 50 costs 50 points, though there are ten threads. So the searches ask for no list
 # in a thread or a review, and a second question asks for those by their ids, 100 for a point.
 
 STATUS_CACHE="${XDG_STATE_HOME:-$HOME/.local/state}/dotfiles/dev/github.json"
-STATUS_CACHE_VERSION=3
+STATUS_LOCK="${STATUS_CACHE%/*}/lock-github"
+STATUS_CACHE_VERSION=4
 STATUS_FRESH=300 # seconds until GitHub is asked again
 STATUS_PAUSE=60 # seconds without a question after one that was not answered, or not as a whole
 STATUS_PATIENCE=10 # seconds to wait for another dev that asks; it mostly needs five
@@ -27,7 +30,7 @@ STATUS_PATIENCE=10 # seconds to wait for another dev that asks; it mostly needs 
 # Any other fault in it is found when the rules fail (dev_cmd_status)
 # shellcheck disable=SC2016  # variables of jq
 STATUS_SOUND='def sound($version): def time: type == "string" and (try (fromdateiso8601 | true) catch false);
-    type == "object" and .version == $version and (.at | . == null or time) and (.tried | time)
+    type == "object" and .version == $version and (.at | . == null or time) and (.tried | time) and (.missing | type == "boolean")
     and all(.parts["mine", "asked", "reviewed", "commented", "assigned"]; . == null or type == "array") and all(.parts["named", "branches"]; type == "object");'
 
 STATUS_ISSUE='fragment issue on Issue { __typename number title url state
@@ -138,50 +141,61 @@ status_comments() {
 
 # ----
 # status_stale <wanted> — whether GitHub has to be asked: there is no sound cache, it is too
-# old or from the future, or a task has come whose PR or issue it does not know. Not when it was
-# asked a moment ago and did not answer all of it
+# old or from the future, or a task has come whose PR or issue it does not know. When something is
+# missing only the pause counts
 status_stale() {
   [ -s "$STATUS_CACHE" ] || return 0
   [ "$(jq -r --argjson wanted "$1" --argjson version "$STATUS_CACHE_VERSION" --argjson fresh "$STATUS_FRESH" --argjson pause "$STATUS_PAUSE" "$STATUS_SOUND"'
-    sound($version) and ((.tried != .at and (now - (.tried | fromdateiso8601) | . >= 0 and . < $pause))
-      or .at != null and (now - (.at | fromdateiso8601) | . >= -60 and . < $fresh)
+    sound($version) and if .missing then now - (.tried | fromdateiso8601) | . >= 0 and . < $pause
+      else (now - (.at | fromdateiso8601) | . >= -60 and . < $fresh)
       and (.parts.named as $named | all($wanted.urls[]; . as $u | $named | has($u)))
-      and (.parts.branches as $branches | all($wanted.branches[].key; . as $k | $branches | has($k))))
+      and (.parts.branches as $branches | all($wanted.branches[].key; . as $k | $branches | has($k))) end
     ' "$STATUS_CACHE" 2> /dev/null)" != true ]
 }
 
 # status_lock — take the lock of the cache. Another dev that has it asks GitHub: this one waits
 # for its answer, but not for long, as there may be none. Status 1 when the other one is still at it
 status_lock() {
-  local lock me holder tries=0
-  lock="$(dev_state lock github)"
+  local me tries=0
   me="$(dev_process $$)" || status_no "ps does not show this process, so no lock can be taken"
-  while ! ln -s "$me" "$lock" 2> /dev/null; do
-    holder="$(readlink "$lock")"
-    # dev_lock takes over that of a dead process
-    if [ -n "$holder" ] && [ "$holder" != "$(dev_process "${holder%%.*}")" ]; then dev_lock github && return; fi
+  while ! dev_lock_take "$STATUS_LOCK" "$me"; do
     tries=$((tries + 1))
     [ "$tries" -le $((STATUS_PATIENCE * 5)) ] || return 1
     sleep 0.2
   done
-  DEV_LOCKS+=("$lock")
+}
+
+# status_release — remove what a refresh of this dev has next to the cache: its file, and its
+# lock, also one that it had for the moment of taking over that of a dead process. All of it is
+# known by the number of this dev, so it can be called by the refresh and by dev itself, at any
+# moment and twice, and takes nothing away from another dev
+status_release() {
+  local lock
+  rm -f "${STATUS_CACHE%/*}/new-$$"
+  for lock in "$STATUS_LOCK" "$STATUS_LOCK".over.*; do
+    case "$(readlink "$lock")" in "$$".*) rm -f "$lock" ;; esac
+  done
 }
 
 # ----
 # status_refresh <wanted> — ask GitHub and replace the cache, one dev at a time. It runs in the
-# background (status_start), and ends with its lock and files given back whatever ends it.
-# What GitHub did not answer is noted in the cache. Status 1 when that is as it was, with the
-# reason in the file STATUS_DIR/reason
+# background (status_start) and gives back its lock and file when it ends. A signal may come twice,
+# from the terminal to the whole group and from status_stop, and cut that short: so status_stop does
+# it once more when the refresh has ended. A Ctrl-Z suspends only dev: the refresh ignores it, and so
+# does what it starts, else it would keep the lock from every other dev. What GitHub did not
+# answer is noted in the cache. Status 1 when that is as it was, with the reason in the file
+# STATUS_DIR/reason
 status_refresh() {
   local wanted="$1" part light full searches="mine asked reviewed commented assigned named" comments="" count=0 line from=$SECONDS
-  STATUS_ASK="$STATUS_DIR/ask" STATUS_NEW=""
-  trap 'exit 1' TERM HUP # else bash 3.2 tells of each part that was ended
+  STATUS_ASK="$STATUS_DIR/ask" STATUS_NEW="${STATUS_CACHE%/*}/new-$$"
+  trap '' TSTP
+  trap 'exit 1' TERM HUP # so that it cleans up as after any other end, and not in the middle of a command
+  trap status_release EXIT
   mkdir -p "$STATUS_ASK"
-  DEV_COMMON="${STATUS_CACHE%/*/*}"
   mkdir -p "${STATUS_CACHE%/*}" 2> /dev/null
   [ -w "${STATUS_CACHE%/*}" ] || status_no "cannot write to ${STATUS_CACHE%/*}"
   status_lock || status_no "another dev status still asks it; this is its last answer"
-  trap 'dev_unlock; rm -f ${STATUS_NEW:+"$STATUS_NEW"}' EXIT
+  rm -f "${STATUS_CACHE%/*}"/new-* # of a dev that was killed: only the one with the lock writes there
   status_stale "$wanted" || exit 0
   command -v gh > /dev/null 2>&1 || status_no "gh is not on the PATH"
   jq -c --argjson version "$STATUS_CACHE_VERSION" "$STATUS_SOUND"' select(sound($version))' "$STATUS_CACHE" > "$STATUS_ASK/old" 2> /dev/null || : > "$STATUS_ASK/old"
@@ -219,11 +233,11 @@ status_refresh() {
     jq -c --arg part "$part" --rawfile error "$STATUS_ASK/$part.err" --slurpfile ids "$STATUS_ASK/$part.ids" \
       '{key: $part, value: {pages: ., error: ($error | rtrimstr("\n")), ids: $ids[0]}}' "$STATUS_ASK/$part.out"
   done > "$STATUS_ASK/answers"
-  STATUS_NEW="$(mktemp "${STATUS_CACHE%/*}/new-XXXXXX" 2> /dev/null)" || status_no "cannot write to ${STATUS_CACHE%/*}"
+  umask 077 # readable only by the user
   jq -s -c --argjson version "$STATUS_CACHE_VERSION" --argjson wanted "$wanted" --slurpfile old "$STATUS_ASK/old" \
     'from_entries | {version: $version, now: (now | floor | todateiso8601), wanted: $wanted, old: $old[0], answers: .}' "$STATUS_ASK/answers" |
     jq -c -f "$DEV_ROOT/lib/dev/status-merge.jq" > "$STATUS_NEW" && [ -s "$STATUS_NEW" ] || status_no "its answer could not be read"
-  mv -f "$STATUS_NEW" "$STATUS_CACHE" || status_no "cannot write to ${STATUS_CACHE%/*}" # mktemp has made it readable only by the user
+  mv -f "$STATUS_NEW" "$STATUS_CACHE" || status_no "cannot write to ${STATUS_CACHE%/*}"
 }
 status_no() {
   printf '%s' "$1" > "$STATUS_DIR/reason"

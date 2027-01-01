@@ -15,19 +15,22 @@ status_source() { jq -cn --arg name "$1" --arg error "${2:-}" '{name: $name, ok:
 # alone: a signal interrupts a wait, but not a command in the foreground. Not with job control
 # (set -m), which would give each a group of its own: bash sets that in the parent and in the
 # child at once, and macOS then tells one of them now and then that it may not. So a Ctrl-C at
-# the terminal reaches what it runs too, not only dev
+# the terminal reaches what it runs too, not only dev. What it says on stderr comes at the end
+# (dev_cmd_status), and not after a signal, as bash tells there of each command that one has ended
 status_start() {
-  (DEV_ERROR="" && "$@") < /dev/null &
+  (DEV_ERROR="" && "$@") < /dev/null 2>> "$STATUS_DIR/said" &
 }
 
-# status_stop <exit code> — after Ctrl-C and the like: end what still runs, which gives the
-# lock back, and leave; dev_end removes the files. It waits two seconds at most. All are
+# status_stop <exit code> — after Ctrl-C and the like: end what still runs, clean up and leave. What
+# was to be cleaned up when the signal came, by a refresh or by dev_end, may have been cut short, so
+# all of it is done here, when nothing can cut it short. It waits two seconds at most. All are
 # stopped before any is ended, as else one could start another that is not seen. What
 # dev_limit has started is in another group, and ended by it, also when a signal to the whole
 # group has ended the parents of dev_limit, so that it is not found here
 status_stop() {
   local pids="" found tries=0
-  trap '' INT TERM HUP
+  trap '' INT TERM HUP TSTP
+  exec 2> /dev/null # as in status_start; and dev_end may come for the second time
   found="$(jobs -rp)" # not through a pipe, in which bash 5 knows of no jobs
   found="${found//$'\n'/ }"
   while [ -n "$found" ]; do
@@ -46,6 +49,9 @@ status_stop() {
       tries=$((tries + 1))
     done
   fi
+  status_release
+  trap - EXIT
+  dev_end
   exit "$1"
 }
 
@@ -273,7 +279,7 @@ status_list() {
   jq --slurpfile github "$STATUS_DIR/github" --arg error "${STATUS_BROKEN:-$STATUS_ERROR}" --arg pause "$STATUS_PAUSE" '
     $github[0] as $gh | .github = (if $gh.at then $gh else null end)
     | .sources += [{name: "GitHub", at: $gh.at} + ((if $error != "" then $error elif $gh == null then "it was never asked"
-        elif $gh.error and $gh.tried != $gh.at then "\($gh.error); it is asked again after \($pause) seconds" else $gh.error end) | {ok: (. == null), error: .})]' "$STATUS_DIR/input" |
+        elif $gh.missing then "\($gh.error); it is asked again after \($pause) seconds" else $gh.error end) | {ok: (. == null), error: .})]' "$STATUS_DIR/input" |
     jq -r --arg format "$1" --argjson tty "$2" --argjson color "$3" --argjson width "$4" -f "$DEV_ROOT/lib/dev/status.jq" > "$STATUS_DIR/list"
 }
 
@@ -287,8 +293,12 @@ dev_cmd_status() {
   trap 'status_stop 129' HUP
   trap 'status_stop 130' INT
   trap 'status_stop 143' TERM
-  # dev_end removes it with everything in it
-  DEV_BG_CACHE="$(mktemp -d)" || dev_die 1 "Cannot write to the temporary folder"
+  # dev_end removes it with everything in it, so its name is known before it is there
+  DEV_BG_CACHE="${TMPDIR:-/tmp}/dev-status-$$-$RANDOM$RANDOM"
+  if ! mkdir -m 700 "$DEV_BG_CACHE" 2> /dev/null; then
+    DEV_BG_CACHE="" # it may be there, and of somebody else
+    dev_die 1 "Cannot write to the temporary folder"
+  fi
   DEV_BG_KEEP=true STATUS_DIR="$DEV_BG_CACHE/status" STATUS_COUNT=0 STATUS_ERROR="" STATUS_BROKEN=""
   mkdir "$STATUS_DIR"
   status_scope
@@ -309,5 +319,6 @@ dev_cmd_status() {
     if [ "$OPT_cached" = true ] || ! rm -f "$STATUS_CACHE" 2> /dev/null; then STATUS_BROKEN="what was read last is damaged"; else status_ask; fi
     status_list "$format" "$tty" "$color" "$width" || dev_die 1 "The list could not be made"
   fi
+  [ ! -s "$STATUS_DIR/said" ] || cat "$STATUS_DIR/said" >&2
   cat "$STATUS_DIR/list"
 }

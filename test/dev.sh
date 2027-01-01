@@ -2536,7 +2536,7 @@ at_terminal() {
 
 # The start: what it gets, what is refused, and that it makes no tmux session
 part_status() {
-  local wt="$TOOL.worktrees" tasks="$HOME/.local/state/agent-forge/tasks" cache="$HOME/.local/state/dotfiles/dev/github.json" old=2020-01-01T00:00:00Z n
+  local wt="$TOOL.worktrees" tasks="$HOME/.local/state/agent-forge/tasks" cache="$HOME/.local/state/dotfiles/dev/github.json" old=2020-01-01T00:00:00Z n i
   claude_background
   mkdir -p "$tasks"
   printf '%s\n' 'CLAUDE_ACCOUNT_1_NAME=work' 'CLAUDE_ACCOUNT_2_NAME=spare' >> "$CONFIG"
@@ -2562,6 +2562,8 @@ part_status() {
   asked() { grep -c '^api graphql' "$GH_DATA/status-queries" 2> /dev/null || :; }
   # aged — the cache as if it had been read long ago
   aged() { jq -c --arg at "$old" '.at = $at | .tried = $at' "$cache" > "$TMP/aged" && mv "$TMP/aged" "$cache"; }
+  # minute_later — the cache as if it had been read a minute before
+  minute_later() { jq -c 'def before: if . then fromdateiso8601 - 61 | todateiso8601 else . end; .at |= before | .tried |= before' "$cache" > "$TMP/aged" && mv "$TMP/aged" "$cache"; }
   LIST='[.entries[] | "\(.group | .[:2]):\(.issue.number // .prs[0].number // .title):\(.state)"] | sort | join(" ")'
 
   ok / status
@@ -2716,6 +2718,10 @@ part_status() {
   is "$(wc -l < "$TMP/jq")" "$n" "the calls of jq with 100 files more"
   is "$(json '[.entries[] | select(.kind == "task")] | length')" 3 "the tasks with 100 files more"
   rm "$tasks"/old-*.json
+  # What goes wrong beside dev is said too, though it is kept back until the list is there
+  printf '#!/bin/sh\ncase "$*" in *slugs*) echo "jq: an odd thing" >&2 ;; esac\nexec "%s" "$@"\n' "$(command -v jq)" > "$TMP/count/jq"
+  PATH="$TMP/count:$PATH" ok "$TOOL" status --cached
+  case "$ERR" in *"jq: an odd thing"*) ;; *) die "what a part of dev says on stderr is lost" ;; esac
   pass "an account, a task file or a repository that fails is named"
 
   # A file whose path has letters of more than a byte
@@ -2773,7 +2779,22 @@ part_status() {
   is "$(json '[.complete, (.sources[] | select(.name == "GitHub") | .at, .error)] | map(tostring) | join(" ")')" \
     "false $old not everything was answered (mine): gh: something went wrong; it is asked again after 60 seconds" "a second call after a search that fails"
   is "$(asked)" "$n" "questions at once after a search that fails"
+  # After the minute it does, however young the rest of the answer is
+  minute_later
+  ok / status --json
+  [ "$(asked)" -gt "$n" ] || die "a search that fails is not asked again after the minute"
+  # The same without a cache before: what came is shown, and the rest is asked for after the minute
+  rm "$cache"
+  ok / status --json
+  is "$(json '[.complete, ([.entries[].prs[].number] | sort | map(tostring) | join(",")), ([.sources[] | select(.name == "GitHub") | .error][0])] | map(tostring) | join(" ")')" \
+    "false 41 not everything was answered (mine): gh: something went wrong; it is asked again after 60 seconds" "a search that fails without a cache"
+  n="$(asked)"
+  ok / status
+  is "$(asked)" "$n" "questions at once after a search that fails without a cache"
   rm "$GH_DATA/status-fail-mine"
+  minute_later
+  ok / status --json
+  is "$(json '[.complete, ([.entries[].prs[].number] | sort | map(tostring) | join(","))] | map(tostring) | join(" ")')" "true 30,31,41" "a minute after a search that fails without a cache"
   # A page that is missing is no whole answer either
   cp "$GH_DATA/status-mine.json" "$TMP/mine"
   jq '.[0].data.found.pageInfo.hasNextPage = true | .[0].data.found.nodes = []' "$TMP/mine" > "$GH_DATA/status-mine.json"
@@ -2830,7 +2851,18 @@ part_status() {
   pass "without GitHub, or with a part of it, the old answer stays and is named"
 
   # A new task is asked for though the cache is fresh; what was merged is asked once
+  ok / status --json
   task 3 accepted https://github.com/jane/tool/pull/77 ""
+  # Without an answer it stays unknown, which is not that there is none: it is asked for after the minute
+  touch "$GH_DATA/status-fail-named"
+  ok / status --json
+  is "$(json '[.complete, (.sources[] | select(.name == "GitHub") | .error)] | map(tostring) | join(" ")')" \
+    "false not everything was answered (named): gh: something went wrong; it is asked again after 60 seconds accepted tasks are left out, as the state of their PRs is not known: 1" "a new PR of a task without an answer"
+  rm "$GH_DATA/status-fail-named"
+  n="$(asked)"
+  ok / status --json
+  is "$(asked)" "$n" "questions at once after a new PR of a task without an answer"
+  minute_later
   found mine "jane/solo 31 false jane"
   # The fifth address: before it come the PR under review and three issues
   jq -n '[{data: {viewer: {login: "jane"}, u4: {it: {__typename: "PullRequest", url: "https://github.com/jane/tool/pull/77", state: "MERGED"}}}}]' > "$GH_DATA/status-named.json"
@@ -2880,36 +2912,89 @@ part_status() {
   is "$(json "$GITHUB") $(cksum "$cache")" "the question was ended by a signal $n" "a question that was ended"
   rm "$GH_DATA/status-ended"
   touch "$GH_DATA/status-silent"
-  # Ended in the middle, also while another one waits: at once, and nothing is left
+  # Ended in the middle, also while another one waits: at once, and nothing is left.
+  # A stand-in before gh, jq, mv, rm and ln: the one of the stage in $HELD/stage says so in $HELD/at and
+  # waits until $HELD/go is there. From then on rm is slow with what lies next to the cache, so that a
+  # second signal finds it at work. In perl, as sh is not the same one on every system
+  export HELD="$TMP/held"
+  mkdir -p "$HELD/bin"
+  cat > "$HELD/bin/gh" << 'HOLD'
+#!/usr/bin/env perl
+my ($name) = $0 =~ m{([^/]*)$};
+my ($args, $held) = ("@ARGV", $ENV{HELD});
+my $beside = $name eq "rm" && $args =~ m{/(new-|lock-github)};
+sub note { open(my $file, ">", "$held/$_[0]") or die }
+open(my $in, "<", "$held/stage") or die;
+chomp(my $wanted = <$in>);
+my $stage = $name eq "gh" ? "ask" : $name eq "ln" && $args =~ m{/lock-github$} ? "lock"
+  : $name eq "jq" && $args =~ m{/status-merge[.]jq$} ? "merge" : $name eq "mv" && $args =~ m{/github[.]json$} ? "replace"
+  : $beside && -e "$held/replaced" ? "clean" : $name eq "rm" && $args =~ m{^-rf \Q$ENV{TMPDIR}\E/} ? "end" : "none";
+$ENV{PATH} =~ s{^\Q$held\E/bin:}{};
+select(undef, undef, undef, 0.1) if $beside && -e "$held/at";
+note("replaced") if $stage eq "replace";
+# The lock is there before this one waits
+my $code = $stage eq "lock" ? system { "ln" } "ln", @ARGV : 0;
+if ($stage eq $wanted && !-e "$held/go") {
+  note("at");
+  for (1 .. 300) { last if -e "$held/go"; select(undef, undef, undef, 0.1) }
+}
+exit($code ? 1 : 0) if $stage eq "lock";
+exec { $name } $name, @ARGV;
+HOLD
+  chmod +x "$HELD/bin/gh"
+  for n in jq mv rm ln; do ln -s gh "$HELD/bin/$n"; done
   # sleeping <seconds> — how many stand-ins of this part sleep so long. The other parts run beside
   # it and have silent ones too, so no other part may have one that sleeps as long
   sleeping() { ps -A -o args= | grep -cxF "sleep $1" || :; }
-  # ended <signal> <exit code> <seconds> <n> [<command> [-]] — when n stand-ins sleep so long;
-  # with - as the terminal does it: the signal reaches all that is in its group
+  # at <stage> — whether it is there: the six questions sleep, an account is silent, or one of $HELD
+  at() {
+    case "$1" in
+      silent) [ "$(sleeping 96)" = 6 ] ;;
+      account) [ "$(sleeping 98.5)" = 1 ] ;;
+      *) [ -e "$HELD/at" ] ;;
+    esac
+  }
+  # started <stage> — dev status with an old cache in a group of its own, as at a terminal, in PID,
+  # when it has come to that stage. In the home HOME_OF
+  HOME_OF="$HOME"
+  started() {
+    local i
+    aged
+    rm -f "$HELD/at" "$HELD/go" "$HELD/replaced"
+    echo "$1" > "$HELD/stage"
+    (cd / && PATH="$HELD/bin:$PATH" HOME="$HOME_OF" exec perl -e 'setpgrp; $SIG{INT} = "DEFAULT"; exec @ARGV' "$REPO/tools/dev" status > "$TMP/first" 2>&1) &
+    PID=$!
+    for i in $(seq 300); do ! at "$1" || return 0; sleep 0.1; done
+    OUT="$(cat "$TMP/first")"
+    die "dev status does not come to: $1"
+  }
+  # ended <signal> <exit code> <stage> [-] — with - as the terminal does it: the signal reaches all
+  # that is in its group. SECOND is called before it
+  SECOND=:
   ended() {
-    local pid i left
-    (cd / && exec perl -e 'setpgrp; $SIG{INT} = "DEFAULT"; exec @ARGV' "$HOME/bin/dev" status > "$TMP/first" 2>&1) &
-    pid=$!
-    for i in $(seq 300); do [ "$(sleeping "$3")" != "$4" ] || break; sleep 0.1; done
-    is "$(sleeping "$3")" "$4" "what sleeps before $1"
-    [ -z "${5:-}" ] || "$5"
+    local i n left what="$1 ${4:+to the group }at: $3"
+    started "$3"
+    "$SECOND"
     SECONDS=0 CODE=0
     n="$(cksum "$cache")"
-    kill "-$1" -- "${6:-}$pid"
-    wait "$pid" || CODE=$?
-    is "$CODE" "$2" "the exit code after $1"
-    [ "$SECONDS" -le 3 ] || die "it took $SECONDS seconds to end after $1"
+    kill "-$1" -- "${4:-}$PID"
+    # Only where the end of it waits for this one: before, it has to be ended and not to go on
+    case "$3" in clean | end) sleep 0.1; touch "$HELD/go" ;; esac
+    wait "$PID" || CODE=$?
+    touch "$HELD/go"
     OUT="$(cat "$TMP/first")"
-    case "$OUT" in '' | "dev: Asking GitHub") ;; *) die "what it says after $1" ;; esac
-    is "$(ls -A "$TMPDIR")$(ls -A "$(dirname "$cache")")" github.json "what is left after $1"
+    is "$CODE" "$2" "the exit code after $what"
+    [ "$SECONDS" -le 5 ] || die "it took $SECONDS seconds to end after $what"
+    case "$3:$OUT" in *: | *":dev: Asking GitHub" | end:*) ;; *) die "what it says after $what" ;; esac
+    is "$(ls -A "$TMPDIR")$(ls -A "$(dirname "$cache")")" github.json "what is left after $what"
     # A signal to the whole group may end dev before the last of the others, but none stays
     for i in $(seq 30); do
-      left="$(sleeping "$3") $(ps -A -o pgid= | grep -cx " *$pid" || :)"
-      [ "$left" != "0 0" ] || break
+      left="$(sleeping 96) $(sleeping 98.5) $(ps -A -o pgid= | grep -cx " *$PID" || :)"
+      [ "$left" != "0 0 0" ] || break
       sleep 0.1
     done
-    is "$left" "0 0" "what still sleeps and what is left of its group after $1"
-    is "$(cksum "$cache")" "$n" "the cache after $1"
+    is "$left" "0 0 0" "what still sleeps and what is left of its group after $what"
+    is "$(cksum "$cache")" "$n" "the cache after $what"
   }
   second() {
     SECONDS=0
@@ -2917,21 +3002,69 @@ part_status() {
     is "$(json "$GITHUB")" "another dev status still asks it; this is its last answer" "a second call while the first waits"
     [ "$SECONDS" -le 20 ] || die "the second call took $SECONDS seconds"
   }
-  ended INT 130 96 6 second
-  ended TERM 143 96 6
-  ended INT 130 96 6 "" -
-  ended HUP 129 96 6 "" -
+  SECOND=second ended INT 130 silent
+  ended TERM 143 silent
+  ended INT 130 silent -
+  ended HUP 129 silent -
   # The same when a question runs before the perl of dev_limit, which ends it, goes on after its
   # fork, as on a machine with much to do: a signal that comes then counts too
   mkdir "$TMP/late"
   echo 'package Late; *CORE::GLOBAL::fork = sub { my $pid = CORE::fork(); select(undef, undef, undef, 0.7) if $pid; $pid }; 1;' > "$TMP/late/Late.pm"
-  PERL5OPT="-I$TMP/late -MLate" ended INT 130 96 6
-  PERL5OPT="-I$TMP/late -MLate" ended HUP 129 96 6 "" -
+  PERL5OPT="-I$TMP/late -MLate" ended INT 130 silent
+  PERL5OPT="-I$TMP/late -MLate" ended HUP 129 silent -
   rm "$GH_DATA/status-silent"
   echo .5 > "$WORK/silent"
-  DEV_LIMIT=20 ended INT 130 98.5 1
+  DEV_LIMIT=20 ended INT 130 account
+  DEV_LIMIT=20 ended HUP 129 account -
   rm "$WORK/silent"
   pass "a silent GitHub, a second call, and Ctrl-C"
+
+  # At each step of a refresh, and while dev removes its own files at the end: a signal to the whole
+  # group comes twice, as dev passes it on, and the second one must not cut the clean-up short.
+  # In a home without a repository, as that is soon at each step
+  HOME_OF="$TMP/empty" cache="$TMP/empty/.local/state/dotfiles/dev/github.json"
+  for n in lock ask merge replace clean end; do
+    for i in "INT 130" "TERM 143" "HUP 129"; do
+      ended ${i% *} ${i#* } "$n"
+      ended ${i% *} ${i#* } "$n" -
+    done
+  done
+  HOME_OF="$HOME" cache="$HOME/.local/state/dotfiles/dev/github.json"
+  pass "a signal at each step of a refresh leaves nothing behind"
+
+  # Killed without a chance to clean up: the next one does it
+  started replace
+  kill -KILL -- "-$PID"
+  wait "$PID" 2> /dev/null || :
+  is "$(ls -A "$(dirname "$cache")" | sed 's/new-.*/new/' | xargs)" "github.json lock-github new" "what is left of one that was killed"
+  rm -rf "${TMPDIR:?}"/*
+  ok / status --json
+  is "$(json .complete) $(ls -A "$(dirname "$cache")")" "true github.json" "the refresh after one that was killed"
+  # The lock of a dead one that another is just taking over is waited for no longer than any other
+  in_lib 'STATUS_PATIENCE=1 n=0; ln -s 1.dead "$STATUS_LOCK"; ln -s 2.other "$STATUS_LOCK.over.1.dead"
+    sleep() { [ $((n += 1)) -le 20 ] || exit 1; command sleep "$1"; }
+    status_lock || echo "given up after $n"; rm "$STATUS_LOCK" "$STATUS_LOCK.over.1.dead"'
+  is "$OUT" "given up after 5" "a lock that is being taken over"
+
+  # Ctrl-Z suspends dev, but not the refresh, which would keep its lock from all others
+  for i in ask merge; do
+    started "$i"
+    kill -TSTP -- "-$PID"
+    for n in $(seq 100); do case "$(ps -o state= -p "$PID")" in T*) break ;; esac; sleep 0.1; done
+    touch "$HELD/go"
+    for n in $(seq 300); do [ -L "$(dirname "$cache")/lock-github" ] || break; sleep 0.1; done # a link to no file
+    case "$(ps -o state= -p "$PID")" in T*) ;; *) die "dev is not suspended at: $i" ;; esac
+    is "$(ls -A "$(dirname "$cache")")" github.json "what is next to the cache while dev is suspended at: $i"
+    ok / status --json
+    is "$(json .complete) $ERR" "true " "a call while another one is suspended at: $i"
+    kill -CONT -- "-$PID"
+    CODE=0
+    wait "$PID" || CODE=$?
+    OUT="$(cat "$TMP/first")"
+    is "$CODE $(ls -A "$TMPDIR")" "0 " "one that was suspended at: $i, and goes on"
+    case "$OUT" in *"GitHub as of just now"*) ;; *) die "the list of one that was suspended at: $i" ;; esac
+  done
+  pass "one that is killed, and one that is suspended"
 
   # Nowhere to write: still one answer, with what there is
   aged

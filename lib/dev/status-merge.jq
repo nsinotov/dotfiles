@@ -3,7 +3,8 @@
 # ===========================================
 # A pure function, as lib/dev/status.jq, and checked by test/dev-status.sh too. Runs on jq 1.6.
 # GitHub may answer a part of a question: then what came is taken, and what is missing stays as
-# it was. Only an address that it says is gone (NOT_FOUND, or null without an error) is empty.
+# it was. Only an address that it says is gone (NOT_FOUND, or null without an error) is null; one
+# that it did not answer, and that the old cache does not have either, is left out.
 # The same when nothing came at all: then only the time and the reason are new.
 #
 # Input: {version, now, wanted: {urls, branches}, old: the cache or null,
@@ -38,7 +39,7 @@ def restore($old; $paths): reduce $paths[] as $path (.; fill($old; $path));
 | ([$pages | to_entries[] | select(.value != false) | .key]) as $asked
 | ([$pages | to_entries[] | .key as $part | select(.value | (try whole($part) catch false) | not) | $part]) as $failed
 | if ($failed | length) > 0 and ($failed | length) == ($asked | length) then
-    {version: $in.version, login: $in.old.login, at: $in.old.at, tried: $in.now,
+    {version: $in.version, login: $in.old.login, at: $in.old.at, tried: $in.now, missing: true,
      error: (([$in.answers[$failed[]].error | select(. != "")] | first) // "it did not answer"),
      parts: ($in.old.parts // {named: {}, branches: {}})}
   else
@@ -55,11 +56,13 @@ def restore($old; $paths): reduce $paths[] as $path (.; fill($old; $path));
 (if $pages.named then ($pages.named[0]? // {}) else {} end) as $named
 | ($named.data // {}) as $got
 | def errors_of($key): [$named.errors[]? | select((gone | not) and ((.path // [$key])[0] == $key)) | .path // []];
+  def silent($missing): ($failed | index(["named"])) != null or ($missing | length) > 0;
   ([$in.wanted.urls | to_entries[] | .value as $url | "u\(.key)" as $key | $before.named[$url] as $known | errors_of($key) as $missing | {key: $url, value:
       (if ($failed | index(["named"])) or ($known.state == "MERGED" and $known.__typename == "PullRequest") then $known
        elif $got[$key].it != null then $got[$key].it | restore($known; [$missing[] | .[2:]])
        elif ($missing | length) > 0 then $known
-       else null end)}]) as $urls
+       else null end)}
+    | select(.value or (silent($missing) | not) or ($before.named // {} | has($url)))]) as $urls
 # The PR of a branch: an open one, else the newest. Not that of a stranger, whose fork may have a
 # branch of the same name, and not one that had ended before the task began
 | ([$in.wanted.branches | to_entries[] | .value as $branch | "b\(.key)" as $key | $got[$key].pullRequests as $prs | errors_of($key) as $missing
@@ -69,8 +72,9 @@ def restore($old; $paths): reduce $paths[] as $path (.; fill($old; $path));
         | address as $address | restore($before.named[$address]; [$missing[] | select(.[1:4] == ["pullRequests", "nodes", $n]) | .[4:]])]) as $fit
     | (($fit | map(select(.state == "OPEN"))) + $fit | first) as $pr
     | (if $pr then $pr
-       elif ($failed | index(["named"])) or ($missing | length) > 0 then $before.named[$before.branches[$branch.key] // ""]
+       elif silent($missing) then $before.named[$before.branches[$branch.key] // ""]
        else null end) as $pr
+    | select($pr or (silent($missing) | not) or ($before.branches // {} | has($branch.key)))
     | {key: $branch.key, value: $pr, address: (if $pr then $pr | address else null end), cut: ($pr == null and ($prs.totalCount // 0) > ($prs.nodes // [] | length))}]) as $branches
 
 # The comments of threads, and whether a review has some on lines, were asked for by the id of the
@@ -96,4 +100,8 @@ def restore($old; $paths): reduce $paths[] as $path (.; fill($old; $path));
        named: (($urls | from_entries) + ([$branches[] | select(.value) | {key: .address, value}] | from_entries))}
      | map_values(map_values(commented))
      | .branches = ($branches | map({key, value: .address}) | from_entries))}
+# What a part of it is not in the cache now, GitHub is asked for again soon
+| .parts as $parts
+| .missing = (($failed | length) > 0 or any($in.wanted.urls[]; . as $url | $parts.named | has($url) | not)
+    or any($in.wanted.branches[].key; . as $key | $parts.branches | has($key) | not))
 end

@@ -122,7 +122,11 @@ case_of '.' 12 "you_wait_for waiting_for_others review"
 case_of 'terminal(two; "idle")' 12 "you_wait_for waiting_for_others review"
 case_of 'terminal(two; "busy")' 12 "in_progress working agent_works+review"
 case_of 'record(two; "paused") | mine.comments.nodes = [note(person("bob"); "2027-03-10T08:00:00Z")]' 12 "$WAITS comment+review"
+# GitHub has none, or has not said anything of it yet
+LEFT='[.complete, (.sources[] | select(.ok | not) | .error)] | map(tostring) | join(" ")'
 case_of '.github.parts.mine = []' 12 "0 entries"
+is "an accepted task whose PR has no answer yet" "$LEFT" "false accepted tasks are left out, as the state of their PRs is not known: 1"
+case_of '.github.parts.mine = [] | .github.parts.named[.tasks[1].pr] = null' 12 "0 entries"
 is "an accepted task whose PR is not known" '[.complete, (.sources[] | select(.ok | not) | .error | contains("pull/12"))] | map(tostring) | join(" ")' "false true"
 for state in MERGED CLOSED; do
   case_of ".github.parts.named[mine.url] = (mine | .state = \"$state\") | .github.parts.mine = []" 12 "0 entries"
@@ -335,7 +339,7 @@ MERGE='
 '
 MERGE="def issue(\$n): {__typename: \"Issue\", number: \$n, url: \"https://github.com/Acme/Core/issues/\(\$n)\", parent: {number: 7}}; $MERGE"
 MERGE="$MERGE"'
-  def input($old; $time): {version: 3, now: "2027-03-10T\($time):00Z", wanted: {urls: [address(5), address(6)], branches: []}, old: $old,
+  def input($old; $time): {version: 4, now: "2027-03-10T\($time):00Z", wanted: {urls: [address(5), address(6)], branches: []}, old: $old,
       answers: (reduce ("asked", "reviewed", "commented", "assigned") as $part ({}; .[$part] = {pages: [found([])], error: ""}) + {mine: {pages: [found([pr(2), pr(3)])], error: ""}})}
     | named({u0: {it: pr(5)}, u1: {it: pr(6)}});
   # threads and reviews as a search has them, and what is asked of them by their ids, of two each time
@@ -366,15 +370,14 @@ merged 'fails("mine")' "$SHORT" "11 false 1,2 OPEN,OPEN"
 merged '.answers.mine.pages[0].data.found.pageInfo.hasNextPage = true' "$SHORT" "11 false 1,2 OPEN,OPEN"
 merged '.old = null | .answers.mine.pages[0].data.found.pageInfo.hasNextPage = true' "$SHORT" "12 false 2,3 OPEN,OPEN"
 merged 'fails("named")' "$SHORT" "11 false 2,3 OPEN,OPEN"
-# Without any answer all of it stays; then, and when a part has failed, the two times differ
+# Without any answer all of it stays
 ALL_FAIL='reduce (.answers | keys[]) as $part (.; fails($part))'
 merged "$ALL_FAIL" "$SHORT" "11 false 1,2 OPEN,OPEN,OPEN"
 is "the times when nothing came" '[.tried[11:13], .error, .login] | join(" ")' "12 no answer jane"
 is "the parts when nothing came" '.parts == $old.parts' true --argjson old "$OLD"
-merged ".old = null | $ALL_FAIL" . '{"version":3,"login":null,"at":null,"tried":"2027-03-10T12:00:00Z","error":"no answer","parts":{"named":{},"branches":{}}}'
+merged ".old = null | $ALL_FAIL" . '{"version":4,"login":null,"at":null,"tried":"2027-03-10T12:00:00Z","missing":true,"error":"no answer","parts":{"named":{},"branches":{}}}'
 then_merged '.' "$SHORT" "12 true 2,3 OPEN,OPEN"
 merged 'fails("mine")' '[.at, .tried] | map(.[11:13]) | join(" ")' "11 12"
-merged '.' '.at == .tried' true
 # One hit that GitHub leaves out takes only itself away, and is named
 NULL_HIT='.answers.mine.pages = [(found([pr(2), null]) | .errors = [{message: "left out", path: ["found", "nodes", 1]}]), found([pr(4)])]'
 merged "$NULL_HIT" "$SHORT" "12 false 2,4 OPEN,OPEN"
@@ -397,6 +400,24 @@ merged '.old.parts.named[address(5)].state = "MERGED" | named({u1: {it: pr(6)}})
 # There may be nothing to ask by name
 merged '.wanted.urls = [] | .answers.named.pages = false' "$SHORT" "12 true 2,3 "
 pass "a part of an answer: what came is taken, what is missing stays and is named"
+
+# What has no answer yet is not in the cache, as null says that GitHub has none; then, and when a
+# part has failed, GitHub is asked again soon, also when there was no cache before
+OPEN='[.missing, (.at | .[11:13]), (.parts.named | has("https://github.com/acme/core/pull/5", "https://github.com/acme/core/pull/7")), (.parts.branches | has("acme/core b", "acme/core c"))] | map(tostring) | join(" ")'
+NEW='.wanted.urls += [address(7)] | .wanted.branches = [{key: "acme/core b", branch: "b"}, {key: "acme/core c", branch: "c"}]'
+NONE='named({u0: {it: pr(5)}, u1: {it: pr(6)}, u2: null, b0: {pullRequests: {totalCount: 1, nodes: [pr(9)]}}, b1: null})'
+merged . '.missing' false
+merged "$NEW | $NONE" "$OPEN" "false 12 true true true true"
+merged "$NEW | fails(\"named\")" "$OPEN" "true 11 true false true false"
+merged ".old = null | $NEW | fails(\"named\")" "$OPEN" "true 12 false false false false"
+merged ".old = null | $NEW | $NONE | fails(\"mine\")" "$OPEN" "true 12 true true true true"
+merged "$NEW | $NONE | .answers.named.pages[0].errors = [{path: [\"u2\"]}]" "$OPEN" "true 12 true false true true"
+merged "$NEW | $NONE | .answers.named.pages[0].errors = [{path: [\"b1\"]}]" "$OPEN" "true 12 true true true false"
+merged "$NEW | $NONE | .answers.named.pages[0].errors = [{path: [\"u2\"], type: \"NOT_FOUND\"}]" "$OPEN" "false 12 true true true true"
+# GitHub has said before that there is none: that stays, and is no reason to ask soon
+merged "$NEW | $NONE"  .missing false
+then_merged "$NEW | $NONE | .answers.named.pages[0].errors = [{path: [\"u2\"]}, {path: [\"b1\"]}]" "$OPEN" "false 12 true true true true"
+pass "what has no answer yet is known as such, and asked for again soon"
 
 # What threads and reviews say is asked for by their ids, in a second round
 SAID='[(.at | .[11:13]), (.error == null), (.parts.mine[] | select(.number == 2) | [.reviews.nodes[], .reviewThreads.nodes[]] | map(.comments.nodes[0].author.login // "none") | join(","))] | map(tostring) | join(" ")'
@@ -470,24 +491,28 @@ is "the question" '.query | contains("n0: nodes(ids: [\"t1\"])")' true
 
 # stale <change of the cache> <whether GitHub is asked> [<PR of a task>] — a cache that was read just now
 stale() {
-  jq -n "$MERGE"' def ago($s): now - $s | floor | todateiso8601; {version: 3, login: "jane", at: ago(0), error: null, parts: {named: {(address(5)): null}, branches: {}}} | .tried = .at | '"$1" > "$TMP/github.json"
+  jq -n "$MERGE"' def ago($s): now - $s | floor | todateiso8601; {version: 4, login: "jane", at: ago(0), missing: false, error: null, parts: {named: {(address(5)): null}, branches: {}}} | .tried = .at | '"$1" > "$TMP/github.json"
   github status_stale "{\"urls\": [\"https://github.com/acme/core/pull/${3:-5}\"], \"branches\": []}" && OUT=true || OUT=false
   [ "$OUT" = "$2" ] || die "asked is $OUT, not $2, with the cache $1"
 }
 stale . false
 stale . true 6
-stale '.version = 2' true
+stale '.version = 3' true
+stale 'del(.missing)' true
 stale '.at = ago(299) | .tried = .at' false
 stale '.at = ago(301) | .tried = .at' true
 stale '.at = ago(-3600) | .tried = .at' true
-# It did not answer, or not all of it: a pause, also for a new task; then it is asked again
-stale '.at = ago(900) | .tried = ago(50)' false
-stale '.at = ago(900) | .tried = ago(50)' false 6
-stale '.at = ago(900) | .tried = ago(61)' true
-stale '.at = ago(900) | .tried = ago(-3600)' true
-stale '.at = null | .tried = ago(50)' false
-stale '.at = null | .tried = ago(61)' true
-stale '.at = ago(100) | .tried = ago(61)' false
+# It did not answer, or not all of it: a pause, also for a new task; then it is asked again,
+# however young the rest is
+stale '.missing = true | .at = ago(900) | .tried = ago(50)' false
+stale '.missing = true | .at = ago(900) | .tried = ago(50)' false 6
+stale '.missing = true | .at = ago(900) | .tried = ago(61)' true
+stale '.missing = true | .at = ago(900) | .tried = ago(-3600)' true
+stale '.missing = true | .at = null | .tried = ago(50)' false
+stale '.missing = true | .at = null | .tried = ago(61)' true
+stale '.missing = true | .at = ago(100) | .tried = ago(61)' true
+stale '.missing = true | .at = ago(50) | .tried = .at' false 6
+stale '.missing = true | .at = ago(61) | .tried = .at' true
 pass "GitHub is asked for what the rules need, and not again at once when it did not answer"
 
 # ------------------------------------
