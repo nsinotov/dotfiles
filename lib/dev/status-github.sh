@@ -4,18 +4,31 @@
 # All readers share one file, $STATUS_CACHE, which is replaced in one step:
 #   {version, login, at, error, parts: {mine, asked, reviewed, commented, assigned, named, branches}}
 # mine to assigned are searches over all repositories of the user. named holds the PRs and
-# issues of tasks and reviews by their address, and branches the PR of a task that does not
-# name one; null there means that GitHub was asked and has none. When a search fails, its
-# part stays as it was and "at" is the time of that one. Titles, states, names and times are
-# asked for, never the text of an issue, a PR or a comment.
+# issues of tasks and reviews by the address that was asked for, in lower case, as the remotes
+# of a checkout give it; what it leads to may have another one, as of a renamed repository.
+# branches holds the address of the PR of a task that does not name one. null means that GitHub
+# was asked and has none. Titles, states, names and times are asked for, never the text of an
+# issue, a PR or a comment. How an answer and the old cache become the new one, also when a
+# part is missing, is in lib/dev/status-merge.jq.
 
 STATUS_CACHE="${XDG_STATE_HOME:-$HOME/.local/state}/dotfiles/dev/github.json"
-STATUS_CACHE_VERSION=1
-STATUS_FRESH=300 # seconds until the cache is asked for again
+STATUS_CACHE_VERSION=2
+STATUS_FRESH=300 # seconds until GitHub is asked again
+STATUS_PATIENCE=10 # seconds to wait for another dev that asks; it mostly needs five
+
+# For jq: sound($version) — whether this is a cache of this version whose parts have their form
+# shellcheck disable=SC2016  # variables of jq
+STATUS_SOUND='def sound($version): type == "object" and .version == $version
+    and (.at | type == "string" and (try (fromdateiso8601 | true) catch false)) and (.login | type) == "string"
+    and (.error == null or (.error | type) == "string") and (.parts | type) == "object"
+    and all(.parts["mine", "asked", "reviewed", "commented", "assigned"]; . == null or (type == "array" and all(.[]; type == "object" and (.url | type) == "string")))
+    and all(.parts["named", "branches"]; type == "object")
+    and all(.parts.named[]; . == null or (type == "object" and (.url | type) == "string"))
+    and all(.parts.branches[]; . == null or type == "string");'
 
 STATUS_ISSUE='fragment issue on Issue { __typename number title url state
   parent { number title url parent { number title url parent { number title url } } } }'
-STATUS_LIGHT='fragment light on PullRequest { __typename number title url state isDraft createdAt mergedAt closedAt headRefName
+STATUS_LIGHT='fragment light on PullRequest { __typename number title url state isDraft isCrossRepository createdAt mergedAt closedAt headRefName
   author { login __typename }
   timelineItems(last: 100, itemTypes: [REVIEW_REQUESTED_EVENT]) { nodes { ... on ReviewRequestedEvent { createdAt
     requestedReviewer { __typename ... on User { login } ... on Team { slug } } } } }
@@ -23,24 +36,45 @@ STATUS_LIGHT='fragment light on PullRequest { __typename number title url state 
 STATUS_FULL='fragment full on PullRequest { ...light mergeable mergeStateStatus reviewDecision
   reviewRequests(first: 20) { nodes { requestedReviewer { __typename ... on User { login } ... on Bot { login } ... on Team { slug } } } }
   latestOpinionatedReviews(first: 20) { nodes { state submittedAt author { login __typename } } }
-  reviews(last: 50) { nodes { state submittedAt author { login __typename } reactionGroups { viewerHasReacted }
+  reviews(last: 100) { totalCount nodes { state submittedAt author { login __typename } reactionGroups { viewerHasReacted }
     comments(first: 1) { totalCount nodes { replyTo { id } } } } }
-  comments(last: 50) { nodes { createdAt author { login __typename } reactionGroups { viewerHasReacted } } }
+  comments(last: 100) { totalCount nodes { createdAt author { login __typename } reactionGroups { viewerHasReacted } } }
   reviewThreads(last: 100) { totalCount nodes { isResolved resolvedBy { login }
-    comments(last: 20) { nodes { createdAt author { login __typename } reactionGroups { viewerHasReacted } } } } }
+    comments(last: 20) { totalCount nodes { createdAt author { login __typename } reactionGroups { viewerHasReacted } } } } }
   commits(last: 1) { nodes { commit { committedDate statusCheckRollup { state contexts(first: 50) { nodes { __typename
     ... on CheckRun { conclusion completedAt } ... on StatusContext { state createdAt } } } } } } } }'
 
 # ----
-# status_gh <query> — one question to GitHub, all its pages as a list. Also at a terminal it
-# gets its time, as nobody sees what it waits for
+# status_gh <query> [<cursor>] — one question to GitHub, its pages from the cursor on as a list
 status_gh() {
   (
     cd "$HOME" && unset GH_REPO || exit 1
-    DEV_TTY=false GH_PROMPT_DISABLED=1
+    DEV_TTY=false GH_PROMPT_DISABLED=1 # also at a terminal it gets its time, as nobody sees what it waits for
     export GH_PROMPT_DISABLED
-    dev_limit 30 gh api graphql --paginate --slurp -f query="$1" < /dev/null
+    dev_limit 30 gh api graphql --paginate --slurp -f query="$1" ${2:+-f endCursor="$2"} < /dev/null
   )
+}
+
+# status_pages <part> — ask the query <part>.q of STATUS_ASK. All pages that came go to
+# <part>.out as one list, and the first line that gh said of a failure to <part>.err
+status_pages() {
+  local file="$STATUS_ASK/$1" cursor="" next code until=$((SECONDS + 30))
+  : > "$file.pages"
+  : > "$file.err"
+  while :; do
+    status_gh "$(cat "$file.q")" "$cursor" > "$file.page" 2> "$file.said"
+    code=$?
+    cat "$file.page" >> "$file.pages"
+    # What dev_limit says of it holds the query
+    [ "$code" != 124 ] || echo "no answer within ${DEV_LIMIT:-30} seconds" > "$file.said"
+    [ "$code" = 0 ] || [ -s "$file.err" ] || grep -v '^[[:space:]]*$' "$file.said" | head -n 1 | cut -c 1-200 > "$file.err"
+    # gh goes no further after a page with an error, though it may be about a single hit
+    next=""
+    [ "$code" = 0 ] || next="$(jq -r '.[-1] | select((.errors | length) > 0) | .data.found.pageInfo | select(.hasNextPage) | .endCursor // empty' "$file.page" 2> /dev/null)"
+    [ -n "$next" ] && [ "$next" != "$cursor" ] && [ "$SECONDS" -lt "$until" ] || break
+    cursor="$next"
+  done
+  jq -cs 'add' "$file.pages" > "$file.out" 2> /dev/null || echo null > "$file.out"
 }
 
 # status_search <fragment> <fragment texts> <search> — the query of a search
@@ -51,115 +85,117 @@ status_search() {
 
 # ----
 # status_wanted <collected> — what tasks and reviews need to know of GitHub, as
-# {urls: [...], branches: [{key, owner, name, branch}]}
+# {urls: [...], branches: [{key, owner, name, branch, started}]}, addresses in lower case
 status_wanted() {
   jq -c '
-    def address: select(. != null and test("^https://github[.]com/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+/(issues|pull)/[0-9]+$"));
-    def repo: select(. != null and test("^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$"));
+    def address: select(. != null) | ascii_downcase | select(test("^https://github[.]com/[a-z0-9._-]+/[a-z0-9._-]+/(issues|pull)/[0-9]{1,9}$"));
+    def repo: select(. != null and test("^[a-z0-9._-]+/[a-z0-9._-]+$"));
     (.repos | map({key: .path, value: .slugs[0]}) | from_entries) as $slugs
     | [.tasks[] | select(.phase != "dropped" and (.exists or (.open | not)))
-        | .slug = ((.pr // "" | capture("^https://github[.]com/(?<s>[^/]+/[^/]+)/") | .s | ascii_downcase) // $slugs[.repo])] as $tasks
-    | {urls: ([$tasks[] | (.pr | address), (select(.exists and (.issue // 0) > 0) | .issue as $n | .slug | repo | "https://github.com/\(.)/issues/\($n)")]
-          + [.repos[] | .slugs[0] as $s | .worktrees[].prs[] as $n | $s | repo | "https://github.com/\(.)/pull/\($n)"] | unique),
-       branches: ([$tasks[] | select(.exists and .pr == null and (.branch // "") != "") | .branch as $b | .slug | repo
-          | {key: "\(.) \($b)", owner: (split("/")[0]), name: (split("/")[1]), branch: $b}] | unique)}' <<< "$1"
+        | .slug = ((.pr // "" | ascii_downcase | capture("^https://github[.]com/(?<s>[^/]+/[^/]+)/") | .s) // $slugs[.repo])] as $tasks
+    | {urls: ([$tasks[] | (.pr | address), (select(.exists and (.issue // 0) > 0) | .issue as $n | .slug | repo | "https://github.com/\(.)/issues/\($n)" | address)]
+          + [.repos[] | .slugs[0] as $s | .worktrees[].prs[] as $n | $s | repo | "https://github.com/\(.)/pull/\($n)" | address] | unique),
+       branches: ([$tasks[] | select(.exists and .pr == null and (.branch // "") != "") | .branch as $b | .started as $at | .slug | repo
+          | {key: "\(.) \($b)", owner: (split("/")[0]), name: (split("/")[1]), branch: $b, started: $at}] | unique_by(.key))}' <<< "$1"
 }
 
-# status_named <wanted> — the query for these. What was merged stays merged, so it is asked once
+# status_named <wanted> — the query for these. What was merged stays merged, so it is asked
+# once. By number, as GitHub finds nothing by an address in lower case or an old one. Of a
+# branch more than one PR, as strangers may have one of the same name in their forks
 status_named() {
-  jq -r --arg fragments "$STATUS_ISSUE $STATUS_LIGHT $STATUS_FULL" --slurpfile old "$STATUS_OLD" '
+  jq -r --arg fragments "$STATUS_ISSUE $STATUS_LIGHT $STATUS_FULL" --slurpfile old "$STATUS_ASK/old" '
     ($old[0].parts.named // {}) as $known
-    | (.urls | map(select($known[.].state != "MERGED" or $known[.].__typename != "PullRequest"))) as $urls
-    | [($urls | to_entries[] | "u\(.key): resource(url: \(.value | tojson)) { ...full ...issue }"),
+    | [(.urls | to_entries[] | select($known[.value].state != "MERGED" or $known[.value].__typename != "PullRequest") | (.value | split("/")) as $p
+          | "u\(.key): repository(owner: \($p[3] | tojson), name: \($p[4] | tojson)) { it: issueOrPullRequest(number: \($p[6])) { ...full ...issue } }"),
        (.branches | to_entries[] | "b\(.key): repository(owner: \(.value.owner | tojson), name: \(.value.name | tojson)) {
-          pullRequests(headRefName: \(.value.branch | tojson), first: 1, orderBy: {field: CREATED_AT, direction: DESC}) { nodes { ...full } } }")]
+          pullRequests(headRefName: \(.value.branch | tojson), first: 5, orderBy: {field: CREATED_AT, direction: DESC}) { totalCount nodes { ...full } } }")]
     | if length == 0 then empty else "query { viewer { login } \(join(" ")) } \($fragments)" end' <<< "$1"
 }
 
 # ----
-# status_stale <wanted> — whether GitHub has to be asked: there is no cache of this version,
-# it is too old or from the future, or a task has come whose PR or issue it does not know
+# status_stale <wanted> — whether GitHub has to be asked: there is no sound cache, it is too
+# old or from the future, or a task has come whose PR or issue it does not know
 status_stale() {
   [ -s "$STATUS_CACHE" ] || return 0
-  [ "$(jq -r --argjson wanted "$1" --argjson version "$STATUS_CACHE_VERSION" --argjson fresh "$STATUS_FRESH" '
-    (.parts.named // {}) as $named | (.parts.branches // {}) as $branches
-    | .version == $version and (.at | type) == "string" and (now - (.at | fromdateiso8601) | . >= -60 and . < $fresh)
-      and all($wanted.urls[]; . as $u | $named | has($u)) and all($wanted.branches[].key; . as $k | $branches | has($k))
+  [ "$(jq -r --argjson wanted "$1" --argjson version "$STATUS_CACHE_VERSION" --argjson fresh "$STATUS_FRESH" "$STATUS_SOUND"'
+    sound($version) and (now - (.at | fromdateiso8601) | . >= -60 and . < $fresh)
+      and (.parts.named as $named | all($wanted.urls[]; . as $u | $named | has($u)))
+      and (.parts.branches as $branches | all($wanted.branches[].key; . as $k | $branches | has($k)))
     ' "$STATUS_CACHE" 2> /dev/null)" != true ]
 }
 
-# ----
-# status_refresh <wanted> — ask GitHub and replace the cache. One dev at a time: another one
-# waits for it, and then finds the cache fresh. A subshell, which gives its lock back itself.
-# Status 1 with the reason on stdout when nothing of GitHub could be had or written
-status_refresh() (
-  local wanted="$1" dir part pid pids=() full light error tmp
-  DEV_ERROR="" # what stops dev_lock is a source that failed, not the result of the call
-  DEV_COMMON="${STATUS_CACHE%/*/*}"
-  mkdir -p "${STATUS_CACHE%/*}" && dev_lock github 2> /dev/null || { echo "cannot write to ${STATUS_CACHE%/*}"; exit 1; }
-  status_stale "$wanted" || exit 0
-  command -v gh > /dev/null 2>&1 || { echo "gh is not on the PATH"; exit 1; }
-  dir="$(mktemp -d)" || exit 1
-  trap 'rm -rf "$dir"; dev_end' EXIT
-  STATUS_OLD="$dir/old"
-  # Also of an older version, whose parts would not be what they are now
-  jq --argjson version "$STATUS_CACHE_VERSION" 'select(.version == $version)' "$STATUS_CACHE" > "$STATUS_OLD" 2> /dev/null || : > "$STATUS_OLD"
-  light="$STATUS_ISSUE $STATUS_LIGHT" full="$STATUS_ISSUE $STATUS_LIGHT $STATUS_FULL"
-  status_search full "$full" "is:pr author:@me" > "$dir/mine.q"
-  status_search light "$light" "is:pr review-requested:@me" > "$dir/asked.q"
-  status_search full "$full" "is:pr reviewed-by:@me -author:@me" > "$dir/reviewed.q"
-  status_search full "$full" "is:pr commenter:@me -author:@me" > "$dir/commented.q"
-  status_search some 'fragment some on Issue { number url }' "is:issue assignee:@me" > "$dir/assigned.q"
-  status_named "$wanted" > "$dir/named.q"
-  for part in mine asked reviewed commented assigned named; do
-    [ -s "$dir/$part.q" ] || continue
-    status_gh "$(cat "$dir/$part.q")" > "$dir/$part.out" 2> "$dir/$part.err" &
-    pids+=($!)
+# status_lock — take the lock of the cache. Another dev that has it asks GitHub: this one waits
+# for its answer, but not for long, as there may be none. WAITED tells whether it had to.
+# Status 1 when the other one is still at it
+status_lock() {
+  local lock me holder tries=0
+  WAITED=false
+  lock="$(dev_state lock github)"
+  me="$(dev_process $$)" || status_no "ps does not show this process, so no lock can be taken"
+  while ! ln -s "$me" "$lock" 2> /dev/null; do
+    holder="$(readlink "$lock")"
+    # dev_lock takes over that of a dead process
+    if [ -n "$holder" ] && [ "$holder" != "$(dev_process "${holder%%.*}")" ]; then dev_lock github && return; fi
+    WAITED=true tries=$((tries + 1))
+    [ "$tries" -le $((STATUS_PATIENCE * 5)) ] || return 1
+    sleep 0.2
   done
-  for pid in "${pids[@]}"; do wait "$pid"; done
+  DEV_LOCKS+=("$lock")
+}
+
+# ----
+# status_refresh <wanted> — ask GitHub and replace the cache, one dev at a time. It runs in the
+# background (status_start), and ends with its lock and files given back whatever ends it.
+# Status 1 when the cache is as it was, with the reason in the file STATUS_DIR/reason
+status_refresh() {
+  local wanted="$1" part before light full
+  STATUS_ASK="$STATUS_DIR/ask" STATUS_NEW=""
+  trap 'exit 1' INT TERM HUP
+  trap 'dev_unlock; rm -f ${STATUS_NEW:+"$STATUS_NEW"}' EXIT
+  mkdir -p "$STATUS_ASK"
+  DEV_COMMON="${STATUS_CACHE%/*/*}"
+  mkdir -p "${STATUS_CACHE%/*}" 2> /dev/null
+  [ -w "${STATUS_CACHE%/*}" ] || status_no "cannot write to ${STATUS_CACHE%/*}"
+  before="$(cksum "$STATUS_CACHE" 2> /dev/null)"
+  status_lock || status_no "another dev status still asks it; this is its last answer"
+  trap 'dev_unlock; rm -f ${STATUS_NEW:+"$STATUS_NEW"}' EXIT # dev_lock has set its own
+  status_stale "$wanted" || exit 0
+  if [ "$WAITED" = true ]; then
+    # To ask a GitHub that does not answer once more would only take that long again
+    [ "$before" != "$(cksum "$STATUS_CACHE" 2> /dev/null)" ] || status_no "another dev status has just asked it and got no answer"
+    [ -z "$(jq -r '.error // empty' "$STATUS_CACHE" 2> /dev/null)" ] || exit 0
+  fi
+  command -v gh > /dev/null 2>&1 || status_no "gh is not on the PATH"
+  jq -c --argjson version "$STATUS_CACHE_VERSION" "$STATUS_SOUND"' select(sound($version))' "$STATUS_CACHE" > "$STATUS_ASK/old" 2> /dev/null || : > "$STATUS_ASK/old"
+  light="$STATUS_ISSUE $STATUS_LIGHT" full="$STATUS_ISSUE $STATUS_LIGHT $STATUS_FULL"
+  status_search full "$full" "is:pr author:@me" > "$STATUS_ASK/mine.q"
+  status_search light "$light" "is:pr review-requested:@me" > "$STATUS_ASK/asked.q"
+  status_search full "$full" "is:pr reviewed-by:@me -author:@me" > "$STATUS_ASK/reviewed.q"
+  status_search full "$full" "is:pr commenter:@me -author:@me" > "$STATUS_ASK/commented.q"
+  status_search some 'fragment some on Issue { number url }' "is:issue assignee:@me" > "$STATUS_ASK/assigned.q"
+  status_named "$wanted" > "$STATUS_ASK/named.q"
   for part in mine asked reviewed commented assigned named; do
-    [ -s "$dir/$part.q" ] || { echo '[]' > "$dir/$part.out" && continue; }
-    # gh fails for any error in an answer. A search needs all of its pages without one; of the
-    # addresses one may be gone or closed to the user, which says nothing of the others.
-    # jq 1.6 takes no input for a yes
-    if [ -s "$dir/$part.out" ] && jq -e --arg part "$part" 'type == "array" and length > 0 and all(.[]; .data.viewer.login != null)
-        and (.[-1].data.found.pageInfo.hasNextPage != true) and all(.[].errors[]?; $part == "named" and .path != null)' "$dir/$part.out" > /dev/null 2>&1; then
-      jq -e 'all(.[].errors[]?; .type == "NOT_FOUND")' "$dir/$part.out" > /dev/null || cat "$dir/$part.err" > "$dir/partly"
-      : > "$dir/$part.err"
-    else
-      echo "$part"
-      echo '[]' > "$dir/$part.out"
+    if [ -s "$STATUS_ASK/$part.q" ]; then
+      status_pages "$part" &
+    else # false: there was nothing to ask
+      echo false > "$STATUS_ASK/$part.out"
+      : > "$STATUS_ASK/$part.err"
     fi
-  done > "$dir/failed"
-  error="$(cat "$dir"/*.err 2> /dev/null | grep -v '^[[:space:]]*$' | head -n 1 | cut -c 1-200)"
-  if [ "$(wc -l < "$dir/failed")" -ge "${#pids[@]}" ]; then
-    echo "${error:-GitHub did not answer}"
-    exit 1
-  fi
-  tmp="$(mktemp "${STATUS_CACHE%/*}/new-XXXXXX")" || { echo "cannot write to ${STATUS_CACHE%/*}"; exit 1; }
-  if jq -n -c --argjson version "$STATUS_CACHE_VERSION" --argjson wanted "$wanted" --arg error "$error" --arg partly "$(head -n 1 "$dir/partly" 2> /dev/null | cut -c 1-200)" --rawfile failed "$dir/failed" \
-    --slurpfile old "$STATUS_OLD" --slurpfile mine "$dir/mine.out" --slurpfile asked "$dir/asked.out" --slurpfile reviewed "$dir/reviewed.out" \
-    --slurpfile commented "$dir/commented.out" --slurpfile assigned "$dir/assigned.out" --slurpfile named "$dir/named.out" '
-    ($failed | split("\n") | map(select(. != ""))) as $failed
-    | ($old[0].parts // {}) as $before
-    | def part($name; $pages): if $failed | index([$name]) then $before[$name] else [$pages[0][].data.found.nodes[] | select(. != null and . != {})] end;
-    ($named[0][0].data // {}) as $got
-    | ($wanted.urls | map(select($before.named[.].state != "MERGED" or $before.named[.].__typename != "PullRequest"))) as $urls
-    | ([$wanted.branches | to_entries[] | {key: .value.key, value: ($got["b\(.key)"].pullRequests.nodes[0] // null)}]) as $branches
-    | (if $failed | index(["named"]) then {named: $before.named, branches: $before.branches}
-       else {named: (($wanted.urls | map({key: ., value: $before.named[.]}) | from_entries)
-            + ($urls | to_entries | map({key: .value, value: $got["u\(.key)"]}) | from_entries)
-            + ($branches | map(select(.value) | {key: .value.url, value: .value}) | from_entries)),
-          branches: ($branches | map(.value |= (.url // null)) | from_entries)} end) as $names
-    | {version: $version, login: ([$mine, $asked, $reviewed, $commented, $assigned, $named | .[0][0].data.viewer.login | select(. != null)] | first),
-       at: (if ($failed | length) > 0 and $old[0].at then $old[0].at else now | floor | todateiso8601 end),
-       error: (if ($failed | length) > 0 then "not everything was answered (\($failed | join(", "))): \($error)" elif $partly != "" then "some PRs or issues of tasks were not answered: \($partly)" else null end),
-       parts: ({mine: part("mine"; $mine), asked: part("asked"; $asked), reviewed: part("reviewed"; $reviewed),
-         commented: part("commented"; $commented), assigned: part("assigned"; $assigned)} + $names)}' > "$tmp" && [ -s "$tmp" ]; then
-    mv -f "$tmp" "$STATUS_CACHE" # mktemp has made it readable only by the user
-  else
-    rm -f "$tmp"
-    echo "the answer of GitHub could not be read"
-    exit 1
-  fi
-)
+  done
+  wait
+  for part in mine asked reviewed commented assigned named; do
+    jq -c --arg part "$part" --rawfile error "$STATUS_ASK/$part.err" '{key: $part, value: {pages: ., error: ($error | rtrimstr("\n"))}}' "$STATUS_ASK/$part.out"
+  done > "$STATUS_ASK/answers"
+  STATUS_NEW="$(mktemp "${STATUS_CACHE%/*}/new-XXXXXX" 2> /dev/null)" || status_no "cannot write to ${STATUS_CACHE%/*}"
+  jq -s -c --argjson version "$STATUS_CACHE_VERSION" --argjson wanted "$wanted" --slurpfile old "$STATUS_ASK/old" \
+    'from_entries | {version: $version, now: (now | floor | todateiso8601), wanted: $wanted, old: $old[0], answers: .}' "$STATUS_ASK/answers" |
+    jq -c -f "$DEV_ROOT/lib/dev/status-merge.jq" > "$STATUS_NEW" && [ -s "$STATUS_NEW" ] || status_no "its answer could not be read"
+  # A text instead of a cache is the reason why there is none
+  part="$(jq -r 'strings' "$STATUS_NEW")"
+  [ -z "$part" ] || status_no "$part"
+  mv -f "$STATUS_NEW" "$STATUS_CACHE" || status_no "cannot write to ${STATUS_CACHE%/*}" # mktemp has made it readable only by the user
+}
+status_no() {
+  printf '%s' "$1" > "$STATUS_DIR/reason"
+  exit 1
+}

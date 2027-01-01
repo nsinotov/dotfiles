@@ -20,7 +20,7 @@
   ],
   "sessions": [],
   "github": {
-    "version": 1, "login": "jane", "at": "2027-03-10T11:58:00Z", "error": null,
+    "version": 2, "login": "jane", "at": "2027-03-10T11:58:00Z", "error": null,
     "parts": {
       "mine": [
         {"__typename": "PullRequest", "number": 12, "title": "Faster search", "url": "https://github.com/acme/core/pull/12", "state": "OPEN", "isDraft": false,

@@ -20,6 +20,7 @@
 #   copies     every session that is told to go on is copied
 #   late       the process of a session shows only the seconds in this file after its start
 #   unnoticed  a session whose process has crashed stays at work, not failed
+#   stale      a session whose process has ended is listed with it, as if it worked
 #   held       a start comes into the list only when this file is gone, or after a minute
 #   hangs      a start does not return after the session is in the list
 #   stuck      no session can be removed
@@ -72,7 +73,7 @@ case "$1" in
         $one =~ s{/$}{};
         my ($id) = $one =~ m{([^/]*)$};
         my ($state, $pid, $shown) = (get("$one/state"), get("$one/pid"), 0);
-        if ($pid && kill(0, $pid)) {
+        if ($pid && (kill(0, $pid) || -e "$dir/stale")) {
           $shown = $pid if !-e "$one/ending" && time - get("$one/since") >= $late;
         } elsif ($state eq "working" && !-e "$dir/unnoticed") {
           $state = "failed"; # its process ended by itself, or with the machine

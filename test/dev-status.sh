@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ===========================================
-# dev-status.sh — checks of the rules of `dev status` (lib/dev/status.jq)
+# dev-status.sh — checks of the rules of `dev status` (lib/dev/status.jq, status-merge.jq)
 # ===========================================
 # Recorded data goes through the rules; nothing else runs, no process is ended and no
 # network is used, so this may run anywhere. Needs jq. What collects the data is checked
@@ -94,6 +94,11 @@ case_of '.tasks[0] |= (.phase = "work" | .waiting = null)' 1 "$WAITS agent_idle"
 case_of '.tasks[0] |= (.phase = "work" | .waiting = null) | .sources[1] |= (.ok = false | .error = "silent")' 1 "in_progress unknown unknown"
 is "a silent account" '[.complete, (.sources[] | select(.ok | not) | .name)] | join(" ")' "false Claude (work)"
 case_of '.sources[1] |= (.ok = false | .error = "silent")' 1 "$WAITS phase"
+# What its session says is said once
+case_of '.tasks[0] |= (.phase = "work" | .waiting = null) | session(one; "blocked"; null; null)' 1 "$WAITS agent_asks"
+case_of '.tasks[0] |= (.phase = "work" | .waiting = null) | session(one; "failed"; "idle"; 5)' 1 "waits_for_you failed agent_failed"
+# A second one that asks is not hidden by the one that works
+case_of 'terminal(one; "waiting") | session(one; "working"; "busy"; 5)' 1 "in_progress working agent_works+agent_asks"
 pass "a task is in progress only while its session works, and waits for you otherwise"
 
 rules '.tasks[0].waiting = "waits for your answer: which secret name?"'
@@ -129,6 +134,17 @@ case_of '.tasks += [.tasks[1] | .worktree = "/old" | .updated = "2027-03-01T00:0
 is "the newest file of a task" '.entries[] | select(.kind == "task" and .task.accepted) | .task.updated' "2027-03-09T10:00:00Z"
 # An open task whose branch has a merged PR
 case_of '.github.parts.branches["acme/core issue-1"] = "https://github.com/acme/core/pull/9" | .github.parts.named["https://github.com/acme/core/pull/9"] = (mine | .number = 9 | .url = "https://github.com/acme/core/pull/9" | .state = "MERGED" | .mergedAt = "2027-03-10T09:00:00Z")' 9 "$WAITS never_accepted"
+# GitHub writes an address as its owner does, a checkout and a task file in any way
+CAPITALS='(.github.parts.mine[], .github.parts.named[]) |= (.url |= sub("acme/core"; "Acme/Core") | (.parent | objects) |= (.url |= sub("acme/core"; "Acme/Core")))'
+for file in acme/core ACME/core; do
+  case_of "$CAPITALS | .tasks[1].pr = \"https://github.com/$file/pull/12\"" 12 "you_wait_for waiting_for_others review"
+  is "one entry with capitals" '[.entries[] | select(.kind != "review")] | length' 2
+  is "the epics with capitals" '.entries[] | select(.issue.number == 1) | .epics | map(.number) | join(">")' "3>7"
+done
+# A repository that was renamed: the address that was asked leads to another one
+case_of '.github.parts.named[.tasks[1].pr] = (mine | .url = "https://github.com/acme/kernel/pull/12") | .github.parts.mine = []' 12 "you_wait_for waiting_for_others review"
+case_of '.github.parts.named[.tasks[1].pr] = (mine | .url = "https://github.com/acme/kernel/pull/12" | .state = "MERGED") | .github.parts.mine = []' 12 "0 entries"
+is "the PR of a renamed repository" .complete true
 pass "an accepted task stays until its PR is merged or closed"
 
 case_of 'mine.comments.nodes = [note(person("bob"); "2027-03-10T08:00:00Z")]' 12 "$WAITS comment+review"
@@ -165,6 +181,18 @@ case_of "mine |= ($APPROVED | .reviewDecision = \"REVIEW_REQUIRED\")" 12 "$WAITS
 case_of 'mine |= (unasked | .reviewDecision = null | .mergeStateStatus = "CLEAN")' 12 "waits_for_you ready ready"
 case_of 'mine |= unasked' 12 "$WAITS ask_review"
 case_of 'mine |= (unasked | .isDraft = true)' 12 "$WAITS draft"
+# An approval is told whatever else decides, and so is what GitHub has not worked out
+NOTES='.entries[] | select(.prs[0].number == 12) | .notes | join(" ")'
+case_of "mine |= ($APPROVED | checks(\"FAILURE\"))" 12 "waits_for_you failed ci_failed"
+is "an approval next to failed CI" "$NOTES" "approved by bob"
+case_of "mine |= ($APPROVED | .comments.nodes = [note(person(\"carol\"); \"2027-03-10T08:00:00Z\")])" 12 "$WAITS comment"
+is "an approval next to a comment" "$NOTES" "approved by bob"
+rules "mine |= ($APPROVED)"
+is "an approval is told once" "$NOTES" ""
+case_of 'mine |= (unasked | .mergeable = "UNKNOWN" | .mergeStateStatus = "UNKNOWN")' 12 "$WAITS ask_review"
+is "a merge state that is not known" "$NOTES" "GitHub does not know yet whether it can be merged"
+case_of 'mine.reviewRequests.nodes = [{requestedReviewer: null}]' 12 "you_wait_for waiting_for_others review"
+is "a reviewer without a name" '.entries[] | select(.prs[0].number == 12) | .reasons[0].text' "waits for the review of somebody GitHub does not name"
 pass "changes, CI, conflicts, approvals and drafts of a PR"
 
 # ------------------------------------
@@ -186,6 +214,11 @@ case_of "$SEEN | .reviewThreads.nodes = [$MINE | .isResolved = true | .resolvedB
 case_of "$SEEN | .reviewThreads.nodes = [$MINE | .isResolved = true | .resolvedBy.login = \"jane\"]]" 20 "0 entries"
 case_of "$SEEN | .reviewThreads.nodes = [$MINE | .comments.nodes[1] |= liked]]" 20 "0 entries"
 case_of "$SEEN | .reviewThreads.nodes = [$MINE] | opinions([verdict(person(\"jane\"); \"APPROVED\"; \"2027-03-09T10:00:00Z\")])]" 20 "0 entries"
+# Also when he writes later, until she is asked again
+LATER="$SEEN | .comments.nodes = [note(person(\"bob\"); \"2027-03-09T12:00:00Z\")] | opinions([verdict(person(\"jane\"); \"APPROVED\"; \"2027-03-09T10:00:00Z\")])]"
+case_of "$LATER" 20 "0 entries"
+case_of "$LATER | .github.parts.asked = [theirs(20)]" 20 "$WAITS review_requested"
+case_of "${LATER/APPROVED/DISMISSED}" 20 "$WAITS answer+author"
 # A reply of jane in another thread is no answer to this one
 case_of "$SEEN | .reviewThreads.nodes = [$MINE] | .reviews.nodes = [verdict(person(\"jane\"); \"COMMENTED\"; \"2027-03-09T10:00:00Z\") | .comments = {totalCount: 1, nodes: [{replyTo: {id: \"x\"}}]}]]" 20 "$WAITS answer"
 case_of "$SEEN | .comments.nodes = [note(person(\"jane\"); \"2027-03-09T08:00:00Z\"), note(person(\"bob\"); \"2027-03-09T09:00:00Z\")]]" 20 "$WAITS answer+author"
@@ -199,6 +232,12 @@ case_of "$BOTH | terminal(review; \"busy\")" 21 "in_progress working agent_works
 case_of "$BOTH | terminal(review; \"waiting\")" 21 "$WAITS agent_asks+review_requested"
 rules '.github.parts.named["https://github.com/acme/core/pull/20"] = (theirs(20) | .state = "MERGED") | .github.parts.named["https://github.com/acme/core/pull/21"] = (theirs(21) | .state = "CLOSED")'
 is "a review that is over" '[.entries[] | select(.kind == "review")] | length' 0
+# Under the address of its checkout, in lower case, and as GitHub writes it
+CAPITAL_REVIEW="$BOTH | .github.parts.asked[].url |= sub(\"acme/core\"; \"Acme/Core\")"
+rules "$CAPITAL_REVIEW"
+is "a review of two PRs with capitals" '[.entries[] | select(.kind == "review") | .prs | length] | join(",")' 2
+rules '.github.parts.named["https://github.com/acme/core/pull/20"] = (theirs(20) | .url |= sub("acme/core"; "Acme/Core") | .state = "MERGED") | .github.parts.named["https://github.com/acme/core/pull/21"] = (theirs(21) | .url |= sub("acme/core"; "Acme/Core") | .state = "MERGED")'
+is "a review with capitals that is over" '[.entries[] | select(.kind == "review")] | length' 0
 rules '.github = null'
 is "a review without GitHub" '.entries[] | select(.kind == "review") | .reasons[0].code' review_idle
 pass "a review is found by its worktree"
@@ -223,6 +262,8 @@ is "a project" "$PRS" "1,12,30 2"
 rules "$ELSEWHERE | .scope = {kind: \"repository\", path: \"/w/acme/site\"}"
 is "a repository" "$PRS" "30 1"
 is "the link of a repository" .assigned.url "https://github.com/issues?q=is%3Aissue+is%3Aopen+archived%3Afalse+assignee%3A%40me+repo%3Aacme%2Fsite"
+rules "$ELSEWHERE | .github.parts.assigned = [] | .scope = {kind: \"project\", project: \"acme\"}"
+is "the link of a project without assigned issues" '[.assigned.count, (.assigned.url | split("+repo")[1:][])] | map(tostring) | join(" ")' "0 %3Aacme%2Fcore %3Aacme%2Fsite"
 rules "$ELSEWHERE | .scope = {kind: \"repository\", path: \"/w/acme/site\"}" text
 case "$OUT" in *"1 assigned issue without started work: https://"*) ;; *) die "no line for assigned issues" ;; esac
 rules '.' text
@@ -233,8 +274,28 @@ rules '.sources += [{name: "GitHub", ok: false, error: "no network"}]' text
 case "$OUT" in *"Waits for you (2)"*"Not complete: GitHub: no network"*) ;; *) die "a failed source is not named in the text" ;; esac
 rules '.github = null | .sources[2].ok = false' text
 case "$OUT" in *"Export as CSV"*"GitHub was never read"*"Not complete"*) ;; *) die "without GitHub the rest is not shown" ;; esac
-rules 'mine.reviewThreads.totalCount = 101'
-is "threads that were not read" '.complete' false
+# What was not read is named, unless the user has spoken since
+# unread <change of a PR> <what was not read, or nothing> [<change of everything>]
+unread() {
+  rules "$1"
+  is "$1" '.sources | map(select(.ok | not) | .error | capture("only the newest (?<what>.*) were read of https://github.com/acme/core/pull/").what) | join(",")' "$2"
+  is "complete: $1" .complete "$([ -n "$2" ] && echo false || echo true)"
+}
+MANY='{totalCount: 101, nodes: [note(person("bob"); "2027-03-10T08:00:00Z"), note(person("jane"); "2027-03-10T09:00:00Z"), note(person("bob"); "2027-03-10T10:00:00Z")]}'
+unread 'mine.reviewThreads.totalCount = 101' threads
+unread "mine.comments = $MANY" ""
+unread "mine.comments = ($MANY | del(.nodes[1]))" comments
+unread "mine.comments = ($MANY | .totalCount = 3)" ""
+unread 'mine.reviews = {totalCount: 101, nodes: [verdict(person("bob"); "COMMENTED"; "2027-03-10T08:00:00Z")]}' reviews
+unread "mine.reviews = {totalCount: 101, nodes: [verdict(person(\"bob\"); \"COMMENTED\"; \"2027-03-10T08:00:00Z\")]} | mine.comments = ($MANY | .totalCount = 3)" ""
+unread 'mine.reviewThreads.nodes = [thread([note(robot; "2027-03-10T08:00:00Z")]) | .comments.totalCount = 21]' "comments of a thread"
+unread 'mine.reviewThreads.nodes = [thread([note(robot; "2027-03-10T08:00:00Z")]) | .comments.totalCount = 21 | .isResolved = true]' ""
+unread 'mine.reviewThreads.nodes = [thread([note(person("bob"); "2027-03-10T08:00:00Z")]) | .comments.totalCount = 21]' ""
+unread "$SEEN | .comments = ($MANY | del(.nodes[1]))]" comments
+unread "$SEEN | .comments = $MANY]" ""
+unread "$SEEN | .reviewThreads.nodes = [thread([note(person(\"bob\"); \"2027-03-10T08:00:00Z\")]) | .comments.totalCount = 21]]" "comments of a thread"
+unread "$SEEN | .reviewThreads.nodes = [thread([note(person(\"jane\"); \"2027-03-10T08:00:00Z\")]) | .comments.totalCount = 21]]" ""
+unread "$SEEN | .comments = ($MANY | del(.nodes[1])) | opinions([verdict(person(\"jane\"); \"APPROVED\"; \"2027-03-09T10:00:00Z\")])]" ""
 rules '{now, scope, sources, repos: [], tasks: [], sessions: [], github: (.github | .parts.mine = [])}' text
 case "$OUT" in *"Nothing is open"*) ;; *) die "nothing open" ;; esac
 pass "a source that failed is named"
@@ -242,10 +303,97 @@ pass "a source that failed is named"
 NASTY='.github.parts.named[].title = "a\u001b[31mb\u0007c\u009bd\u202ee"'
 rules "$NASTY"
 is "control characters in JSON" '.entries[0].title' "a [31mb c d e"
+rules '.tasks[0] |= (.phase = "in\u001b[31mterview" | .waiting = "waits") | .repos[0].project = "ac\u0007me" | .tasks[0].title = null'
+case "$(jq -r '.. | strings' <<< "$OUT")" in *$'\033'* | *$'\007'*) die "a control character in a phase or a project" ;; *"the in [31mterview waits for you"*) ;; *) die "the phase is not shown" ;; esac
 rules "$NASTY" text true true 60
 case "$OUT" in *$'\033[33m'*waits*) ;; *) die "no colours" ;; esac
 case "$OUT" in *$'\033[31mb'* | *$'\007'*) die "a title reaches the terminal with control characters" ;; esac
 rules '.github.parts.named[].title = ("x" * 300)' text true false 60
 case "$OUT" in *$'\033'*) die "colours without a wish for them" ;; esac
 [ "$(awk 'length($0) > 62' <<< "$OUT" | grep -c x)" = 0 ] || die "a title is wider than the terminal"
+# Letters of two columns: 19 of them and the … fit into the 40 columns that are left
+rules '.github.parts.named[].title = ("漢" * 300)' text true false 60
+case "$OUT" in *" $(printf '漢%.0s' $(seq 19))…"*) ;; *) die "wide letters are not cut at their width" ;; esac
 pass "titles do no harm, and are cut to the width"
+
+# ------------------------------------
+# The cache: an answer of GitHub and the old one
+# ------------------------------------
+MERGE='
+  def pr($n): {__typename: "PullRequest", number: $n, url: "https://github.com/Acme/Core/pull/\($n)", state: "OPEN", isCrossRepository: false, author: {login: "jane"},
+    closingIssuesReferences: {nodes: [issue(1)]}};
+  def found($nodes): {data: {viewer: {login: "jane"}, found: {pageInfo: {hasNextPage: false}, nodes: $nodes}}};
+  def named($data): .answers.named.pages = [{data: ({viewer: {login: "jane"}} + $data)}];
+  def fails($part): .answers[$part] = {pages: null, error: "no answer"};
+  def address($n): "https://github.com/acme/core/pull/\($n)";
+  def branch: .wanted.branches = [{key: "acme/core b", branch: "b", started: "2027-03-01T00:00:00Z"}];
+'
+MERGE="def issue(\$n): {__typename: \"Issue\", number: \$n, url: \"https://github.com/Acme/Core/issues/\(\$n)\", parent: {number: 7}}; $MERGE"
+# merged <change of the input> <filter> <expected> — an old cache with the PRs 1 and 2, and an answer with 2 and 3
+merged() {
+  OUT="$(jq -n "$MERGE"' {version: 2, now: "2027-03-10T12:00:00Z", wanted: {urls: [address(5), address(6)], branches: []},
+      old: {version: 2, login: "jane", at: "2027-03-10T11:00:00Z", error: null, parts: {mine: [pr(1), pr(2)], asked: [], reviewed: [], commented: [], assigned: [],
+        named: {(address(5)): pr(5), (address(6)): pr(6)}, branches: {"acme/core b": address(9)}}},
+      answers: (reduce ("asked", "reviewed", "commented", "assigned") as $part ({}; .[$part] = {pages: [found([])], error: ""}) + {mine: {pages: [found([pr(2), pr(3)])], error: ""}})}
+    | named({u0: {it: pr(5)}, u1: {it: pr(6)}}) | '"$1" | jq -f "$REPO/lib/dev/status-merge.jq")" || die "the merge failed with: $1"
+  is "$1" "$2" "$3"
+}
+SHORT='[(.at | .[11:13]), (.error == null), (.parts.mine | map(.number) | join(",")), (.parts.named | map_values(.state // "none") | [.[]] | join(","))] | map(tostring) | join(" ")'
+merged '.' "$SHORT" "12 true 2,3 OPEN,OPEN"
+# A search that fails keeps its old answer and the old age; without an old one what came is taken
+merged 'fails("mine")' "$SHORT" "11 false 1,2 OPEN,OPEN"
+merged '.answers.mine.pages[0].data.found.pageInfo.hasNextPage = true' "$SHORT" "11 false 1,2 OPEN,OPEN"
+merged '.old = null | .answers.mine.pages[0].data.found.pageInfo.hasNextPage = true' "$SHORT" "12 false 2,3 OPEN,OPEN"
+merged 'fails("named")' "$SHORT" "11 false 2,3 OPEN,OPEN"
+merged 'reduce (.answers | keys[]) as $part (.; fails($part))' . "no answer"
+# One hit that GitHub leaves out takes only itself away, and is named
+NULL_HIT='.answers.mine.pages = [(found([pr(2), null]) | .errors = [{message: "left out", path: ["found", "nodes", 1]}]), found([pr(4)])]'
+merged "$NULL_HIT" "$SHORT" "12 false 2,4 OPEN,OPEN"
+is "the reason of a hit that is left out" .error "some of it was left out (mine): left out"
+# A part of a hit stays as it was. It had another place in the list
+LEFT_OUT='closingIssuesReferences.nodes[0].parent'
+merged ".answers.mine.pages[0] |= (.data.found.nodes[0].$LEFT_OUT = null | .errors = [{type: \"FORBIDDEN\", path: [\"found\", \"nodes\", 0, \"closingIssuesReferences\", \"nodes\", 0, \"parent\"]}])" ".parts.mine[0].$LEFT_OUT.number" 7
+merged ".answers.mine.pages[0].data.found.nodes[0].$LEFT_OUT = null" ".parts.mine[0].$LEFT_OUT" null
+# The same by address: gone is gone, and any other error says nothing
+merged 'named({u0: {it: null}, u1: {it: pr(6)}})' "$SHORT" "12 true 2,3 none,OPEN"
+GONE='named({u0: null, u1: {it: pr(6)}}) | .answers.named.pages[0].errors = [{type: "NOT_FOUND", message: "why", path: ["u0"]}]'
+merged "$GONE" "$SHORT" "12 true 2,3 none,OPEN"
+merged "$GONE | .answers.named.pages[0].errors[0].type = \"FORBIDDEN\"" "$SHORT" "12 false 2,3 OPEN,OPEN"
+merged "named({u0: {it: (pr(5) | .$LEFT_OUT = null)}, u1: {it: pr(6)}}) | .answers.named.pages[0].errors = [{path: [\"u0\", \"it\", \"closingIssuesReferences\", \"nodes\", 0, \"parent\"]}]" ".parts.named[\"https://github.com/acme/core/pull/5\"].$LEFT_OUT.number" 7
+# What was merged was not asked for
+merged '.old.parts.named[address(5)].state = "MERGED" | named({u1: {it: pr(6)}})' "$SHORT" "12 true 2,3 MERGED,OPEN"
+# There may be nothing to ask by name
+merged '.wanted.urls = [] | .answers.named.pages = false' "$SHORT" "12 true 2,3 "
+pass "a part of an answer: what came is taken, what is missing stays and is named"
+
+# of_branch <PRs of the branch> <number of the one that is taken>
+of_branch() { merged "branch | named({u0: {it: pr(5)}, u1: {it: pr(6)}, b0: {pullRequests: {totalCount: ($1 | length), nodes: $1}}})" '.parts.branches["acme/core b"] // "none" | split("/") | last' "$2"; }
+of_branch '[pr(8)]' 8
+of_branch '[]' none
+of_branch '[pr(8) | .isCrossRepository = true | .author.login = "eve"]' none
+of_branch '[(pr(8) | .isCrossRepository = true | .author.login = "eve"), pr(7)]' 7
+of_branch '[pr(8) | .isCrossRepository = true]' 8
+of_branch '[pr(8) | .state = "MERGED" | .mergedAt = "2027-02-01T00:00:00Z"]' none
+of_branch '[pr(8) | .state = "MERGED" | .mergedAt = "2027-03-02T00:00:00Z"]' 8
+of_branch '[pr(8) | .state = "CLOSED" | .closedAt = "2027-02-01T00:00:00Z"]' none
+of_branch '[(pr(8) | .state = "CLOSED" | .closedAt = "2027-03-02T00:00:00Z"), pr(7)]' 7
+is "found by the address of a task" '.parts.named | has("https://github.com/acme/core/pull/7")' true
+merged 'branch | named({u0: {it: pr(5)}, u1: {it: pr(6)}, b0: {pullRequests: {totalCount: 6, nodes: [pr(8) | .isCrossRepository = true | .author.login = "eve"]}}})' '.error' "too many PRs have the branch acme/core b, so the one of the task may not be found"
+merged 'branch | .old.parts.named[address(9)] = pr(9) | named({u0: {it: pr(5)}, u1: {it: pr(6)}, b0: null}) | .answers.named.pages[0].errors = [{path: ["b0"]}]' '.parts.branches["acme/core b"] | split("/") | last' 9
+pass "the PR of a branch is not that of a stranger, nor one from before the task"
+
+# ------------------------------------
+# What a checkout has of a project, without a path
+# ------------------------------------
+# settings <path> — S_NAME of dev_settings, which once never ended
+settings() {
+  OUT="$(cd / && DEV_ROOT="$REPO" HOME=/nowhere perl -e 'alarm 10; exec @ARGV' "$BASH" -uc '
+    source "$DEV_ROOT/lib/dev/base.sh"; source "$DEV_ROOT/lib/dev/config.sh"
+    PROJECT_1_NAME=all PROJECT_1_DIR=/ PROJECT_2_NAME=lib PROJECT_2_DIR=/usr/lib
+    DEV_MAIN="$1"; dev_settings; echo "${S_NAME:-none}"' - "$1")" || die "dev_settings does not end with '$1'"
+}
+for check in ":none" "/:all" "/usr:all" "/usr/lib/x:lib" ".:all" "usr/lib:lib"; do
+  settings "${check%:*}"
+  [ "$OUT" = "${check##*:}" ] || die "the project of '${check%:*}' is '$OUT'"
+done
+pass "dev_settings ends with any path"

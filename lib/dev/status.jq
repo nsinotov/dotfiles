@@ -14,9 +14,9 @@
 #   tasks: [<file of a task> + {exists, questions}], sessions: [<entry of claude agents> + {account}],
 #   github: the cache of lib/dev/status-github.sh, or null}
 
-def clean: if . == null then null else tostring | gsub("[\\p{Cc}\\p{Cf}]+"; " ") end;
+def clean: gsub("[\\p{Cc}\\p{Cf}]+"; " ");
 def low: ascii_downcase;
-def slug_of_url: (capture("^https://github[.]com/(?<s>[^/]+/[^/]+)/") | .s | low) // null;
+def slug_of_url: (capture("^https://github[.]com/(?<s>[^/]+/[^/]+)/") | .s | low) // null; # as the slugs of a checkout
 def within($dir): . == $dir or startswith($dir + "/");
 def newest: map(select(. != null)) | max;
 def reason($code; $text; $since): {code: $code, text: $text, since: $since};
@@ -45,8 +45,17 @@ def unanswered($me):
 
 def bot_threads: nodes_of("reviewThreads") | map(select((.isResolved | not) and (nodes_of("comments") | length > 0 and all(bot)))) | length;
 
-def reviewers: nodes_of("reviewRequests") | map(.requestedReviewer | .login // .slug // empty);
+def reviewers: nodes_of("reviewRequests") | map(.requestedReviewer | .login // .slug // "somebody GitHub does not name");
 def opinions($state): nodes_of("latestOpinionatedReviews") | map(select(.state == $state and (bot | not)));
+# What was not read and may hide something, as GitHub is asked only for the newest. What is older
+# than a word of the user ($spoke) is answered or seen
+def unread($key): .[$key].totalCount > (nodes_of($key) | length);
+def unread_since($key; $time; $spoke): unread($key) and ($spoke == null or (nodes_of($key)[0] | getpath([$time])) > $spoke);
+def cuts($spoke; hides): [
+    (if unread_since("comments"; "createdAt"; $spoke) then "comments" else empty end),
+    (if unread_since("reviews"; "submittedAt"; $spoke) then "reviews" else empty end),
+    (if unread("reviewThreads") then "threads" else empty end),
+    (if any(nodes_of("reviewThreads")[]; unread("comments") and hides) then "comments of a thread" else empty end)];
 def checks: nodes_of("commits")[0].commit.statusCheckRollup;
 def checks_failed: checks.state | IN("FAILURE", "ERROR");
 def checks_run: checks.state | IN("PENDING", "EXPECTED");
@@ -55,12 +64,14 @@ def failed_since: checks.contexts.nodes // []
   | map(select((.conclusion // .state) | IN("FAILURE", "ERROR", "TIMED_OUT", "STARTUP_FAILURE", "ACTION_REQUIRED", "CANCELLED"))
     | .completedAt // .createdAt | select(. != null)) | min;
 
-# own($me) — {waits: [...], theirs: [...], ready, failed} of a PR of the user
+# own($me) — of a PR of the user {waits: why it waits for the user, theirs: for whom the user waits,
+# comments: how many wait, notes: what else to say, cuts: what was not read}
 def own($me):
-  . as $pr | unanswered($me) as $open | reviewers as $asked
+  unanswered($me) as $open | reviewers as $asked
   | (opinions("CHANGES_REQUESTED") | map(select(.author.login as $l | $asked | index([$l]) == null))) as $changes
   | opinions("APPROVED") as $yes
   | (.reviewDecision == "APPROVED" or (.reviewDecision == null and ($yes | length) > 0 and ($changes | length) == 0)) as $approved
+  | ("approved" + ($yes | map(.author.login) | names | if . == "" then "" else " by \(.)" end)) as $approval
   | ([ (if ($changes | length) > 0 then reason("changes_requested"; "changes requested by \($changes | map(.author.login) | names)"; $changes | map(.submittedAt) | min) else empty end),
       (if ($open | length) > 0 then reason("comment"; "\($open | length) unanswered comment\(if ($open | length) > 1 then "s" else "" end) by \($open | map(.author.login // "ghost") | names)"; $open | map(.createdAt) | min) else empty end),
       (if checks_failed then reason("ci_failed"; "CI failed"; failed_since) else empty end),
@@ -69,7 +80,7 @@ def own($me):
   | (if ($blocks | length) > 0 or ($ci | length) > 0 then []
      elif .isDraft then [reason("draft"; "a draft, to be marked as ready"; null)]
      elif $approved then
-       [reason(if mergeable then "ready" else "approved" end; "approved" + (($yes | map(.author.login) | names) as $n | if $n == "" then "" else " by \($n)" end)
+       [reason(if mergeable then "ready" else "approved" end; $approval
          + (if mergeable then ", ready to merge"
             elif .mergeStateStatus == "BEHIND" then ", but behind its base branch"
             elif .mergeStateStatus == "BLOCKED" then ", but GitHub does not allow the merge yet" else "" end);
@@ -81,24 +92,30 @@ def own($me):
   | {waits: ($blocks + $next), comments: (($open | length) + ($changes | length)),
      theirs: ($ci + (if ($asked | length) > 0 and .isDraft != true then [reason("review"; "waits for the review of \($asked | names)";
          nodes_of("timelineItems") | map(.createdAt) | newest)] else [] end)),
-     notes: (bot_threads as $n | if $n > 0 then ["\($n) open thread\(if $n > 1 then "s" else "" end) of bots"] else [] end)};
+     notes: [(if ($approved or ($yes | length) > 0) and ($next | any(.code == "ready" or .code == "approved") | not) then $approval else empty end),
+       # GitHub works it out after each change of the base branch, and only when it is asked
+       (if .mergeable == "UNKNOWN" or .mergeStateStatus == "UNKNOWN" then "GitHub does not know yet whether it can be merged" else empty end),
+       (bot_threads | select(. > 0) | "\(.) open thread\(if . > 1 then "s" else "" end) of bots")],
+     cuts: cuts(nodes_of("comments") | map(select(by($me)) | .createdAt) | newest; (.isResolved | not) and (nodes_of("comments") | last_person) == null)};
 
-# others($me) — the same for a PR of somebody else
+# others($me) — the same for a PR of somebody else. One that the user has approved is done, until
+# a review is asked for again
 def others($me):
   (nodes_of("reviews") | map(select(by($me) and (only_reply | not)) | .submittedAt)) as $reviews
   | ([(nodes_of("comments")[] | select(by($me)) | .createdAt), $reviews[]] | newest) as $spoke
   | .author as $author
-  | ([nodes_of("reviewThreads")[] | nodes_of("comments") as $all | select(any($all[]; by($me)))
+  | (opinions("APPROVED") | any(by($me))) as $approved
+  | (if $approved then [] else [nodes_of("reviewThreads")[] | nodes_of("comments") as $all | select(any($all[]; by($me)))
         | select(.isResolved != true or .resolvedBy.login != $me)
         | ($all | last_person) | select(. != null and (by($me) or reacted | not)) | select(.createdAt > ($spoke // ""))]
-     + [talk[] | select($spoke != null and .author.login == $author.login and .createdAt > $spoke and (bot or reacted | not))]) as $answers
-  | (opinions("APPROVED") | any(by($me))) as $approved
+     + [talk[] | select($spoke != null and .author.login == $author.login and .createdAt > $spoke and (bot or reacted | not))] end) as $answers
   | {waits: ([ (if .asked then reason("review_requested"; "your review is asked for" + (if .isDraft then ", though it is a draft" else "" end);
             nodes_of("timelineItems") | map(select(.requestedReviewer.login == $me) | .createdAt) | newest) else empty end),
         (if ($answers | length) > 0 then reason("answer"; "\($answers | map(.author.login // "ghost") | names) answered you"; $answers | map(.createdAt) | min) else empty end) ]),
      theirs: (if $approved or ($author.__typename == "Bot") or ($spoke == null) then []
        else [reason("author"; "waits for \($author.login // "ghost")"; $spoke)] end),
-     comments: ($answers | length), notes: []};
+     comments: ($answers | length), notes: [], approved: $approved,
+     cuts: (if $approved then [] else cuts($spoke; (any(nodes_of("comments")[]; by($me)) | not) and .resolvedBy.login != $me) end)};
 
 # ------------------------------------
 # Sessions
@@ -122,12 +139,17 @@ def goes: .state == "working" or .state == "starting";
 . as $in
 | ($in.github // {}) as $gh
 | ($gh.login // null) as $me
-# Each PR once, by its address. What a search has found is newer than what was asked by name
+# Each PR once, by its address in lower case, as GitHub writes an address as its owner does and a
+# checkout in lower case. That of a renamed repository leads to the new one ($moved). What a
+# search has found is newer than what was asked by name
 | ($gh.parts // {}) as $parts
-| ([$parts.named[]? | select(. != null and .__typename == "PullRequest") | {key: .url, value: .}] | from_entries) as $named
-| (reduce (($parts.asked[]? | .asked = true), $parts.reviewed[]?, $parts.commented[]?, $parts.mine[]?) as $p ($named;
-    .[$p.url] = (.[$p.url] // {}) + $p + {listed: true})) as $prs
-| ([$parts.named[]? | select(. != null and .__typename == "Issue") | {key: .url, value: .}] | from_entries) as $issues
+| ([$parts.named // {} | to_entries[] | select(.value != null) | {key: (.key | low), value: (.value.url | low)}] | from_entries) as $moved
+| def address: if . == null then null else low | $moved[.] // . end;
+  ([$parts.named[]? | select(. != null) | {key: (.url | low), value: .}]) as $named
+| (reduce (($parts.asked[]? | .asked = true), $parts.reviewed[]?, $parts.commented[]?, $parts.mine[]?) as $p ($named | map(select(.value.__typename == "PullRequest")) | from_entries;
+    ($p.url | low) as $u | .[$u] = (.[$u] // {}) + $p + {listed: true})
+  | map_values(if .state == "OPEN" then .facts = (if .author.login == $me then own($me) else others($me) end) else . end)) as $prs
+| ($named | map(select(.value.__typename == "Issue")) | from_entries) as $issues
 | ($in.repos | map(.worktrees[] as $w | {key: $w.path, value: ($w + {repo: .path})}) | from_entries) as $worktrees
 | ($in.repos | map(.slugs[] as $s | {key: $s, value: .}) | reverse | from_entries) as $by_slug
 | ($in.repos | map({key: .path, value: .}) | from_entries) as $by_path
@@ -138,23 +160,26 @@ def goes: .state == "working" or .state == "starting";
     ($by_path[$path // ""] // $by_slug[$slug // ""]) as $r
     | {project: ($r.project // null), repository: {slug: ($slug // $r.slugs[0] // null), path: ($r.path // $path)}};
   def issue_url($slug; $n): if $slug == null or ($n // 0) == 0 then null else "https://github.com/\($slug)/issues/\($n)" end;
-  def epics: [recurse(.parent // empty)] | .[1:] | reverse | map({number, title: (.title | clean), url});
-  def issue_out: if . == null then null else {number, title: (.title | clean), url} end;
-  def pr_out: {number, title: (.title | clean), url, draft: (.isDraft // false), state: (.state | low)};
+  def epics: [recurse(.parent // empty)] | .[1:] | reverse | map({number, title: .title, url});
+  def issue_out: if . == null then null else {number, title: .title, url} end;
+  def pr_out: {number, title: .title, url, draft: (.isDraft // false), state: (.state | low)};
 
 # Sessions, each with the worktree it is in. What dev has noted of its own ones decides
 ([$in.repos[].records[]]) as $records
 | ([ $records[] | {path, id, state, account, kind: "background", title: null} ]
    + [ $in.sessions[] | . as $s
       | select(any($records[]; (.id != "" and .id == $s.id) or (.conversation != "" and .conversation == $s.sessionId)) | not)
-      | {path: .cwd, id: (.id // null), state: session_state, account, kind: (.kind // "interactive"), title: (.name | clean),
+      | {path: .cwd, id: (.id // null), state: session_state, account, kind: (.kind // "interactive"), title: .name,
          since: (if .startedAt then (.startedAt / 1000 | floor | todateiso8601) else null end)} ]
    | map(. as $s | .worktree = ([$worktrees | keys[] | select(. as $w | $s.path // "" | within($w))] | max_by(length) // null))) as $sessions
-| def session_in($path): ($sessions | map(select($path != null and .worktree == $path)) | sort_by(session_rank) | first)
+# The one that decides, with the states of the others in the same worktree
+| def session_in($path): ($sessions | map(select($path != null and .worktree == $path)) | sort_by(session_rank)
+      | if length > 0 then .[0] + {others: map(.state)[1:]} else null end)
     // (if $claude_silent then {state: "unknown"} else {state: "none"} end);
   def session_out: if .state == "none" then null else {state, id: (.id // null), account: (.account // null), kind: (.kind // null)} end;
   def session_waits:
     if .state == "waiting" then [reason("agent_asks"; "the agent asks you"; null)]
+    elif any(.others[]?; . == "waiting") then [reason("agent_asks"; "another agent there asks you"; null)]
     elif .state == "failed" then [reason("agent_failed"; "the agent stopped with an error"; null)] else [] end;
 
 # place(session; waits; theirs; work) — the group by the first thing that holds: an agent at work, what
@@ -170,20 +195,20 @@ def place($session; $waits; $theirs; $work):
 
 # Tasks: one for each PR, the newest file, as a worktree that was moved has several
 ($in.tasks | map(select(.phase != "dropped") | . + {slug: ((.pr // "" | slug_of_url) // $by_path[.repo].slugs[0] // null)}
-    | .pr = (.pr // ((.slug // "") as $s | .branch as $b | $parts.branches["\($s) \($b)"] // null)))
+    | .pr = (.pr // ((.slug // "") as $s | .branch as $b | $parts.branches["\($s) \($b)"] // null) | address))
   | map(select(.exists or (.open | not) and .pr != null))
   | group_by(.pr // .worktree) | map(max_by([.updated, .exists]))) as $tasks
 | ([$tasks[] | . as $t | (if .pr then $prs[.pr] else null end) as $pr
     | session_in(if .exists then .worktree else null end) as $s
-    | $issues[issue_url(.slug; .issue) // ""] as $issue
-    | (if $pr == null then null elif $pr.state == "OPEN" then ($pr | if .author.login == $me then own($me) else others($me) end) else null end) as $facts
+    | $issues[issue_url(.slug; .issue) | address // ""] as $issue
+    | $pr.facts as $facts
     | ((if .open then
           if $pr.state == "MERGED" then [reason("never_accepted"; "its PR is merged, but the task was never accepted"; $pr.mergedAt)]
           elif $pr.state == "CLOSED" then [reason("never_accepted"; "its PR is closed, but the task is still open"; $pr.closedAt)]
           elif (.waiting // "") | startswith("waits for your answer") then
-            [reason("question"; if $tty then "asks: " + (.waiting | sub("^waits for your answer: *"; "") | clean) elif (.questions // 0) > 1 then "\(.questions) questions wait for your answer" else "a question waits for your answer" end; .updated)]
+            [reason("question"; if $tty then "asks: " + (.waiting | sub("^waits for your answer: *"; "")) elif (.questions // 0) > 1 then "\(.questions) questions wait for your answer" else "a question waits for your answer" end; .updated)]
           elif .waiting and ($s | goes | not) then [reason("phase"; "the \(.phase) waits for you"; .updated)]
-          elif $s.state == "unknown" or $s.state == "paused" or ($s | goes) then []
+          elif ($s.state | IN("unknown", "paused", "waiting", "failed")) or ($s | goes) then [] # said by its session
           else [reason("agent_idle"; if $s.state == "idle" or $s.state == "done" then "the agent has ended its turn" else "no agent works on it" end; .updated)] end
         elif .pr == null then [reason("no_pr"; "accepted, but it has no PR yet"; .updated)]
         else [] end)) as $own
@@ -194,7 +219,7 @@ def place($session; $waits; $theirs; $work):
        else place($s; ($s | session_waits) + $own + ($facts.waits // [] | map(select(.code != "draft"))); $facts.theirs // []; "the agent works, in the phase \(.phase)")
          // {group: "in_progress", state: "unknown", reasons: [reason("unknown"; "what its agent does is not known"; null)]} end) as $place
     | select($place != null) | $place + repository(.repo; .slug)
-      + {kind: "task", title: (($pr.title // $issue.title // .title) | clean),
+      + {kind: "task", title: ($pr.title // $issue.title // .title),
          issue: ((if $issue then $issue else (if (.issue // 0) > 0 then {number: .issue, title, url: issue_url($t.slug; .issue)} else $pr.closingIssuesReferences.nodes[0] end) end) | issue_out),
          epics: (($issue // $pr.closingIssuesReferences.nodes[0] // {}) | epics),
          prs: (if $pr and $pr.url then [$pr | pr_out] else [] end), notes: ($facts.notes // []),
@@ -205,13 +230,13 @@ def place($session; $waits; $theirs; $work):
 # Reviews, by their worktree review-<n>; those whose PRs are all closed are over
 | ([$in.repos[] | . as $r | .worktrees[] | .path as $path | select(.branch // "" | test("^review-[0-9]+$"))
     | session_in(.path) as $s
-    | ([.prs[] | "https://github.com/\($r.slugs[0])/pull/\(.)"]) as $urls
+    | ([.prs[] | "https://github.com/\($r.slugs[0])/pull/\(.)" | address]) as $urls
     | ([$urls[] | $prs[.] | select(. != null)]) as $known
     | ($known | map(select(.state == "OPEN"))) as $open
     | select(($open | length) > 0 or ($known | length) < ($urls | length) or ($urls | length) == 0)
-    | ($open | map(if .author.login == $me then own($me) else others($me) end)) as $facts
+    | ($open | map(.facts)) as $facts
     | ([$facts[].waits[]] | group_by(.code) | map(min_by(.since // "9"))) as $waits
-    | (any($open[]; . as $p | $p | opinions("APPROVED") | any(by($me)))) as $approved
+    | any($facts[]; .approved) as $approved
     | (($s | session_waits) + $waits) as $all
     | ([$facts[].theirs[]] | group_by(.code) | map(max_by(.since))) as $theirs
     | place($s; if ($all | length) == 0 and ($theirs | length) == 0 and ($approved | not) and $s.state != "unknown"
@@ -219,21 +244,21 @@ def place($session; $waits; $theirs; $work):
         $theirs; "the agent reviews")
       // (if $s.state == "unknown" and ($approved | not) then {group: "in_progress", state: "unknown", reasons: [reason("unknown"; "what its agent does is not known"; null)]} else empty end)
     | . + repository($r.path; $r.slugs[0])
-      + {kind: "review", title: (($open[0].title // "review \($urls | map(split("/") | last) | join(", "))") | clean),
+      + {kind: "review", title: (($open[0].title // "review \($urls | map(split("/") | last) | join(", "))")),
          issue: ($open[0].closingIssuesReferences.nodes[0] | issue_out), epics: ($open[0].closingIssuesReferences.nodes[0] // {} | epics),
          prs: ($open | map(pr_out)), notes: (if ($waits | length) > 0 and ($s.state == "idle" or $s.state == "done") then ["its agent has ended its turn"] else [] end), task: null, worktree: $path, session: ($s | session_out), urls: $urls}]) as $of_reviews
 
 # The other PRs; a session in the worktree of its branch belongs to it
-| ([$of_tasks[], $of_reviews[] | (.prs[].url), (.urls // [])[]]) as $taken
-| ([$prs[] | select(.state == "OPEN" and .listed) | select(.url as $u | $taken | index([$u]) == null)
+| ([$of_tasks[], $of_reviews[] | (.prs[].url | low), (.urls // [])[]]) as $taken
+| ([$prs[] | select(.state == "OPEN" and .listed) | select(.url | low as $u | $taken | index([$u]) == null)
     | (.url | slug_of_url) as $slug | .headRefName as $branch | (.author.login == $me) as $mine
     | ([$by_slug[$slug].worktrees[]? | select($mine and .branch == $branch) | .path] | first) as $wt
     | (if $wt then session_in($wt) else {state: "none"} end) as $s
-    | (if $mine then own($me) else others($me) end) as $facts
+    | .facts as $facts
     | place($s | if .state == "unknown" or .state == "paused" then {state: "none"} else . end; ($s | session_waits) + $facts.waits; $facts.theirs; "the agent works") as $place
     | select($place != null)
     | $place + repository(null; $slug)
-      + {kind: (if $mine then "pr" else "review" end), title: (.title | clean), issue: (.closingIssuesReferences.nodes[0] | issue_out),
+      + {kind: (if $mine then "pr" else "review" end), title: .title, issue: (.closingIssuesReferences.nodes[0] | issue_out),
          epics: (.closingIssuesReferences.nodes[0] // {} | epics), prs: [pr_out], notes: $facts.notes, task: null, worktree: $wt, session: ($s | session_out),
          quiet: ($mine and .isDraft and $facts.comments == 0 and ($s.state | IN("working", "starting", "waiting", "failed") | not))}]) as $of_prs
 
@@ -243,7 +268,7 @@ def place($session; $waits; $theirs; $work):
     | . as $s | (if .worktree then $worktrees[.worktree].repo
         else ([$in.repos[].path | select(. as $r | $s.path // "" | within($r))] | max_by(length)) end) as $repo
     | place($s; $s | session_waits; []; "the agent works") + repository($repo; null)
-      + {kind: "session", title: (.title // ($s.path // "" | split("/") | last) | clean), issue: null, epics: [], prs: [], notes: [], task: null,
+      + {kind: "session", title: (.title // ($s.path // "" | split("/") | last)), issue: null, epics: [], prs: [], notes: [], task: null,
          worktree: .worktree, session: session_out}
     | if .repository.path == null and .repository.slug == null then .repository = null else . end]) as $of_sessions
 
@@ -267,15 +292,19 @@ def place($session; $waits; $theirs; $work):
     ([$parts.assigned[] | (.url | slug_of_url) as $slug | {url} + repository(null; $slug) | select(in_scope) | select(.url | low as $u | $started | index([$u]) == null)]) as $left
     | {count: ($left | length),
        url: ("https://github.com/issues?q=is%3Aissue+is%3Aopen+archived%3Afalse+assignee%3A%40me"
-         + (if $in.scope.kind == "all" then "" else ([$left[].repository.slug] | unique | map("+repo%3A" + (. | @uri)) | join("")) end))} end) as $assigned
+         + (if $in.scope.kind == "all" then "" else
+             ([$left[].repository.slug] | if length > 0 then . else [$in.repos[] | select({project, repository: {path, slug: null}} | in_scope) | .slugs[0] // empty] end
+             | unique | map("+repo%3A" + (. | @uri)) | join("")) end))} end) as $assigned
 
 | ($in.sources
     + (if ($unseen | length) > 0 and $me != null then [{name: "GitHub", ok: false, error: "accepted tasks are left out, as GitHub does not show their PRs: \($unseen | join(", "))"}] else [] end)
     + (if ($unseen | length) > 0 and $me == null then [{name: "GitHub", ok: false, error: "accepted tasks are left out, as the state of their PRs is not known: \($unseen | length)"}] else [] end)
-    + [$prs[] | select(.state == "OPEN" and .reviewThreads.totalCount > (nodes_of("reviewThreads") | length)) | {name: "GitHub", ok: false, error: "only the newest threads were read of \(.url)"}]
-    | map({name, ok, error: ((.error // null) | clean), at: (.at // null)})) as $sources
+    + [$prs[] | select(.facts.cuts // [] | length > 0) | {name: "GitHub", ok: false, error: "only the newest \(.facts.cuts | join(" and ")) were read of \(.url)"}]
+    | map({name, ok, error: (.error // null), at: (.at // null)})) as $sources
 | {version: 1, at: $in.now, scope: {kind: $in.scope.kind, project: ($in.scope.project // null), path: ($in.scope.path // null)},
    complete: all($sources[]; .ok), sources: $sources, entries: $entries, drafts: $drafts, assigned: $assigned}
+# Whoever wrote a text, a terminal must not take a part of it for an order
+| walk(if type == "string" then clean else . end)
 
 # ------------------------------------
 # Text
@@ -284,7 +313,12 @@ def place($session; $waits; $theirs; $work):
   def ago: if . == null then "" else (($in.now | fromdateiso8601) - fromdateiso8601) as $s
       | if $s < 60 then "just now" elif $s < 3600 then "\($s / 60 | floor) min" elif $s < 172800 then "\($s / 3600 | floor) h" else "\($s / 86400 | floor) d" end end;
   def paint($c): if $color then "\u001b[\($c)m\(.)\u001b[0m" else . end;
-  def cut($n): if $width > 0 and length > $n then .[:([$n - 1, 1] | max)] + "…" else . end;
+  # Chinese, Japanese and Korean letters and emoji take two columns; in doubt two
+  def columns: if (. >= 4352 and . <= 4447) or (. >= 8986 and . <= 9215) or (. >= 9728 and . <= 10175) or (. >= 11035 and . <= 11093) or (. >= 11904 and . <= 42191)
+      or (. >= 43360 and . <= 43391) or (. >= 44032 and . <= 55203) or (. >= 63744 and . <= 64255) or (. >= 65072 and . <= 65135) or (. >= 65281 and . <= 65376)
+      or (. >= 65504 and . <= 65510) or (. >= 126976 and . <= 262143) then 2 else 1 end;
+  def cut($n): if $width > 0 and length * 2 > $n then explode as $all | [foreach $all[] as $one (0; . + ($one | columns))] as $ends
+      | if $ends[-1] > $n then ($all[:($ends | map(select(. < $n)) | length)] | implode) + "…" else . end else . end;
   def pad($n): . + (" " * ([$n - length, 0] | max) // "");
   def word: {waiting: ["waits", "33"], working: ["works", "34"], paused: ["paused", "90"], unknown: ["unknown", "90"],
       waiting_for_others: ["you wait", "90"], failed: ["failed", "31"], ready: ["ready", "32"]}[.];

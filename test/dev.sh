@@ -172,6 +172,8 @@ case "$1 $2" in
         *commenter:@me*) n=commented ;; *assignee:@me*) n=assigned ;; *) n=named ;;
       esac
       [ ! -e "$GH_DATA/status-slow" ] || sleep 1
+      [ ! -e "$GH_DATA/status-silent" ] || exec sleep 96
+      case "$*" in *endCursor=*) n="$n-${*##*endCursor=}" ;; esac # a page by its cursor
       [ ! -e "$GH_DATA/status-fail-$n" ] || { echo "gh: something went wrong" >&2; exit 1; }
       [ -e "$GH_DATA/status-$n.json" ] || { echo '[{"data": {"viewer": {"login": "jane"}, "found": {"pageInfo": {"hasNextPage": false}, "nodes": []}}}]'; exit; }
       cat "$GH_DATA/status-$n.json"
@@ -2559,6 +2561,12 @@ part_status() {
   ok / status
   case "$OUT" in "All projects"*"Nothing is open"*"GitHub as of just now"*) ;; *) die "nothing open is not said" ;; esac
   is "$(ls -l "$cache" | cut -c 1-10)" "-rw-------" "the rights of the cache"
+  # No repository is known at all: in one, outside of one, and without config.sh
+  mkdir -p "$TMP/empty/.config/dotfiles"
+  for n in "$SOLO" /; do
+    OUT="$(cd "$n" && HOME="$TMP/empty" DEV_LIMIT=5 perl -e 'alarm 30; exec @ARGV' "$REPO/tools/dev" status --all --json 2> /dev/null)" || die "no known repository, in $n"
+    is "$(json '[.complete, (.entries | length), ([.sources[] | select(.ok | not)] | length)] | map(tostring) | join(" ")')" "true 0 0" "no known repository, in $n"
+  done
   pass "nothing is open, and no cache before"
 
   issue jane/tool 1
@@ -2610,7 +2618,55 @@ part_status() {
   # Its lists are asked side by side, so their lines may be mixed
   grep -q 'agents|' "$HOME/claude.log" || die "claude was not asked"
   if tr '|' '\n' < "$HOME/claude.log" | grep -xE -- 'stop|rm|attach|logs|--bg|--resume'; then die "claude was told more than to list its sessions"; fi
+  # Claude may list a process that has ended, and its session as one that works
+  ok "$TOOL" worktree new issue-4
+  mkdir -p "$DEFAULT/ghost"
+  printf '%s' "$wt/issue-4" > "$DEFAULT/ghost/cwd"
+  printf working > "$DEFAULT/ghost/state"
+  (:) & n=$!
+  wait "$n"
+  printf '%s' "$n" > "$DEFAULT/ghost/pid"
+  printf 0 > "$DEFAULT/ghost/since"
+  touch "$DEFAULT/stale"
+  ok "$TOOL" status --json
+  is "$(json '[.entries[] | select(.kind == "session")] | length')" 0 "a session whose process has ended"
+  printf '%s' "$$" > "$DEFAULT/ghost/pid"
+  ok "$TOOL" status --json
+  is "$(json '[.entries[] | select(.kind == "session") | .state] | join(" ")')" working "a session whose process runs"
+  rm -r "$DEFAULT/ghost" "$DEFAULT/stale"
+  ok "$TOOL" worktree rm issue-4
   pass "a session that no longer runs is not shown as working"
+
+  # Accounts: names of folders that begin alike, one that is linked to another, and one that
+  # only the record of a session knows
+  printf '%s\n' 'CLAUDE_ACCOUNT_3_NAME=spar' 'CLAUDE_ACCOUNT_4_NAME=twin' 'CLAUDE_ACCOUNT_5_NAME=' >> "$CONFIG"
+  mkdir -p "$HOME/.claude-spar" "$HOME/.claude-old" "$HOME/claude/.claude-old"
+  ln -s "$HOME/.claude-work" "$HOME/.claude-twin"
+  cp "$TOOL/.git/dev/agent-issue-2" "$TMP/record"
+  awk -v dir="$HOME/.claude-old" 'NR == 4 { $0 = dir } 1' "$TMP/record" > "$TOOL/.git/dev/agent-issue-2"
+  ACCOUNTS='[.sources[] | select(.name | startswith("Claude")) | "\(.name | .[8:-1])\(if .ok then "" else "!" end)"] | sort | join(" ")'
+  ok "$TOOL" status --json
+  is "$(json "$ACCOUNTS")" "default spar spare work ~/.claude-old" "the accounts"
+  # One that fails is asked once, not again for each of its sessions
+  touch "$HOME/claude/.claude-old/broken" "$WORK/broken"
+  : > "$HOME/claude.log"
+  ok "$TOOL" status --json
+  is "$(json "$ACCOUNTS")" "default spar spare work! ~/.claude-old!" "accounts that fail"
+  is "$(tr '|' '\n' < "$HOME/claude.log" | grep -c '^agents$')" 5 "questions to five accounts"
+  rm "$WORK/broken"
+  awk -v dir="$HOME/.claude-twin" 'NR == 4 { $0 = dir } 1' "$TMP/record" > "$TOOL/.git/dev/agent-issue-2"
+  : > "$HOME/claude.log"
+  ok "$TOOL" status --json
+  is "$(json "$ACCOUNTS")" "default spar spare work" "a session under the other name of an account"
+  is "$(tr '|' '\n' < "$HOME/claude.log" | grep -c '^agents$')" 4 "questions to four accounts"
+  rmdir "$HOME/.claude-old"
+  awk -v dir="$HOME/.claude-old" 'NR == 4 { $0 = dir } 1' "$TMP/record" > "$TOOL/.git/dev/agent-issue-2"
+  ok "$TOOL" status --json
+  is "$(json "$ACCOUNTS") $(ls -d "$HOME/.claude-old" 2> /dev/null)" "default spar spare work ~/.claude-old! " "an account whose folder is gone"
+  cp "$TMP/record" "$TOOL/.git/dev/agent-issue-2"
+  rm "$HOME/.claude-twin" && rm -r "$HOME/.claude-spar"
+  sed -i.bak '/ACCOUNT_[345]/d' "$CONFIG"
+  pass "every account is asked once, and named when it fails"
 
   # Each source that fails is named, and the rest stays
   touch "$WORK/broken"
@@ -2628,11 +2684,31 @@ part_status() {
   : > "$tasks/broken.json"
   ok / status --json
   is "$(json .complete)" false "an empty file of a task"
+  # One field that is not as it should be: that file is named, the others are shown
+  for n in '.issue = "5"' '.title = {}' '.pr = 7' '.waiting = [1]' '.branch = 3' '.open = "yes"' '.updated = "yesterday"' '.updated = "2026-13-41T10:00:00Z"' '.started = 5' '.phase = null' '.worktree = 1'; do
+    jq "$n" "$tasks/issue-2.json" > "$tasks/broken.json"
+    ok / status --json
+    is "$(json '[(.sources[] | select(.ok | not) | .name), ([.entries[] | select(.kind == "task")] | length)] | map(tostring) | join(" ")')" "the task broken.json 3" "a task with $n"
+  done
   rm "$tasks/broken.json"
   printf '%s\n' 'PROJECT_3_NAME=lab-b' 'PROJECT_3_DIR="$HOME/lab"' >> "$CONFIG"
   ok / status --json
   is "$(json '[(.sources[] | select(.ok | not) | .name), (.entries[] | select(.issue.number == 3) | .project)] | map(tostring) | join(" ")')" "the repository $TOOL null" "a repository of two projects"
+  ok "$HOME/lab" status --json
+  is "$(json '[.scope.kind, ([.sources[] | select(.ok | not) | .name] | sort | join(",")), ([.entries[] | select(.kind == "task")] | length)] | map(tostring) | join(" ")')" "all the folder $HOME/lab,the repository $TOOL 3" "in a folder of two projects"
   sed -i.bak '/PROJECT_3/d' "$CONFIG"
+  # The time does not grow with the files of old tasks
+  mkdir "$TMP/count"
+  printf '#!/bin/sh\necho >> "%s/jq"\nexec "%s" "$@"\n' "$TMP" "$(command -v jq)" > "$TMP/count/jq"
+  chmod +x "$TMP/count/jq"
+  PATH="$TMP/count:$PATH" ok / status --cached --json
+  n="$(wc -l < "$TMP/jq")"
+  for i in $(seq 100); do sed "s/issue-3\b/old-$i/" "$tasks/issue-3.json" > "$tasks/old-$i.json"; done
+  : > "$TMP/jq"
+  PATH="$TMP/count:$PATH" ok / status --cached --json
+  is "$(wc -l < "$TMP/jq")" "$n" "the calls of jq with 100 files more"
+  is "$(json '[.entries[] | select(.kind == "task")] | length')" 3 "the tasks with 100 files more"
+  rm "$tasks"/old-*.json
   pass "an account, a task file or a repository that fails is named"
 
   # No network: the old answer stays, with its age
@@ -2640,6 +2716,7 @@ part_status() {
   touch "$GH_DATA/fail"
   ok / status
   case "$OUT" in *"PR 31"*"GitHub as of "*" d ago"*"Not complete: GitHub: error connecting"*) ;; *) die "without network the old answer is not shown" ;; esac
+  is "$(ls -A "$TMPDIR")" "" "what a refresh that failed leaves behind"
   ok / status --cached --json
   is "$(json '.sources[] | select(.name == "GitHub") | .at')" "$old" "the age of the old answer"
   rm "$cache"
@@ -2651,6 +2728,14 @@ part_status() {
   is "$(json .complete)" false "a damaged cache"
   ok / status --json
   is "$(json .complete)" true "a damaged cache is replaced"
+  # It has its form, but something in it is not what dev has written
+  for n in '.parts.mine = 5' '.parts.mine[0].author = 5'; do
+    jq "$n" "$cache" > "$TMP/aged" && mv "$TMP/aged" "$cache"
+    ok / status --cached --json
+    is "$(json '[.complete, ([.entries[] | select(.kind == "task")] | length)] | map(tostring) | join(" ")')" "false 2" "a cache with $n"
+    ok / status --json
+    is "$(json '[.complete, ([.entries[] | select(.kind == "task")] | length)] | map(tostring) | join(" ")')" "true 3" "a cache with $n is replaced"
+  done
   # One search fails: its old answer stays, and so does the age
   aged
   touch "$GH_DATA/status-fail-mine"
@@ -2663,6 +2748,14 @@ part_status() {
   jq '.[0].data.found.pageInfo.hasNextPage = true | .[0].data.found.nodes = []' "$TMP/mine" > "$GH_DATA/status-mine.json"
   ok / status --json
   is "$(json '[.complete, ([.entries[].prs[].number] | sort | map(tostring) | join(","))] | map(tostring) | join(" ")')" "false 30,31,41" "a search without its last page"
+  # gh stops at a page with an error: the hit that it leaves out is named, the next page is read
+  jq '.[0].data.found |= (.pageInfo = {hasNextPage: true, endCursor: "c2"} | .nodes[1] = null) | .[0].errors = [{message: "a hit is left out", path: ["found", "nodes", 1]}]' "$TMP/mine" > "$GH_DATA/status-mine.json"
+  found mine-c2 "jane/solo 35 false jane"
+  ok / status --json
+  is "$(json '[.complete, ([.entries[].prs[].number] | sort | map(tostring) | join(",")), (.sources[] | select(.name == "GitHub") | .error)] | map(tostring) | join(" ")')" \
+    "false 30,35,41 some of it was left out (mine): a hit is left out" "a page with a hit that is left out"
+  rm "$GH_DATA/status-mine-c2.json"
+  aged
   cp "$TMP/mine" "$GH_DATA/status-mine.json"
   # An address that is gone says nothing of the others, and is not asked for at each call
   echo '[{"data": {"viewer": {"login": "jane"}, "u0": null}, "errors": [{"type": "NOT_FOUND", "path": ["u0"]}]}]' > "$GH_DATA/status-named.json"
@@ -2677,15 +2770,15 @@ part_status() {
   task 3 accepted https://github.com/jane/tool/pull/77 ""
   found mine "jane/solo 31 false jane"
   # The fifth address: before it come the PR under review and three issues
-  jq -n '[{data: {viewer: {login: "jane"}, u4: {__typename: "PullRequest", url: "https://github.com/jane/tool/pull/77", state: "MERGED"}}}]' > "$GH_DATA/status-named.json"
+  jq -n '[{data: {viewer: {login: "jane"}, u4: {it: {__typename: "PullRequest", url: "https://github.com/jane/tool/pull/77", state: "MERGED"}}}}]' > "$GH_DATA/status-named.json"
   ok / status --json
   [ "$(asked)" -gt "$n" ] || die "a new PR of a task was not asked for"
   is "$(json '[.complete, ([.entries[] | select(.kind == "task") | .issue.number] | sort | map(tostring) | join(","))] | map(tostring) | join(" ")')" "true 1,2" "a task whose PR is merged"
   aged
   : > "$GH_DATA/status-queries"
   ok / status
-  if grep -q 'pull/77' "$GH_DATA/status-queries"; then die "a merged PR was asked for again"; fi
-  grep -q 'tool/issues/1' "$GH_DATA/status-queries" || die "the issue of a task was not asked for"
+  if grep -q 'number: 77)' "$GH_DATA/status-queries"; then die "a merged PR was asked for again"; fi
+  grep -q 'owner: "jane", name: "tool") { it: issueOrPullRequest(number: 1)' "$GH_DATA/status-queries" || die "the issue of a task was not asked for"
 
   # Two at once ask once, and nobody reads half a file
   aged
@@ -2698,13 +2791,63 @@ part_status() {
   is "$(jq .complete "$TMP/first") $(json .complete)" "true true" "two calls at once"
   is "$(asked)" 6 "questions of two calls at once"
   is "$(ls "$(dirname "$cache")")" github.json "what is left next to the cache"
+  rm "$GH_DATA/status-slow"
   pass "a new task, a merged PR, and two calls at once"
+
+  # GitHub is silent: the second call neither waits for long nor asks once more
+  aged
+  touch "$GH_DATA/status-silent"
+  : > "$GH_DATA/status-queries"
+  (cd / && DEV_LIMIT=4 dev status --json > "$TMP/first" 2> /dev/null) &
+  n=$!
+  until [ "$(asked)" = 6 ]; do sleep 0.1; done
+  ok / status --json
+  wait "$n"
+  GITHUB='.sources[] | select(.name == "GitHub") | .error'
+  is "$(jq -r "$GITHUB" "$TMP/first")" "no answer within 4 seconds" "the reason of a call that got no answer"
+  is "$(json "$GITHUB") $(json '.entries | length > 0')" "another dev status has just asked it and got no answer true" "a second call after the first got no answer"
+  is "$(asked)" 6 "questions of two calls to a silent GitHub"
+
+  # Ended in the middle, also while another one waits: at once, and nothing is left
+  # ended <signal> <exit code> <file that shows that it waits> — in $!
+  ended() {
+    local pid
+    (cd / && exec perl -e '$SIG{INT} = "DEFAULT"; exec @ARGV' "$HOME/bin/dev" status > "$TMP/first" 2>&1) &
+    pid=$!
+    until eval "$3"; do sleep 0.1; done
+    [ -z "${4:-}" ] || "$4"
+    SECONDS=0 CODE=0
+    kill "-$1" "$pid"
+    wait "$pid" || CODE=$?
+    is "$CODE" "$2" "the exit code after $1"
+    [ "$SECONDS" -le 3 ] || die "it took $SECONDS seconds to end after $1"
+    OUT="$(cat "$TMP/first")"
+    case "$OUT" in '' | "dev: Asking GitHub") ;; *) die "what it says after $1" ;; esac
+    is "$(ls -A "$TMPDIR")$(ls -A "$(dirname "$cache")")" github.json "what is left after $1"
+    if ps -A -o args= | grep -E '^sleep 9[68]$'; then die "what it has started still runs after $1"; fi
+  }
+  second() {
+    SECONDS=0
+    ok / status --json
+    is "$(json "$GITHUB")" "another dev status still asks it; this is its last answer" "a second call while the first waits"
+    [ "$SECONDS" -le 20 ] || die "the second call took $SECONDS seconds"
+  }
+  : > "$GH_DATA/status-queries"
+  ended INT 130 '[ "$(asked)" = 6 ]' second
+  : > "$GH_DATA/status-queries"
+  ended TERM 143 '[ "$(asked)" = 6 ]'
+  rm "$GH_DATA/status-silent"
+  : > "$HOME/claude.log"
+  touch "$WORK/silent"
+  ended INT 130 'grep -q "^.claude-work|agents" "$HOME/claude.log"'
+  rm "$WORK/silent"
+  pass "a silent GitHub, a second call, and Ctrl-C"
 
   # Nowhere to write: still one answer, with what there is
   aged
   chmod 555 "$(dirname "$cache")"
   ok / status --json
-  is "$(jq -s length <<< "$OUT") $(json .complete)" "1 false" "a cache that cannot be written"
+  is "$(jq -s length <<< "$OUT") $(json .complete) $(json "$GITHUB")" "1 false cannot write to $(dirname "$cache")" "a cache that cannot be written"
   chmod 755 "$(dirname "$cache")"
   pass "a cache that cannot be written"
 

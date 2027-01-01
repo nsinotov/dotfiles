@@ -68,7 +68,8 @@ Usage: dev status [--all] [--cached] [--json]
 What is open, in three groups: what waits for you, what is in progress, and whom you wait
 for. It reads the tasks (~/.local/state/agent-forge/tasks/), the sessions of Claude under
 each account of config.sh, in tmux and in the background, the worktrees and reviews of dev,
-and GitHub. It changes nothing but its own cache of GitHub.
+and GitHub. It starts, stops and changes none of them. It writes its own cache of GitHub and,
+as dev worktree ls does, when dev has last seen a session alive.
 
 The folder is the filter: in a repository or one of its worktrees that repository, in the
 folder of a project (PROJECT_<N>_DIR, the deepest one) the project, elsewhere everything. PRs
@@ -79,14 +80,18 @@ of repositories that no project has are only under everything.
 
 GitHub is asked again when its answer is older than five minutes, or does not know a new
 task; that takes about five seconds. The age of its answer is shown. A source that fails is
-named at the end ("Not complete"), and the rest is shown all the same, with exit code 0.
+named at the end ("Not complete"), and the rest is shown all the same, with exit code 0. While
+another dev status asks GitHub, this one waits for its answer, ten seconds at most, and then
+shows the last one.
 
 Waits for you: a task in its interview, direction or result, with a question, or whose agent
 does not work; an agent that asks; on your PRs a person's comment, requested changes, failed
 CI, a conflict, an approval, nobody asked to review; PRs of others where your review is asked
-for, or somebody answered your comment. A comment waits until you reply, react to it (a
-thumbs-up is enough) or its thread is resolved; an answer to you also until you review or
-comment. Comments of bots do not count. In progress: an agent that works, whatever its task
+for, or somebody answered your comment. A comment on your PR waits until you reply, react to it
+(a thumbs-up is enough) or anybody resolves its thread. An answer to you on a PR of others waits
+until you reply, react, review, or resolve the thread yourself: that its author resolved it does
+not count. A PR of others that you have approved is done until your review is asked for again.
+Comments of bots do not count. In progress: an agent that works, whatever its task
 says, and one that you have paused. An accepted task stays until its PR is merged or closed.
 Your drafts without a task are a number for each repository, unless a person's comment waits.
 Assigned issues without a task or a PR of yours are a number too; the list behind the link
