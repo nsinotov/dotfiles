@@ -11,7 +11,8 @@
 # ~/claude/<account folder>/<id>/ has a file for each thing known of a session. Switches
 # are files in the account folder:
 #   off        background sessions are switched off
-#   silent     the list never comes
+#   silent     the list never comes: it sleeps 98 seconds, and the fraction in this file, by which a
+#              test can tell it from that of another part
 #   broken     the list ends with an error
 #   fails      nothing starts in the background
 #   untrusted  the folder is not trusted
@@ -62,7 +63,7 @@ said() {
 case "$1" in
   --version) echo "2.1.358 (Claude Code)" && exit ;;
   agents)
-    [ ! -e "$dir/silent" ] || sleep 98
+    [ ! -e "$dir/silent" ] || sleep "98$(cat "$dir/silent")"
     [ ! -e "$dir/broken" ] || { echo "Cannot reach the service" >&2; exit 1; }
     # In one process, as dev asks often
     perl -MTime::HiRes=time -e '

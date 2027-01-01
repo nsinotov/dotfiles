@@ -174,7 +174,12 @@ case "$1 $2" in
       [ ! -e "$GH_DATA/status-slow" ] || sleep 1
       [ ! -e "$GH_DATA/status-silent" ] || exec sleep 96
       [ ! -e "$GH_DATA/status-ended" ] || kill -TERM $$
-      case "$*" in *endCursor=*) n="$n-${*##*endCursor=}" ;; esac # a page by its cursor
+      # A page by its cursor. Not ${*##...}, which bash, the sh of macOS, applies to each word by itself
+      all="$*"
+      case "$all" in *endCursor=*)
+        n="$n-${all##*endCursor=}"
+        [ -e "$GH_DATA/status-$n.json" ] || { echo "gh: the test has no page $n" >&2; exit 1; } ;;
+      esac
       [ ! -e "$GH_DATA/status-fail-$n" ] || { echo "gh: something went wrong" >&2; exit 1; }
       [ -e "$GH_DATA/status-$n.json" ] || { echo '[{"data": {"viewer": {"login": "jane"}, "found": {"pageInfo": {"hasNextPage": false}, "nodes": []}}}]'; exit; }
       cat "$GH_DATA/status-$n.json"
@@ -2876,25 +2881,34 @@ part_status() {
   rm "$GH_DATA/status-ended"
   touch "$GH_DATA/status-silent"
   # Ended in the middle, also while another one waits: at once, and nothing is left
-  # ended <signal> <exit code> <test that it waits> [<command> [-]] — with - as the terminal does
-  # it: the signal reaches all that is in its group
+  # sleeping <seconds> — how many stand-ins of this part sleep so long. The other parts run beside
+  # it and have silent ones too, so no other part may have one that sleeps as long
+  sleeping() { ps -A -o args= | grep -cxF "sleep $1" || :; }
+  # ended <signal> <exit code> <seconds> <n> [<command> [-]] — when n stand-ins sleep so long;
+  # with - as the terminal does it: the signal reaches all that is in its group
   ended() {
-    local pid
+    local pid i left
     (cd / && exec perl -e 'setpgrp; $SIG{INT} = "DEFAULT"; exec @ARGV' "$HOME/bin/dev" status > "$TMP/first" 2>&1) &
     pid=$!
-    until eval "$3"; do sleep 0.1; done
-    [ -z "${4:-}" ] || "$4"
+    for i in $(seq 300); do [ "$(sleeping "$3")" != "$4" ] || break; sleep 0.1; done
+    is "$(sleeping "$3")" "$4" "what sleeps before $1"
+    [ -z "${5:-}" ] || "$5"
     SECONDS=0 CODE=0
     n="$(cksum "$cache")"
-    kill "-$1" -- "${5:-}$pid"
+    kill "-$1" -- "${6:-}$pid"
     wait "$pid" || CODE=$?
     is "$CODE" "$2" "the exit code after $1"
     [ "$SECONDS" -le 3 ] || die "it took $SECONDS seconds to end after $1"
     OUT="$(cat "$TMP/first")"
     case "$OUT" in '' | "dev: Asking GitHub") ;; *) die "what it says after $1" ;; esac
     is "$(ls -A "$TMPDIR")$(ls -A "$(dirname "$cache")")" github.json "what is left after $1"
-    if ps -A -o args= | grep -E '^sleep 9[68]$'; then die "what it has started still runs after $1"; fi
-    if ps -A -o pgid= | grep -qx " *$pid"; then die "a part of it still runs after $1"; fi
+    # A signal to the whole group may end dev before the last of the others, but none stays
+    for i in $(seq 30); do
+      left="$(sleeping "$3") $(ps -A -o pgid= | grep -cx " *$pid" || :)"
+      [ "$left" != "0 0" ] || break
+      sleep 0.1
+    done
+    is "$left" "0 0" "what still sleeps and what is left of its group after $1"
     is "$(cksum "$cache")" "$n" "the cache after $1"
   }
   second() {
@@ -2903,18 +2917,19 @@ part_status() {
     is "$(json "$GITHUB")" "another dev status still asks it; this is its last answer" "a second call while the first waits"
     [ "$SECONDS" -le 20 ] || die "the second call took $SECONDS seconds"
   }
-  : > "$GH_DATA/status-queries"
-  ended INT 130 '[ "$(asked)" = 6 ]' second
-  : > "$GH_DATA/status-queries"
-  ended TERM 143 '[ "$(asked)" = 6 ]'
-  for n in "INT 130" "HUP 129"; do
-    : > "$GH_DATA/status-queries"
-    ended "${n% *}" "${n#* }" '[ "$(asked)" = 6 ]' "" -
-  done
+  ended INT 130 96 6 second
+  ended TERM 143 96 6
+  ended INT 130 96 6 "" -
+  ended HUP 129 96 6 "" -
+  # The same when a question runs before the perl of dev_limit, which ends it, goes on after its
+  # fork, as on a machine with much to do: a signal that comes then counts too
+  mkdir "$TMP/late"
+  echo 'package Late; *CORE::GLOBAL::fork = sub { my $pid = CORE::fork(); select(undef, undef, undef, 0.7) if $pid; $pid }; 1;' > "$TMP/late/Late.pm"
+  PERL5OPT="-I$TMP/late -MLate" ended INT 130 96 6
+  PERL5OPT="-I$TMP/late -MLate" ended HUP 129 96 6 "" -
   rm "$GH_DATA/status-silent"
-  : > "$HOME/claude.log"
-  touch "$WORK/silent"
-  ended INT 130 'grep -q "^.claude-work|agents" "$HOME/claude.log"'
+  echo .5 > "$WORK/silent"
+  DEV_LIMIT=20 ended INT 130 98.5 1
   rm "$WORK/silent"
   pass "a silent GitHub, a second call, and Ctrl-C"
 

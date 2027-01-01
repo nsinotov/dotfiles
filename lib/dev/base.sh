@@ -195,7 +195,9 @@ dev_lock() {
 # nobody is there to end one that gets no answer, so after the time it is ended, with
 # what it started: perl puts it in a session of its own, without a terminal it could take
 # or wait for, and signals that group only while the command is its child. Status 124 when
-# the time was over, whatever the command made of the signal. DEV_LIMIT sets other seconds
+# the time was over, whatever the command made of the signal. DEV_LIMIT sets other seconds.
+# A signal counts from before the command is there: perl holds them back and takes them only
+# while it waits (sigsuspend), as one that ended perl alone would leave the command running
 dev_limit() {
   local seconds="${DEV_LIMIT:-$1}"
   shift
@@ -203,11 +205,12 @@ dev_limit() {
     "$@"
     return
   fi
-  PERL_BADLANG=0 perl -MPOSIX=setsid -e '
-    my ($limit, $late) = (shift, 0);
+  PERL_BADLANG=0 perl -MPOSIX=:signal_h,:sys_wait_h,setsid -e '
+    my ($limit, $late, $got, $before) = (shift, 0, 0, POSIX::SigSet->new);
+    sigprocmask(SIG_BLOCK, POSIX::SigSet->new(SIGTERM, SIGINT, SIGHUP, SIGALRM, SIGCHLD), $before);
     my $pid = fork;
     defined $pid or exit 1;
-    if (!$pid) { setsid; exec { $ARGV[0] } @ARGV; exit 127 }
+    if (!$pid) { setsid; sigprocmask(SIG_SETMASK, $before); exec { $ARGV[0] } @ARGV; exit 127 }
     $SIG{ALRM} = sub {
       print STDERR "dev: no answer within $limit seconds: ", substr("@ARGV", 0, 200), "\n" if !$late;
       kill($late++ ? "KILL" : "TERM", -$pid);
@@ -215,7 +218,9 @@ dev_limit() {
     };
     # Its group is there a moment after it
     $SIG{$_} = sub { kill("TERM", -$pid) || kill("TERM", $pid) } for qw(TERM INT HUP);
+    $SIG{CHLD} = sub {}; # only to end the wait
     alarm $limit;
-    while ((my $got = waitpid($pid, 0)) != $pid) { exit 1 if $got < 0 && $! != 4 } # 4: a signal came
+    sigsuspend(POSIX::SigSet->new) while !($got = waitpid($pid, WNOHANG));
+    exit 1 if $got < 0;
     exit($late || $? & 127 ? 124 : $? >> 8)' "$seconds" "$@"
 }

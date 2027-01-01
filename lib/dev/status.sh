@@ -23,7 +23,8 @@ status_start() {
 # status_stop <exit code> — after Ctrl-C and the like: end what still runs, which gives the
 # lock back, and leave; dev_end removes the files. It waits two seconds at most. All are
 # stopped before any is ended, as else one could start another that is not seen. What
-# dev_limit has started is in another group, and ended by it
+# dev_limit has started is in another group, and ended by it, also when a signal to the whole
+# group has ended the parents of dev_limit, so that it is not found here
 status_stop() {
   local pids="" found tries=0
   trap '' INT TERM HUP
