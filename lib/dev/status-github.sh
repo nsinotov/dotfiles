@@ -69,8 +69,12 @@ status_pages() {
     status_gh "$(cat "$file.q")" "$cursor" > "$file.page" 2> "$file.said"
     code=$?
     cat "$file.page" >> "$file.pages"
-    # What dev_limit says of it holds the query
-    [ "$code" != 124 ] || echo "no answer within ${DEV_LIMIT:-30} seconds" > "$file.said"
+    if [ "$code" = 124 ]; then
+      # Without a word of dev_limit it was not the time: a Ctrl-C at the terminal has reached it.
+      # What dev_limit says holds the query
+      grep -q '^dev: no answer within' "$file.said" || : > "$STATUS_ASK/ended"
+      echo "no answer within ${DEV_LIMIT:-30} seconds" > "$file.said"
+    fi
     [ "$code" = 0 ] || [ -s "$file.err" ] || grep -v '^[[:space:]]*$' "$file.said" | head -n 1 | cut -c 1-200 > "$file.err"
     # gh goes no further after a page with an error, though it may be about a single hit
     next=""
@@ -171,7 +175,7 @@ status_lock() {
 status_refresh() {
   local wanted="$1" part light full searches="mine asked reviewed commented assigned named" comments="" count=0 line from=$SECONDS
   STATUS_ASK="$STATUS_DIR/ask" STATUS_NEW=""
-  trap 'exit 1' INT TERM HUP # else bash 3.2 tells of each part that was ended
+  trap 'exit 1' TERM HUP # else bash 3.2 tells of each part that was ended
   mkdir -p "$STATUS_ASK"
   DEV_COMMON="${STATUS_CACHE%/*/*}"
   mkdir -p "${STATUS_CACHE%/*}" 2> /dev/null
@@ -208,6 +212,8 @@ status_refresh() {
     status_pages "$part" &
   done <<< "$(for part in $searches; do cat "$STATUS_ASK/$part.out"; done | status_comments)"
   wait
+  # That is no failure of GitHub to be noted
+  [ ! -e "$STATUS_ASK/ended" ] || status_no "the question was ended by a signal"
   for part in $searches $comments; do
     [ -e "$STATUS_ASK/$part.ids" ] || echo null > "$STATUS_ASK/$part.ids"
     jq -c --arg part "$part" --rawfile error "$STATUS_ASK/$part.err" --slurpfile ids "$STATUS_ASK/$part.ids" \

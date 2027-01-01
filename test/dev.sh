@@ -173,6 +173,7 @@ case "$1 $2" in
       esac
       [ ! -e "$GH_DATA/status-slow" ] || sleep 1
       [ ! -e "$GH_DATA/status-silent" ] || exec sleep 96
+      [ ! -e "$GH_DATA/status-ended" ] || kill -TERM $$
       case "$*" in *endCursor=*) n="$n-${*##*endCursor=}" ;; esac # a page by its cursor
       [ ! -e "$GH_DATA/status-fail-$n" ] || { echo "gh: something went wrong" >&2; exit 1; }
       [ -e "$GH_DATA/status-$n.json" ] || { echo '[{"data": {"viewer": {"login": "jane"}, "found": {"pageInfo": {"hasNextPage": false}, "nodes": []}}}]'; exit; }
@@ -2866,16 +2867,26 @@ part_status() {
   is "$(asked)" 6 "questions of two calls to a silent GitHub"
 
   aged
+  # A question that a signal has ended, as a Ctrl-C does before dev ends itself, is not noted
+  rm "$GH_DATA/status-silent"
+  touch "$GH_DATA/status-ended"
+  n="$(cksum "$cache")"
+  ok / status --json
+  is "$(json "$GITHUB") $(cksum "$cache")" "the question was ended by a signal $n" "a question that was ended"
+  rm "$GH_DATA/status-ended"
+  touch "$GH_DATA/status-silent"
   # Ended in the middle, also while another one waits: at once, and nothing is left
-  # ended <signal> <exit code> <file that shows that it waits> — in $!
+  # ended <signal> <exit code> <test that it waits> [<command> [-]] — with - as the terminal does
+  # it: the signal reaches all that is in its group
   ended() {
     local pid
-    (cd / && exec perl -e '$SIG{INT} = "DEFAULT"; exec @ARGV' "$HOME/bin/dev" status > "$TMP/first" 2>&1) &
+    (cd / && exec perl -e 'setpgrp; $SIG{INT} = "DEFAULT"; exec @ARGV' "$HOME/bin/dev" status > "$TMP/first" 2>&1) &
     pid=$!
     until eval "$3"; do sleep 0.1; done
     [ -z "${4:-}" ] || "$4"
     SECONDS=0 CODE=0
-    kill "-$1" "$pid"
+    n="$(cksum "$cache")"
+    kill "-$1" -- "${5:-}$pid"
     wait "$pid" || CODE=$?
     is "$CODE" "$2" "the exit code after $1"
     [ "$SECONDS" -le 3 ] || die "it took $SECONDS seconds to end after $1"
@@ -2883,6 +2894,8 @@ part_status() {
     case "$OUT" in '' | "dev: Asking GitHub") ;; *) die "what it says after $1" ;; esac
     is "$(ls -A "$TMPDIR")$(ls -A "$(dirname "$cache")")" github.json "what is left after $1"
     if ps -A -o args= | grep -E '^sleep 9[68]$'; then die "what it has started still runs after $1"; fi
+    if ps -A -o pgid= | grep -qx " *$pid"; then die "a part of it still runs after $1"; fi
+    is "$(cksum "$cache")" "$n" "the cache after $1"
   }
   second() {
     SECONDS=0
@@ -2894,6 +2907,10 @@ part_status() {
   ended INT 130 '[ "$(asked)" = 6 ]' second
   : > "$GH_DATA/status-queries"
   ended TERM 143 '[ "$(asked)" = 6 ]'
+  for n in "INT 130" "HUP 129"; do
+    : > "$GH_DATA/status-queries"
+    ended "${n% *}" "${n#* }" '[ "$(asked)" = 6 ]' "" -
+  done
   rm "$GH_DATA/status-silent"
   : > "$HOME/claude.log"
   touch "$WORK/silent"

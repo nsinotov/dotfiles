@@ -11,29 +11,40 @@ STATUS_TASKS="${XDG_STATE_HOME:-$HOME/.local/state}/agent-forge/tasks"
 status_source() { jq -cn --arg name "$1" --arg error "${2:-}" '{name: $name, ok: ($error == ""), error: (if $error == "" then null else $error end)}'; }
 
 # ----
-# status_start <command> — run it beside the others. Each is a group of processes of its own
-# (set -m), so that status_stop ends all of it and nothing else. What may take long runs so,
-# also when it is alone: a signal interrupts a wait, but not a command in the foreground
+# status_start <command> — run it beside the others. What may take long runs so, also when it is
+# alone: a signal interrupts a wait, but not a command in the foreground. Not with job control
+# (set -m), which would give each a group of its own: bash sets that in the parent and in the
+# child at once, and macOS then tells one of them now and then that it may not. So a Ctrl-C at
+# the terminal reaches what it runs too, not only dev
 status_start() {
-  set -m
   (DEV_ERROR="" && "$@") < /dev/null &
-  set +m
 }
 
 # status_stop <exit code> — after Ctrl-C and the like: end what still runs, which gives the
-# lock back, and leave; dev_end removes the files. It waits two seconds at most
+# lock back, and leave; dev_end removes the files. It waits two seconds at most. All are
+# stopped before any is ended, as else one could start another that is not seen. What
+# dev_limit has started is in another group, and ended by it
 status_stop() {
-  local pid pids left tries=0
+  local pids="" found tries=0
   trap '' INT TERM HUP
-  pids="$(jobs -rp)"
-  for pid in $pids; do kill -TERM -- "-$pid" 2> /dev/null; done
-  while [ "$tries" -lt 20 ]; do
-    left=false
-    for pid in $pids; do ! kill -0 -- "-$pid" 2> /dev/null || left=true; done
-    [ "$left" = true ] || break
-    sleep 0.1
-    tries=$((tries + 1))
+  found="$(jobs -rp)" # not through a pipe, in which bash 5 knows of no jobs
+  found="${found//$'\n'/ }"
+  while [ -n "$found" ]; do
+    pids="$pids $found"
+    kill -STOP $found 2> /dev/null
+    found="$(ps -A -o pid=,ppid=,pgid= | awk -v known="$pids" '
+      BEGIN { n = split(known, one, " "); for (i = 1; i <= n; i++) ours[one[i]] = 1 }
+      { parent[$1] = $2; group[$1] = $3 }
+      END { for (pid in parent) if (!(pid in ours) && (parent[pid] in ours) && group[pid] == group[parent[pid]]) print pid }' | xargs)"
   done
+  if [ -n "$pids" ]; then
+    kill -TERM $pids 2> /dev/null
+    kill -CONT $pids 2> /dev/null
+    while [ "$tries" -lt 20 ] && kill -0 $pids 2> /dev/null; do
+      sleep 0.1
+      tries=$((tries + 1))
+    done
+  fi
   exit "$1"
 }
 
