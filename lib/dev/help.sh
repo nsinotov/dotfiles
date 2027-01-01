@@ -19,6 +19,7 @@ branch, its agent, and a tmux session or a background session of Claude Code. No
 needed; projects in config.sh add settings.
 
 Commands:
+  status [--all]                     What waits for you, what goes on, and whom you wait for
   task <issue|own PR>                Start its agent in a worktree of its own, or open it again
   review <PR|issue>...               The same to review PRs of others; nothing of them is run
   open <number|branch>               Show the conversation of a task or review
@@ -58,6 +59,63 @@ tmux session. dev wt is short for dev worktree. dev task and dev review make the
 themselves.
 
 More: dev help worktree new, dev help worktree ls, dev help worktree rm
+HELP
+      ;;
+    status)
+      cat << 'HELP'
+Usage: dev status [--all] [--cached] [--json]
+
+What is open, in three groups: what waits for you, what is in progress, and whom you wait
+for. It reads the tasks (~/.local/state/agent-forge/tasks/), the sessions of Claude under
+each account of config.sh, in tmux and in the background, the worktrees and reviews of dev,
+and GitHub. It changes nothing but its own cache of GitHub.
+
+The folder is the filter: in a repository or one of its worktrees that repository, in the
+folder of a project (PROJECT_<N>_DIR, the deepest one) the project, elsewhere everything. PRs
+of repositories that no project has are only under everything.
+
+  --all     Everything, whatever the folder
+  --cached  Never ask GitHub: show what was read last
+
+GitHub is asked again when its answer is older than five minutes, or does not know a new
+task; that takes about five seconds. The age of its answer is shown. A source that fails is
+named at the end ("Not complete"), and the rest is shown all the same, with exit code 0.
+
+Waits for you: a task in its interview, direction or result, with a question, or whose agent
+does not work; an agent that asks; on your PRs a person's comment, requested changes, failed
+CI, a conflict, an approval, nobody asked to review; PRs of others where your review is asked
+for, or somebody answered your comment. A comment waits until you reply, react to it (a
+thumbs-up is enough) or its thread is resolved; an answer to you also until you review or
+comment. Comments of bots do not count. In progress: an agent that works, whatever its task
+says, and one that you have paused. An accepted task stays until its PR is merged or closed.
+Your drafts without a task are a number for each repository, unless a person's comment waits.
+Assigned issues without a task or a PR of yours are a number too; the list behind the link
+has those with one as well. An epic is the parent issue on GitHub, not one named in a text.
+
+The question of an agent is shown only at a terminal, never by --json or in a pipe. Colours
+only at a terminal, without NO_COLOR.
+
+JSON: {version: 1, at, complete, scope, sources, entries, drafts, assigned}
+  complete  false when a source failed or was not read to its end
+  scope     {kind (all|project|repository), project, path}
+  sources   [{name, ok, error, at (of GitHub's answer)}]
+  entries   [{group (waits_for_you|in_progress|you_wait_for), kind (task|review|pr|session),
+            state (waiting|working|paused|unknown|waiting_for_others|failed|ready), title, since,
+            reasons: [{code, text, since}] (the first one decides), notes: [text], project,
+            repository: {slug, path}, epics: [{number, title, url}] (the outermost first),
+            issue: {number, title, url}, prs: [{number, title, url, draft, state}],
+            task: {phase, accepted, updated}, worktree, session: {state, id, account, kind}}]
+  drafts    [{project, repository, count, url}]
+  assigned  {count, url}, null when GitHub was never read
+What is not known or does not exist is null. The version changes when a field goes or gets
+another meaning; new fields and codes may come without that. Codes of reasons: question, phase,
+agent_asks, agent_idle, agent_failed, agent_works, paused, unknown, never_accepted, no_pr,
+changes_requested, comment, ci_failed, conflict, approved, ready, draft, ask_review, ask_again,
+review, ci (your PR); review_requested, answer, author, review_idle (PRs of others).
+
+Examples:
+  dev status
+  dev status --all --json
 HELP
       ;;
     task)
