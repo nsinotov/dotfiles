@@ -169,7 +169,7 @@ case "$1 $2" in
       printf '%s\n' "$*" >> "$GH_DATA/status-queries"
       case "$*" in
         *"is:pr author:@me"*) n=mine ;; *review-requested:@me*) n=asked ;; *reviewed-by:@me*) n=reviewed ;;
-        *commenter:@me*) n=commented ;; *assignee:@me*) n=assigned ;; *) n=named ;;
+        *commenter:@me*) n=commented ;; *assignee:@me*) n=assigned ;; *"nodes(ids:"*) n=comments ;; *) n=named ;;
       esac
       [ ! -e "$GH_DATA/status-slow" ] || sleep 1
       [ ! -e "$GH_DATA/status-silent" ] || exec sleep 96
@@ -2555,7 +2555,7 @@ part_status() {
   }
   asked() { grep -c '^api graphql' "$GH_DATA/status-queries" 2> /dev/null || :; }
   # aged — the cache as if it had been read long ago
-  aged() { jq -c --arg at "$old" '.at = $at' "$cache" > "$TMP/aged" && mv "$TMP/aged" "$cache"; }
+  aged() { jq -c --arg at "$old" '.at = $at | .tried = $at' "$cache" > "$TMP/aged" && mv "$TMP/aged" "$cache"; }
   LIST='[.entries[] | "\(.group | .[:2]):\(.issue.number // .prs[0].number // .title):\(.state)"] | sort | join(" ")'
 
   ok / status
@@ -2712,17 +2712,36 @@ part_status() {
   rm "$tasks"/old-*.json
   pass "an account, a task file or a repository that fails is named"
 
+  # A file whose path has letters of more than a byte
+  mv "$tasks/issue-2.json" "$tasks/größe-漢.json"
+  ok / status --json
+  is "$(json '[.complete, ([.entries[] | select(.kind == "task")] | length)] | map(tostring) | join(" ")')" "true 3" "a task file with other letters in its name"
+  mv "$tasks/größe-漢.json" "$tasks/issue-2.json"
+  (export XDG_STATE_HOME="$HOME/Zustände 漢" && mkdir -p "$XDG_STATE_HOME/agent-forge" && cp -R "$tasks" "$XDG_STATE_HOME/agent-forge/" && ok / status --json &&
+    is "$(json '[.complete, ([.entries[] | select(.kind == "task")] | length)] | map(tostring) | join(" ")')" "true 3" "a state folder with other letters") || exit 1
+  pass "task files with any letters in their path"
+
   # No network: the old answer stays, with its age
   aged
   touch "$GH_DATA/fail"
   ok / status
   case "$OUT" in *"PR 31"*"GitHub as of "*" d ago"*"Not complete: GitHub: error connecting"*) ;; *) die "without network the old answer is not shown" ;; esac
   is "$(ls -A "$TMPDIR")" "" "what a refresh that failed leaves behind"
+  # The next call does not ask again at once, and still says all of it
+  n="$(wc -l < "$GH_DATA/calls")"
+  ok / status
+  case "$OUT" in *"PR 31"*"GitHub as of "*" d ago"*"Not complete: GitHub: error connecting"*"it is asked again after 60 seconds"*) ;; *) die "a call after one that failed does not say so" ;; esac
+  case "$ERR" in *"Asking GitHub"*) die "it says that it asks GitHub again at once" ;; esac
+  is "$(wc -l < "$GH_DATA/calls")" "$n" "questions at once after one that failed"
   ok / status --cached --json
   is "$(json '.sources[] | select(.name == "GitHub") | .at')" "$old" "the age of the old answer"
   rm "$cache"
   ok / status --json
   is "$(json '[.complete, .assigned, (.entries[] | select(.issue.number == 1) | .kind)] | map(tostring) | join(" ")')" "false null task" "no network and no cache"
+  n="$(wc -l < "$GH_DATA/calls")"
+  ok / status
+  case "$OUT" in *"GitHub was never read"*"Not complete: GitHub: error connecting"*) ;; *) die "a second call without network and cache" ;; esac
+  is "$(wc -l < "$GH_DATA/calls") $(ls -l "$cache" | cut -c 1-10)" "$n -rw-------" "questions again without a cache"
   rm "$GH_DATA/fail"
   echo '{"version": 1, "at"' > "$cache"
   ok / status --cached --json
@@ -2743,15 +2762,22 @@ part_status() {
   found asked "acme/core 41 false bob"
   ok / status --json
   is "$(json '[.complete, (.sources[] | select(.name == "GitHub") | .at), ([.entries[].prs[].number] | sort | map(tostring) | join(","))] | map(tostring) | join(" ")')" "false $old 30,31,41" "a search that fails"
+  n="$(asked)"
+  ok / status --json
+  is "$(json '[.complete, (.sources[] | select(.name == "GitHub") | .at, .error)] | map(tostring) | join(" ")')" \
+    "false $old not everything was answered (mine): gh: something went wrong; it is asked again after 60 seconds" "a second call after a search that fails"
+  is "$(asked)" "$n" "questions at once after a search that fails"
   rm "$GH_DATA/status-fail-mine"
   # A page that is missing is no whole answer either
   cp "$GH_DATA/status-mine.json" "$TMP/mine"
   jq '.[0].data.found.pageInfo.hasNextPage = true | .[0].data.found.nodes = []' "$TMP/mine" > "$GH_DATA/status-mine.json"
+  aged
   ok / status --json
   is "$(json '[.complete, ([.entries[].prs[].number] | sort | map(tostring) | join(","))] | map(tostring) | join(" ")')" "false 30,31,41" "a search without its last page"
   # gh stops at a page with an error: the hit that it leaves out is named, the next page is read
   jq '.[0].data.found |= (.pageInfo = {hasNextPage: true, endCursor: "c2"} | .nodes[1] = null) | .[0].errors = [{message: "a hit is left out", path: ["found", "nodes", 1]}]' "$TMP/mine" > "$GH_DATA/status-mine.json"
   found mine-c2 "jane/solo 35 false jane"
+  aged
   ok / status --json
   is "$(json '[.complete, ([.entries[].prs[].number] | sort | map(tostring) | join(",")), (.sources[] | select(.name == "GitHub") | .error)] | map(tostring) | join(" ")')" \
     "false 30,35,41 some of it was left out (mine): a hit is left out" "a page with a hit that is left out"
@@ -2765,6 +2791,36 @@ part_status() {
   n="$(asked)"
   ok / status --json
   is "$(asked)" "$n" "questions after an address that is gone"
+  # The comments of a thread are asked for in a second round, by its id
+  jq '.[0].data.found.nodes[1].reviewThreads = {totalCount: 1, nodes: [{id: "T_1", isResolved: false}]}' "$TMP/mine" > "$GH_DATA/status-mine.json"
+  echo '[{"data": {"viewer": {"login": "jane"}, "n0": [{"comments": {"totalCount": 1, "nodes": [{"createdAt": "2026-01-02T10:00:00Z", "author": {"login": "bob"}}]}}]}}]' > "$GH_DATA/status-comments.json"
+  REASON='[.complete, (.entries[] | select(any(.prs[]; .number == 31)) | .reasons[0].code)] | map(tostring) | join(" ")'
+  aged
+  ok / status --json
+  is "$(json "$REASON")" "true comment" "a comment in a thread"
+  grep -qF 'n0: nodes(ids: ["T_1"])' "$GH_DATA/status-queries" || die "the thread was not asked for by its id"
+  aged
+  touch "$GH_DATA/status-fail-comments"
+  ok / status --json
+  is "$(json "$REASON")" "false comment" "a comment in a thread when the second round fails"
+  rm "$GH_DATA/status-fail-comments" "$GH_DATA/status-comments.json"
+  aged
+  cp "$TMP/mine" "$GH_DATA/status-mine.json"
+  # The PR of a branch, whose repository is written with capitals, when GitHub fails twice
+  sed 's/"issue": 1/"issue": 0/' "$tasks/issue-1.json" > "$TMP/task" && mv "$tasks/issue-1.json" "$TMP/issue-1" && mv "$TMP/task" "$tasks/issue-1.json"
+  jq -n '[{data: {viewer: {login: "jane"}, b0: {pullRequests: {totalCount: 1, nodes: [{__typename: "PullRequest", number: 78, title: "by its branch", url: "https://github.com/Jane/Tool/pull/78", state: "OPEN", author: {login: "jane"}}]}}}}]' > "$GH_DATA/status-named.json"
+  # Of issue-1 and issue-2, both without a PR, the first
+  ok / status --json
+  is "$(json '.entries[] | select(any(.prs[]; .number == 78)) | .kind')" task "the PR of a branch"
+  for n in 1 2; do
+    aged
+    touch "$GH_DATA/status-fail-named"
+    ok / status --json
+    is "$(json '[.complete, (.entries[] | select(any(.prs[]; .number == 78)) | .kind)] | map(tostring) | join(" ")')" "false task" "the PR of a branch after failure $n"
+  done
+  rm "$GH_DATA/status-fail-named" "$GH_DATA/status-named.json"
+  mv "$TMP/issue-1" "$tasks/issue-1.json"
+  aged
   pass "without GitHub, or with a part of it, the old answer stays and is named"
 
   # A new task is asked for though the cache is fresh; what was merged is asked once
@@ -2805,10 +2861,11 @@ part_status() {
   ok / status --json
   wait "$n"
   GITHUB='.sources[] | select(.name == "GitHub") | .error'
-  is "$(jq -r "$GITHUB" "$TMP/first")" "no answer within 4 seconds" "the reason of a call that got no answer"
-  is "$(json "$GITHUB") $(json '.entries | length > 0')" "another dev status has just asked it and got no answer true" "a second call after the first got no answer"
+  is "$(jq -r "$GITHUB" "$TMP/first")" "no answer within 4 seconds; it is asked again after 60 seconds" "the reason of a call that got no answer"
+  is "$(json "$GITHUB") $(json '.entries | length > 0')" "no answer within 4 seconds; it is asked again after 60 seconds true" "a second call after the first got no answer"
   is "$(asked)" 6 "questions of two calls to a silent GitHub"
 
+  aged
   # Ended in the middle, also while another one waits: at once, and nothing is left
   # ended <signal> <exit code> <file that shows that it waits> — in $!
   ended() {

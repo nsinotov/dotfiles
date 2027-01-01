@@ -2,25 +2,32 @@
 # Sourced by tools/dev — the only place that asks GitHub for dev status
 #
 # All readers share one file, $STATUS_CACHE, which is replaced in one step:
-#   {version, login, at, error, parts: {mine, asked, reviewed, commented, assigned, named, branches}}
-# mine to assigned are searches over all repositories of the user. named holds the PRs and
-# issues of tasks and reviews by the address that was asked for, in lower case, as the remotes
-# of a checkout give it; what it leads to may have another one, as of a renamed repository.
-# branches holds the address of the PR of a task that does not name one. null means that GitHub
-# was asked and has none. Titles, states, names and times are asked for, never the text of an
-# issue, a PR or a comment. How an answer and the old cache become the new one, also when a
-# part is missing, is in lib/dev/status-merge.jq.
+#   {version, login, at, tried, error, parts: {mine, asked, reviewed, commented, assigned, named, branches}}
+# at is the time from which all of it is, null when GitHub has never answered. tried is when it was
+# asked last: later than at when it did not answer, or a part of it stayed as it was. mine to
+# assigned are searches over all repositories of the user. named holds the PRs and issues of tasks
+# and reviews by the address that was asked for; what it leads to may have another one, as of a
+# renamed repository. branches holds the address of the PR of a task that does not name one, which
+# is in named too. Both hold addresses in lower case, as the remotes of a checkout give them; only
+# a url is as GitHub writes it. null means that GitHub was asked and has none. Titles, states,
+# names and times are asked for, never the text of an issue, a PR or a comment. How an answer and
+# the old cache become the new one, also when a part is missing, is in lib/dev/status-merge.jq.
+#
+# GitHub counts what a question may find, not what it finds: a list inside each thread of each PR
+# of a page of 50 costs 50 points, though there are ten threads. So the searches ask for no list
+# in a thread or a review, and a second question asks for those by their ids, 100 for a point.
 
 STATUS_CACHE="${XDG_STATE_HOME:-$HOME/.local/state}/dotfiles/dev/github.json"
-STATUS_CACHE_VERSION=2
+STATUS_CACHE_VERSION=3
 STATUS_FRESH=300 # seconds until GitHub is asked again
+STATUS_PAUSE=60 # seconds without a question after one that was not answered, or not as a whole
 STATUS_PATIENCE=10 # seconds to wait for another dev that asks; it mostly needs five
 
 # For jq: sound($version) — whether this is a cache of this version whose parts have their form.
 # Any other fault in it is found when the rules fail (dev_cmd_status)
 # shellcheck disable=SC2016  # variables of jq
-STATUS_SOUND='def sound($version): type == "object" and .version == $version
-    and (.at | type == "string" and (try (fromdateiso8601 | true) catch false))
+STATUS_SOUND='def sound($version): def time: type == "string" and (try (fromdateiso8601 | true) catch false);
+    type == "object" and .version == $version and (.at | . == null or time) and (.tried | time)
     and all(.parts["mine", "asked", "reviewed", "commented", "assigned"]; . == null or type == "array") and all(.parts["named", "branches"]; type == "object");'
 
 STATUS_ISSUE='fragment issue on Issue { __typename number title url state
@@ -33,13 +40,13 @@ STATUS_LIGHT='fragment light on PullRequest { __typename number title url state 
 STATUS_FULL='fragment full on PullRequest { ...light mergeable mergeStateStatus reviewDecision
   reviewRequests(first: 20) { nodes { requestedReviewer { __typename ... on User { login } ... on Bot { login } ... on Team { slug } } } }
   latestOpinionatedReviews(first: 20) { nodes { state submittedAt author { login __typename } } }
-  reviews(last: 100) { totalCount nodes { state submittedAt author { login __typename } reactionGroups { viewerHasReacted }
-    comments(first: 1) { totalCount nodes { replyTo { id } } } } }
+  reviews(last: 100) { totalCount nodes { id state submittedAt author { login __typename } reactionGroups { viewerHasReacted } } }
   comments(last: 100) { totalCount nodes { createdAt author { login __typename } reactionGroups { viewerHasReacted } } }
-  reviewThreads(last: 100) { totalCount nodes { isResolved resolvedBy { login }
-    comments(last: 20) { totalCount nodes { createdAt author { login __typename } reactionGroups { viewerHasReacted } } } } }
+  reviewThreads(last: 100) { totalCount nodes { id isResolved resolvedBy { login } } }
   commits(last: 1) { nodes { commit { committedDate statusCheckRollup { state contexts(first: 50) { nodes { __typename
     ... on CheckRun { conclusion completedAt } ... on StatusContext { state createdAt } } } } } } } }'
+STATUS_COMMENTS='fragment some on Node { ... on PullRequestReview { comments(first: 1) { totalCount nodes { replyTo { id } } } }
+  ... on PullRequestReviewThread { comments(last: 20) { totalCount nodes { createdAt author { login __typename } reactionGroups { viewerHasReacted } } } } }'
 
 # ----
 # status_gh <query> [<cursor>] — one question to GitHub, its pages from the cursor on as a list
@@ -109,31 +116,47 @@ status_named() {
     | if length == 0 then empty else "query { viewer { login } \(join(" ")) } \($fragments)" end' <<< "$1"
 }
 
+# status_comments — what the rules need of the comments in threads and reviews of the open PRs that
+# were found, as a line for each question: {ids, query}. That are the threads which are not
+# resolved, and those of others which somebody else has resolved; and the reviews that only
+# comment, which speak for themselves only when they have no comment on a line. GitHub takes 100
+# ids in a list, and answers 500 in two to three seconds
+status_comments() {
+  jq -s -c --arg fragment "$STATUS_COMMENTS" '
+    ([.[] | arrays | .[].data.viewer.login? | select(. != null)] | first) as $me
+    | [.. | objects | select(.__typename == "PullRequest" and .state == "OPEN") | (.author.login == $me) as $mine
+        | (.reviews.nodes[]? | select(.state == "COMMENTED")), (.reviewThreads.nodes[]? | select(.isResolved != true or ($mine or .resolvedBy.login == $me | not))) | .id]
+    | unique | range(0; length; 500) as $i | .[$i:$i + 500]
+    | [range(0; length; 100) as $i | .[$i:$i + 100]]
+    | {ids: .,
+      query: "query { viewer { login } \(to_entries | map("n\(.key): nodes(ids: \(.value)) { ...some }") | join(" ")) } \($fragment)"}'
+}
+
 # ----
 # status_stale <wanted> — whether GitHub has to be asked: there is no sound cache, it is too
-# old or from the future, or a task has come whose PR or issue it does not know
+# old or from the future, or a task has come whose PR or issue it does not know. Not when it was
+# asked a moment ago and did not answer all of it
 status_stale() {
   [ -s "$STATUS_CACHE" ] || return 0
-  [ "$(jq -r --argjson wanted "$1" --argjson version "$STATUS_CACHE_VERSION" --argjson fresh "$STATUS_FRESH" "$STATUS_SOUND"'
-    sound($version) and (now - (.at | fromdateiso8601) | . >= -60 and . < $fresh)
+  [ "$(jq -r --argjson wanted "$1" --argjson version "$STATUS_CACHE_VERSION" --argjson fresh "$STATUS_FRESH" --argjson pause "$STATUS_PAUSE" "$STATUS_SOUND"'
+    sound($version) and ((.tried != .at and (now - (.tried | fromdateiso8601) | . >= 0 and . < $pause))
+      or .at != null and (now - (.at | fromdateiso8601) | . >= -60 and . < $fresh)
       and (.parts.named as $named | all($wanted.urls[]; . as $u | $named | has($u)))
-      and (.parts.branches as $branches | all($wanted.branches[].key; . as $k | $branches | has($k)))
+      and (.parts.branches as $branches | all($wanted.branches[].key; . as $k | $branches | has($k))))
     ' "$STATUS_CACHE" 2> /dev/null)" != true ]
 }
 
 # status_lock — take the lock of the cache. Another dev that has it asks GitHub: this one waits
-# for its answer, but not for long, as there may be none. WAITED tells whether it had to.
-# Status 1 when the other one is still at it
+# for its answer, but not for long, as there may be none. Status 1 when the other one is still at it
 status_lock() {
   local lock me holder tries=0
-  WAITED=false
   lock="$(dev_state lock github)"
   me="$(dev_process $$)" || status_no "ps does not show this process, so no lock can be taken"
   while ! ln -s "$me" "$lock" 2> /dev/null; do
     holder="$(readlink "$lock")"
     # dev_lock takes over that of a dead process
     if [ -n "$holder" ] && [ "$holder" != "$(dev_process "${holder%%.*}")" ]; then dev_lock github && return; fi
-    WAITED=true tries=$((tries + 1))
+    tries=$((tries + 1))
     [ "$tries" -le $((STATUS_PATIENCE * 5)) ] || return 1
     sleep 0.2
   done
@@ -143,24 +166,19 @@ status_lock() {
 # ----
 # status_refresh <wanted> — ask GitHub and replace the cache, one dev at a time. It runs in the
 # background (status_start), and ends with its lock and files given back whatever ends it.
-# Status 1 when the cache is as it was, with the reason in the file STATUS_DIR/reason
+# What GitHub did not answer is noted in the cache. Status 1 when that is as it was, with the
+# reason in the file STATUS_DIR/reason
 status_refresh() {
-  local wanted="$1" part before light full
+  local wanted="$1" part light full searches="mine asked reviewed commented assigned named" comments="" count=0 line from=$SECONDS
   STATUS_ASK="$STATUS_DIR/ask" STATUS_NEW=""
   trap 'exit 1' INT TERM HUP # else bash 3.2 tells of each part that was ended
   mkdir -p "$STATUS_ASK"
   DEV_COMMON="${STATUS_CACHE%/*/*}"
   mkdir -p "${STATUS_CACHE%/*}" 2> /dev/null
   [ -w "${STATUS_CACHE%/*}" ] || status_no "cannot write to ${STATUS_CACHE%/*}"
-  before="$(cksum "$STATUS_CACHE" 2> /dev/null)"
   status_lock || status_no "another dev status still asks it; this is its last answer"
   trap 'dev_unlock; rm -f ${STATUS_NEW:+"$STATUS_NEW"}' EXIT
   status_stale "$wanted" || exit 0
-  if [ "$WAITED" = true ]; then
-    # To ask a GitHub that does not answer once more would only take that long again
-    [ "$before" != "$(cksum "$STATUS_CACHE" 2> /dev/null)" ] || status_no "another dev status has just asked it and got no answer"
-    [ -z "$(jq -r '.error // empty' "$STATUS_CACHE" 2> /dev/null)" ] || exit 0
-  fi
   command -v gh > /dev/null 2>&1 || status_no "gh is not on the PATH"
   jq -c --argjson version "$STATUS_CACHE_VERSION" "$STATUS_SOUND"' select(sound($version))' "$STATUS_CACHE" > "$STATUS_ASK/old" 2> /dev/null || : > "$STATUS_ASK/old"
   light="$STATUS_ISSUE $STATUS_LIGHT" full="$STATUS_ISSUE $STATUS_LIGHT $STATUS_FULL"
@@ -170,7 +188,7 @@ status_refresh() {
   status_search full "$full" "is:pr commenter:@me -author:@me" > "$STATUS_ASK/commented.q"
   status_search some 'fragment some on Issue { number url }' "is:issue assignee:@me" > "$STATUS_ASK/assigned.q"
   status_named "$wanted" > "$STATUS_ASK/named.q"
-  for part in mine asked reviewed commented assigned named; do
+  for part in $searches; do
     if [ -s "$STATUS_ASK/$part.q" ]; then
       status_pages "$part" &
     else # false: there was nothing to ask
@@ -179,16 +197,26 @@ status_refresh() {
     fi
   done
   wait
-  for part in mine asked reviewed commented assigned named; do
-    jq -c --arg part "$part" --rawfile error "$STATUS_ASK/$part.err" '{key: $part, value: {pages: ., error: ($error | rtrimstr("\n"))}}' "$STATUS_ASK/$part.out"
+  # Thirty seconds for both rounds, but five at least for this one
+  DEV_LIMIT="${DEV_LIMIT:-$((SECONDS - from > 25 ? 5 : 30 - SECONDS + from))}"
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue # there are none
+    part="comments$((count += 1))"
+    comments="$comments $part"
+    jq -r .query <<< "$line" > "$STATUS_ASK/$part.q"
+    jq -c .ids <<< "$line" > "$STATUS_ASK/$part.ids"
+    status_pages "$part" &
+  done <<< "$(for part in $searches; do cat "$STATUS_ASK/$part.out"; done | status_comments)"
+  wait
+  for part in $searches $comments; do
+    [ -e "$STATUS_ASK/$part.ids" ] || echo null > "$STATUS_ASK/$part.ids"
+    jq -c --arg part "$part" --rawfile error "$STATUS_ASK/$part.err" --slurpfile ids "$STATUS_ASK/$part.ids" \
+      '{key: $part, value: {pages: ., error: ($error | rtrimstr("\n")), ids: $ids[0]}}' "$STATUS_ASK/$part.out"
   done > "$STATUS_ASK/answers"
   STATUS_NEW="$(mktemp "${STATUS_CACHE%/*}/new-XXXXXX" 2> /dev/null)" || status_no "cannot write to ${STATUS_CACHE%/*}"
   jq -s -c --argjson version "$STATUS_CACHE_VERSION" --argjson wanted "$wanted" --slurpfile old "$STATUS_ASK/old" \
     'from_entries | {version: $version, now: (now | floor | todateiso8601), wanted: $wanted, old: $old[0], answers: .}' "$STATUS_ASK/answers" |
     jq -c -f "$DEV_ROOT/lib/dev/status-merge.jq" > "$STATUS_NEW" && [ -s "$STATUS_NEW" ] || status_no "its answer could not be read"
-  # A text instead of a cache is the reason why there is none
-  part="$(jq -r 'strings' "$STATUS_NEW")"
-  [ -z "$part" ] || status_no "$part"
   mv -f "$STATUS_NEW" "$STATUS_CACHE" || status_no "cannot write to ${STATUS_CACHE%/*}" # mktemp has made it readable only by the user
 }
 status_no() {

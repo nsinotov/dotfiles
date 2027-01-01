@@ -157,7 +157,8 @@ status_tasks() {
   printf '%s\n' "$@" | status_files | jq -R -c '
     def maybe($kind): . == null or type == $kind;
     def time: . == null or (type == "string" and test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$") and (try (fromdateiso8601 | true) catch false));
-    (index("\t")) as $i | .[:$i] as $file | (try (.[$i + 1:] | fromjson) catch null) as $task
+    # Never by a position: index counts bytes in some versions of jq, and a slice characters
+    split("\t") as [$file] | (try (split("\t")[1:] | join("\t") | fromjson) catch null) as $task
     | if ($task | type) == "object" and ($task | .version == 1 and all(.worktree, .repo, .phase; type == "string")
         and all(.branch, .title, .pr, .waiting; maybe("string")) and (.issue | maybe("number")) and (.open | type) == "boolean" and all(.started, .updated; time))
       then $task else {bad: $file} end' > "$STATUS_DIR/files"
@@ -238,8 +239,8 @@ status_collect() {
 }
 
 # ----
-# status_ask — refresh the cache of GitHub when it has to be. STATUS_ERROR is the reason why
-# its answer is the old one
+# status_ask — refresh the cache of GitHub when it has to be. STATUS_ERROR is the reason why it
+# could not be asked; what it did not answer is in the cache
 status_ask() {
   local wanted
   STATUS_ERROR=""
@@ -256,9 +257,11 @@ status_list() {
   # A copy, as another dev may replace it; one that is damaged or of another version is none
   jq -c --argjson version "$STATUS_CACHE_VERSION" "$STATUS_SOUND"' select(sound($version))' "$STATUS_CACHE" > "$STATUS_DIR/github" 2> /dev/null || : > "$STATUS_DIR/github"
   [ -z "$STATUS_BROKEN" ] && [ -s "$STATUS_DIR/github" ] || echo null > "$STATUS_DIR/github"
-  jq --slurpfile github "$STATUS_DIR/github" --arg error "${STATUS_BROKEN:-$STATUS_ERROR}" '
-    $github[0] as $gh | .github = $gh
-    | .sources += [{name: "GitHub", at: $gh.at} + ($error | if . == "" then ($gh.error // (if $gh == null then "it was never asked" else null end)) else . end | {ok: (. == null), error: .})]' "$STATUS_DIR/input" |
+  # One without a time holds only the reason why there was no answer yet
+  jq --slurpfile github "$STATUS_DIR/github" --arg error "${STATUS_BROKEN:-$STATUS_ERROR}" --arg pause "$STATUS_PAUSE" '
+    $github[0] as $gh | .github = (if $gh.at then $gh else null end)
+    | .sources += [{name: "GitHub", at: $gh.at} + ((if $error != "" then $error elif $gh == null then "it was never asked"
+        elif $gh.error and $gh.tried != $gh.at then "\($gh.error); it is asked again after \($pause) seconds" else $gh.error end) | {ok: (. == null), error: .})]' "$STATUS_DIR/input" |
     jq -r --arg format "$1" --argjson tty "$2" --argjson color "$3" --argjson width "$4" -f "$DEV_ROOT/lib/dev/status.jq" > "$STATUS_DIR/list"
 }
 

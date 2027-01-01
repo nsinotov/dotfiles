@@ -2,9 +2,9 @@
 # ===========================================
 # dev-status.sh — checks of the rules of `dev status` (lib/dev/status.jq, status-merge.jq)
 # ===========================================
-# Recorded data goes through the rules; nothing else runs, no process is ended and no
-# network is used, so this may run anywhere. Needs jq. What collects the data is checked
-# by the part status of test/dev.sh.
+# Recorded data goes through the rules and through those functions that only read files; no
+# process is ended and no network is used, so this may run anywhere. Needs jq. What collects
+# the data is checked by the part status of test/dev.sh.
 #
 #   test/dev-status.sh
 
@@ -20,6 +20,9 @@ die() {
   printf '\033[1;31m✗ %s\033[0m\n%s\n' "$1" "$(head -n 4 <<< "${OUT:-}")" >&2
   exit 1
 }
+
+TMP="$(mktemp -d)"
+trap 'rm -r "$TMP"' EXIT
 
 # Shorter names for what a case changes in the recorded data
 HELPERS='
@@ -48,10 +51,10 @@ rules() {
   OUT="$(jq "$HELPERS $1" "$BASE" | jq -r --arg format "${2:-json}" --argjson tty "${3:-false}" --argjson color "${4:-false}" --argjson width "${5:-0}" \
     -f "$REPO/lib/dev/status.jq")" || die "the rules failed with: $1"
 }
-# is <what> <jq filter> <expected>
+# is <what> <jq filter> <expected> [<argument of jq>...]
 is() {
   local got
-  got="$(jq -cr "$2" <<< "$OUT")" || die "$1: no JSON"
+  got="$(jq -cr "${@:4}" "$2" <<< "$OUT")" || die "$1: no JSON"
   [ "$got" = "$3" ] || die "$1: got '$got' instead of '$3'"
 }
 # The entry that has a number: <group> <state> <codes of the reasons>
@@ -301,6 +304,8 @@ case "$OUT" in *"Nothing is open"*) ;; *) die "nothing open" ;; esac
 pass "a source that failed is named"
 
 NASTY='.github.parts.named[].title = "a\u001b[31mb\u0007c\u009bd\u202ee"'
+rules "${NASTY/= \"/= \"Übergrößen 漢 }"
+is "control characters after other letters" '.entries[0].title' "Übergrößen 漢 a [31mb c d e"
 rules "$NASTY"
 is "control characters in JSON" '.entries[0].title' "a [31mb c d e"
 rules '.tasks[0] |= (.phase = "in\u001b[31mterview" | .waiting = "waits") | .repos[0].project = "ac\u0007me" | .tasks[0].title = null'
@@ -324,19 +329,35 @@ MERGE='
     closingIssuesReferences: {nodes: [issue(1)]}};
   def found($nodes): {data: {viewer: {login: "jane"}, found: {pageInfo: {hasNextPage: false}, nodes: $nodes}}};
   def named($data): .answers.named.pages = [{data: ({viewer: {login: "jane"}} + $data)}];
-  def fails($part): .answers[$part] = {pages: null, error: "no answer"};
+  def fails($part): .answers[$part] += {pages: null, error: "no answer"};
   def address($n): "https://github.com/acme/core/pull/\($n)";
   def branch: .wanted.branches = [{key: "acme/core b", branch: "b", started: "2027-03-01T00:00:00Z"}];
 '
 MERGE="def issue(\$n): {__typename: \"Issue\", number: \$n, url: \"https://github.com/Acme/Core/issues/\(\$n)\", parent: {number: 7}}; $MERGE"
-# merged <change of the input> <filter> <expected> — an old cache with the PRs 1 and 2, and an answer with 2 and 3
-merged() {
-  OUT="$(jq -n "$MERGE"' {version: 2, now: "2027-03-10T12:00:00Z", wanted: {urls: [address(5), address(6)], branches: []},
-      old: {version: 2, login: "jane", at: "2027-03-10T11:00:00Z", error: null, parts: {mine: [pr(1), pr(2)], asked: [], reviewed: [], commented: [], assigned: [],
-        named: {(address(5)): pr(5), (address(6)): pr(6)}, branches: {"acme/core b": address(9)}}},
+MERGE="$MERGE"'
+  def input($old; $time): {version: 3, now: "2027-03-10T\($time):00Z", wanted: {urls: [address(5), address(6)], branches: []}, old: $old,
       answers: (reduce ("asked", "reviewed", "commented", "assigned") as $part ({}; .[$part] = {pages: [found([])], error: ""}) + {mine: {pages: [found([pr(2), pr(3)])], error: ""}})}
-    | named({u0: {it: pr(5)}, u1: {it: pr(6)}}) | '"$1" | jq -f "$REPO/lib/dev/status-merge.jq")" || die "the merge failed with: $1"
+    | named({u0: {it: pr(5)}, u1: {it: pr(6)}});
+  # threads and reviews as a search has them, and what is asked of them by their ids, of two each time
+  def thread($id): {id: $id, isResolved: false, resolvedBy: null};
+  def review($id; $state): {id: $id, state: $state, author: {login: "bob"}};
+  def says($who): {comments: {totalCount: 1, nodes: [{createdAt: "2027-03-10T10:00:00Z", author: {login: $who}}]}};
+  def talks: .answers.mine.pages = [found([pr(2) | .reviewThreads.nodes = [thread("t1"), thread("t2"), thread("t3")] | .reviews.nodes = [review("r1"; "COMMENTED"), review("r2"; "APPROVED")]])];
+  def comments($part; $ids; $data; $errors): .answers[$part] = {error: "", ids: $ids, pages: [{data: ({viewer: {login: "jane"}} + $data), errors: $errors}]};
+  def told($who): talks | comments("comments1"; [["r1", "t1"], ["t2"]]; {n0: [says($who), says($who)], n1: [says($who)]}; null) | comments("comments2"; [["t3"]]; {n0: [says($who)]}; null);
+'
+# The old cache is what the merge has made of an answer with the PRs 1 and 2, and 9 for a branch
+OLD="$(jq -n "$MERGE"' input(null; "11:00") | told("old") | .answers.mine.pages[0].data.found.nodes |= [pr(1), .[]] | branch
+  | .answers.named.pages[0].data.b0 = {pullRequests: {totalCount: 1, nodes: [pr(9)]}}' | jq -c -f "$REPO/lib/dev/status-merge.jq")" || die "no old cache"
+# merged <change of the input> <filter> <expected> — that cache, and an answer with 2 and 3
+merged() {
+  OUT="$(jq -n --argjson old "$OLD" "$MERGE input(\$old; \"12:00\") | $1" | jq -f "$REPO/lib/dev/status-merge.jq")" || die "the merge failed with: $1"
   is "$1" "$2" "$3"
+}
+# then_merged — the same with what the last one has made
+then_merged() {
+  local OLD="$OUT"
+  merged "$@"
 }
 SHORT='[(.at | .[11:13]), (.error == null), (.parts.mine | map(.number) | join(",")), (.parts.named | map_values(.state // "none") | [.[]] | join(","))] | map(tostring) | join(" ")'
 merged '.' "$SHORT" "12 true 2,3 OPEN,OPEN"
@@ -345,7 +366,15 @@ merged 'fails("mine")' "$SHORT" "11 false 1,2 OPEN,OPEN"
 merged '.answers.mine.pages[0].data.found.pageInfo.hasNextPage = true' "$SHORT" "11 false 1,2 OPEN,OPEN"
 merged '.old = null | .answers.mine.pages[0].data.found.pageInfo.hasNextPage = true' "$SHORT" "12 false 2,3 OPEN,OPEN"
 merged 'fails("named")' "$SHORT" "11 false 2,3 OPEN,OPEN"
-merged 'reduce (.answers | keys[]) as $part (.; fails($part))' . "no answer"
+# Without any answer all of it stays; then, and when a part has failed, the two times differ
+ALL_FAIL='reduce (.answers | keys[]) as $part (.; fails($part))'
+merged "$ALL_FAIL" "$SHORT" "11 false 1,2 OPEN,OPEN,OPEN"
+is "the times when nothing came" '[.tried[11:13], .error, .login] | join(" ")' "12 no answer jane"
+is "the parts when nothing came" '.parts == $old.parts' true --argjson old "$OLD"
+merged ".old = null | $ALL_FAIL" . '{"version":3,"login":null,"at":null,"tried":"2027-03-10T12:00:00Z","error":"no answer","parts":{"named":{},"branches":{}}}'
+then_merged '.' "$SHORT" "12 true 2,3 OPEN,OPEN"
+merged 'fails("mine")' '[.at, .tried] | map(.[11:13]) | join(" ")' "11 12"
+merged '.' '.at == .tried' true
 # One hit that GitHub leaves out takes only itself away, and is named
 NULL_HIT='.answers.mine.pages = [(found([pr(2), null]) | .errors = [{message: "left out", path: ["found", "nodes", 1]}]), found([pr(4)])]'
 merged "$NULL_HIT" "$SHORT" "12 false 2,4 OPEN,OPEN"
@@ -369,6 +398,31 @@ merged '.old.parts.named[address(5)].state = "MERGED" | named({u1: {it: pr(6)}})
 merged '.wanted.urls = [] | .answers.named.pages = false' "$SHORT" "12 true 2,3 "
 pass "a part of an answer: what came is taken, what is missing stays and is named"
 
+# What threads and reviews say is asked for by their ids, in a second round
+SAID='[(.at | .[11:13]), (.error == null), (.parts.mine[] | select(.number == 2) | [.reviews.nodes[], .reviewThreads.nodes[]] | map(.comments.nodes[0].author.login // "none") | join(","))] | map(tostring) | join(" ")'
+merged 'told("new")' "$SAID" "12 true new,none,new,new,new"
+# A search that asks for neither gets neither: else it would hide them in the rules
+is "a hit without threads" '.parts.named[] | has("reviews") or has("reviewThreads")' "false
+false"
+merged 'told("new") | fails("comments1")' "$SAID" "11 false old,none,old,old,new"
+is "the name of the second round" .error "not everything was answered (comments): no answer"
+merged 'told("new") | fails("comments1") | fails("comments2")' "$SAID" "11 false old,none,old,old,old"
+# One that is left out, by its place in the list, by its list, and without a place; one that is gone
+left_out() { merged "told(\"new\") | .answers.comments1.pages[0] |= (.data.n0 = $1 | .errors = [{message: \"left out\"} + $2])" "$SAID" "$3"; }
+left_out '[says("new"), null]' '{path: ["n0", 1]}' "12 false new,none,old,new,new"
+left_out null '{path: ["n0"]}' "12 false old,none,old,new,new"
+left_out null '{}' "12 false old,none,old,new,new"
+is "the reason of a thread that is left out" .error "some of it was left out (comments): left out"
+left_out '[says("new"), null]' '{path: ["n0", 1], type: "NOT_FOUND"}' "12 true new,none,none,new,new"
+left_out '[null, says("new")]' '{path: ["n0", 0, "comments"], type: "FORBIDDEN"}' "12 false old,none,new,new,new"
+# No old answer: nothing is made up
+merged '.old = null | told("new") | fails("comments1")' "$SAID" "12 false none,none,none,none,new"
+# The rules find in it what they need
+merged 'told("bob") | .answers.mine.pages[0].data.found.nodes[0].reviewThreads.nodes |= .[1:2]' .error null
+rules ".github = $(jq -c . <<< "$OUT")"
+is "a comment in a thread" "$ENTRY entry(2)" "$WAITS comment"
+pass "the comments of threads come by their ids, or stay as they were"
+
 # of_branch <PRs of the branch> <number of the one that is taken>
 of_branch() { merged "branch | named({u0: {it: pr(5)}, u1: {it: pr(6)}, b0: {pullRequests: {totalCount: ($1 | length), nodes: $1}}})" '.parts.branches["acme/core b"] // "none" | split("/") | last' "$2"; }
 of_branch '[pr(8)]' 8
@@ -381,9 +435,75 @@ of_branch '[pr(8) | .state = "MERGED" | .mergedAt = "2027-03-02T00:00:00Z"]' 8
 of_branch '[pr(8) | .state = "CLOSED" | .closedAt = "2027-02-01T00:00:00Z"]' none
 of_branch '[(pr(8) | .state = "CLOSED" | .closedAt = "2027-03-02T00:00:00Z"), pr(7)]' 7
 is "found by the address of a task" '.parts.named | has("https://github.com/acme/core/pull/7")' true
+FOUND='(.parts.branches["acme/core b"] // "") as $at | "\($at) \(.parts.named[$at].number)"'
+# Found with the letters of GitHub, kept with those of a checkout: so it is found again
+merged 'branch | named({u0: {it: pr(5)}, u1: {it: pr(6)}, b0: {pullRequests: {totalCount: 1, nodes: [pr(9)]}}})' "$FOUND" "https://github.com/acme/core/pull/9 9"
+then_merged 'branch | fails("named")' "$FOUND" "https://github.com/acme/core/pull/9 9"
+then_merged "$ALL_FAIL | branch" "$FOUND" "https://github.com/acme/core/pull/9 9"
+then_merged 'branch | named({u0: {it: pr(5)}, u1: {it: pr(6)}, b0: null}) | .answers.named.pages[0].errors = [{path: ["b0"]}]' "$FOUND" "https://github.com/acme/core/pull/9 9"
+then_merged 'branch | named({u0: {it: pr(5)}, u1: {it: pr(6)}, b0: {pullRequests: {totalCount: 0, nodes: []}}})' "$FOUND" " null"
 merged 'branch | named({u0: {it: pr(5)}, u1: {it: pr(6)}, b0: {pullRequests: {totalCount: 6, nodes: [pr(8) | .isCrossRepository = true | .author.login = "eve"]}}})' '.error' "too many PRs have the branch acme/core b, so the one of the task may not be found"
-merged 'branch | .old.parts.named[address(9)] = pr(9) | named({u0: {it: pr(5)}, u1: {it: pr(6)}, b0: null}) | .answers.named.pages[0].errors = [{path: ["b0"]}]' '.parts.branches["acme/core b"] | split("/") | last' 9
 pass "the PR of a branch is not that of a stranger, nor one from before the task"
+
+# ------------------------------------
+# What is asked, and when
+# ------------------------------------
+# github <command of lib/dev/status-github.sh>... — in OUT
+github() {
+  OUT="$("$BASH" -uc 'source "$1/lib/dev/status-github.sh"; STATUS_CACHE="$2/github.json"; shift 2; "$@"' - "$REPO" "$TMP" "$@")"
+}
+# ids <change of a PR> <ids that are asked for>
+ids() {
+  github status_comments <<< "$(jq -n "$MERGE"' false, null, [found([pr(1) | .reviewThreads.nodes = [thread("t1"), (thread("t2") | .isResolved = true | .resolvedBy.login = "bob"), (thread("t3") | .isResolved = true | .resolvedBy.login = "jane")]
+    | .reviews.nodes = [review("r1"; "COMMENTED"), review("r2"; "APPROVED")] | '"$1"'])]')"
+  is "asked of a PR with $1" '.ids | map(join(",")) | join(" ")' "$2"
+}
+ids . "r1,t1"
+ids '.author.login = "bob"' "r1,t1,t2"
+ids '.state = "MERGED"' ""
+ids '.reviewThreads.nodes = [range(100; 701) | thread("t\(.)")] | .reviews.nodes = []' "$(
+  seq 100 599 | sed 's/^/t/' | xargs -n 100 | tr ' \n' ', ' | sed 's/ $//'
+)
+$(seq 600 699 | sed 's/^/t/' | xargs | tr ' ' ',') t700"
+github status_comments <<< "$(jq -n "$MERGE"' [found([pr(1) | .reviewThreads.nodes = [thread("t1")]])]')"
+is "the question" '.query | contains("n0: nodes(ids: [\"t1\"])")' true
+
+# stale <change of the cache> <whether GitHub is asked> [<PR of a task>] — a cache that was read just now
+stale() {
+  jq -n "$MERGE"' def ago($s): now - $s | floor | todateiso8601; {version: 3, login: "jane", at: ago(0), error: null, parts: {named: {(address(5)): null}, branches: {}}} | .tried = .at | '"$1" > "$TMP/github.json"
+  github status_stale "{\"urls\": [\"https://github.com/acme/core/pull/${3:-5}\"], \"branches\": []}" && OUT=true || OUT=false
+  [ "$OUT" = "$2" ] || die "asked is $OUT, not $2, with the cache $1"
+}
+stale . false
+stale . true 6
+stale '.version = 2' true
+stale '.at = ago(299) | .tried = .at' false
+stale '.at = ago(301) | .tried = .at' true
+stale '.at = ago(-3600) | .tried = .at' true
+# It did not answer, or not all of it: a pause, also for a new task; then it is asked again
+stale '.at = ago(900) | .tried = ago(50)' false
+stale '.at = ago(900) | .tried = ago(50)' false 6
+stale '.at = ago(900) | .tried = ago(61)' true
+stale '.at = ago(900) | .tried = ago(-3600)' true
+stale '.at = null | .tried = ago(50)' false
+stale '.at = null | .tried = ago(61)' true
+stale '.at = ago(100) | .tried = ago(61)' false
+pass "GitHub is asked for what the rules need, and not again at once when it did not answer"
+
+# ------------------------------------
+# The files of tasks, with letters that are more than a byte
+# ------------------------------------
+mkdir -p "$TMP/Zustände 漢/agent-forge/tasks" "$TMP/Größe/.task"
+echo '{"questions": [{"answered": null}]}' > "$TMP/Größe/.task/task.json"
+jq --tab --arg at "$TMP/Größe" '.tasks[0] | .worktree = $at | .title = "Übergröße"' "$BASE" > "$TMP/Zustände 漢/agent-forge/tasks/größe-漢.json"
+echo '{' > "$TMP/Zustände 漢/agent-forge/tasks/schön.json"
+mkdir "$TMP/collected"
+XDG_STATE_HOME="$TMP/Zustände 漢" STATUS_DIR="$TMP/collected" "$BASH" -uc 'source "$1/lib/dev/status.sh"; status_tasks' - "$REPO" || die "the files of tasks cannot be read"
+OUT="$(cat "$TMP/collected/tasks")"
+is "a task file with such a path" '[.title, .exists, .questions] | map(tostring) | join(" ")' "Übergröße true 1"
+OUT="$(cat "$TMP/collected/tasks.source")"
+is "a damaged file with such a name" .name "the task schön.json"
+pass "a task file is read whatever letters its path has"
 
 # ------------------------------------
 # What a checkout has of a project, without a path

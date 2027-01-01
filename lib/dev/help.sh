@@ -80,9 +80,10 @@ of repositories that no project has are only under everything.
 
 GitHub is asked again when its answer is older than five minutes, or does not know a new
 task; that takes about five seconds. The age of its answer is shown. A source that fails is
-named at the end ("Not complete"), and the rest is shown all the same, with exit code 0. While
-another dev status asks GitHub, this one waits for its answer, ten seconds at most, and then
-shows the last one.
+named at the end ("Not complete"), and the rest is shown all the same, with exit code 0. When
+GitHub did not answer, or not all of it, the next minute shows its last answer without asking.
+While another dev status asks GitHub, this one waits for its answer, ten seconds at most, and
+then shows the last one.
 
 Waits for you: a task in its interview, direction or result, with a question, or whose agent
 does not work; an agent that asks; on your PRs a person's comment, requested changes, failed
