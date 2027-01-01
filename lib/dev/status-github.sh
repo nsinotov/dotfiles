@@ -94,6 +94,7 @@ status_stale() {
 # Status 1 with the reason on stdout when nothing of GitHub could be had or written
 status_refresh() (
   local wanted="$1" dir part pid pids=() full light error tmp
+  DEV_ERROR="" # what stops dev_lock is a source that failed, not the result of the call
   DEV_COMMON="${STATUS_CACHE%/*/*}"
   mkdir -p "${STATUS_CACHE%/*}" && dev_lock github 2> /dev/null || { echo "cannot write to ${STATUS_CACHE%/*}"; exit 1; }
   status_stale "$wanted" || exit 0
@@ -119,8 +120,9 @@ status_refresh() (
   for part in mine asked reviewed commented assigned named; do
     [ -s "$dir/$part.q" ] || { echo '[]' > "$dir/$part.out" && continue; }
     # gh fails for any error in an answer. A search needs all of its pages without one; of the
-    # addresses one may be gone or closed to the user, which says nothing of the others
-    if jq -e --arg part "$part" 'type == "array" and length > 0 and all(.[]; .data.viewer.login != null)
+    # addresses one may be gone or closed to the user, which says nothing of the others.
+    # jq 1.6 takes no input for a yes
+    if [ -s "$dir/$part.out" ] && jq -e --arg part "$part" 'type == "array" and length > 0 and all(.[]; .data.viewer.login != null)
         and (.[-1].data.found.pageInfo.hasNextPage != true) and all(.[].errors[]?; $part == "named" and .path != null)' "$dir/$part.out" > /dev/null 2>&1; then
       jq -e 'all(.[].errors[]?; .type == "NOT_FOUND")' "$dir/$part.out" > /dev/null || cat "$dir/$part.err" > "$dir/partly"
       : > "$dir/$part.err"

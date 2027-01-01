@@ -81,7 +81,7 @@ status_tasks() {
     [ -f "$file" ] || continue
     exists=false
     [ ! -f "$(jq -r '.worktree // empty' "$file" 2> /dev/null)/.task/task.json" ] || exists=true
-    jq -ce --argjson exists "$exists" 'select(.version == 1 and (.worktree | type) == "string" and (.repo | type) == "string" and (.phase | type) == "string") | .exists = $exists' "$file" 2> /dev/null ||
+    [ -s "$file" ] && jq -ce --argjson exists "$exists" 'select(.version == 1 and (.worktree | type) == "string" and (.repo | type) == "string" and (.phase | type) == "string") | .exists = $exists' "$file" 2> /dev/null ||
       status_source "the task ${file##*/}" "its file is damaged or of another version" >> "$STATUS_DIR/tasks.source"
   done
 }

@@ -2607,7 +2607,9 @@ part_status() {
   for n in "$WORK"/*/; do kill "$(cat "$n/pid")"; done
   ok "$TOOL" status --json
   is "$(json '.entries[] | select(.issue.number == 1) | .group')" waits_for_you "a task whose session has crashed"
-  if grep -vE '^[a-z.-]*\|agents\|--json\|--all\|$' "$HOME/claude.log"; then die "claude was told more than to list its sessions"; fi
+  # Its lists are asked side by side, so their lines may be mixed
+  grep -q 'agents|' "$HOME/claude.log" || die "claude was not asked"
+  if tr '|' '\n' < "$HOME/claude.log" | grep -xE -- 'stop|rm|attach|logs|--bg|--resume'; then die "claude was told more than to list its sessions"; fi
   pass "a session that no longer runs is not shown as working"
 
   # Each source that fails is named, and the rest stays
@@ -2623,6 +2625,9 @@ part_status() {
   echo '{"version": 1,' > "$tasks/broken.json"
   ok / status --json
   is "$(json '.sources[] | select(.ok | not) | .name')" "the task broken.json" "a damaged file of a task"
+  : > "$tasks/broken.json"
+  ok / status --json
+  is "$(json .complete)" false "an empty file of a task"
   rm "$tasks/broken.json"
   printf '%s\n' 'PROJECT_3_NAME=lab-b' 'PROJECT_3_DIR="$HOME/lab"' >> "$CONFIG"
   ok / status --json
@@ -2694,6 +2699,14 @@ part_status() {
   is "$(asked)" 6 "questions of two calls at once"
   is "$(ls "$(dirname "$cache")")" github.json "what is left next to the cache"
   pass "a new task, a merged PR, and two calls at once"
+
+  # Nowhere to write: still one answer, with what there is
+  aged
+  chmod 555 "$(dirname "$cache")"
+  ok / status --json
+  is "$(jq -s length <<< "$OUT") $(json .complete)" "1 false" "a cache that cannot be written"
+  chmod 755 "$(dirname "$cache")"
+  pass "a cache that cannot be written"
 
   # The machine without them
   rm -f "$HOME/bin/claude"
