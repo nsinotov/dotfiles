@@ -50,7 +50,7 @@ def opinions($state): nodes_of("latestOpinionatedReviews") | map(select(.state =
 # What was not read and may hide something, as GitHub is asked only for the newest. What is older
 # than a word of the user ($spoke) is answered or seen
 def unread($key): .[$key].totalCount > (nodes_of($key) | length);
-def unread_since($key; $time; $spoke): unread($key) and ($spoke == null or (nodes_of($key)[0] | getpath([$time])) > $spoke);
+def unread_since($key; $time; $spoke): unread($key) and (nodes_of($key)[0] | getpath([$time])) > $spoke; # null comes before any text
 def cuts($spoke; hides): [
     (if unread_since("comments"; "createdAt"; $spoke) then "comments" else empty end),
     (if unread_since("reviews"; "submittedAt"; $spoke) then "reviews" else empty end),

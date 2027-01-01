@@ -2659,6 +2659,7 @@ part_status() {
   ok "$TOOL" status --json
   is "$(json "$ACCOUNTS")" "default spar spare work" "a session under the other name of an account"
   is "$(tr '|' '\n' < "$HOME/claude.log" | grep -c '^agents$')" 4 "questions to four accounts"
+  rm "$HOME/claude/.claude-old/broken"
   rmdir "$HOME/.claude-old"
   awk -v dir="$HOME/.claude-old" 'NR == 4 { $0 = dir } 1' "$TMP/record" > "$TOOL/.git/dev/agent-issue-2"
   ok "$TOOL" status --json

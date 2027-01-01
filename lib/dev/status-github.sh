@@ -16,15 +16,12 @@ STATUS_CACHE_VERSION=2
 STATUS_FRESH=300 # seconds until GitHub is asked again
 STATUS_PATIENCE=10 # seconds to wait for another dev that asks; it mostly needs five
 
-# For jq: sound($version) — whether this is a cache of this version whose parts have their form
+# For jq: sound($version) — whether this is a cache of this version whose parts have their form.
+# Any other fault in it is found when the rules fail (dev_cmd_status)
 # shellcheck disable=SC2016  # variables of jq
 STATUS_SOUND='def sound($version): type == "object" and .version == $version
-    and (.at | type == "string" and (try (fromdateiso8601 | true) catch false)) and (.login | type) == "string"
-    and (.error == null or (.error | type) == "string") and (.parts | type) == "object"
-    and all(.parts["mine", "asked", "reviewed", "commented", "assigned"]; . == null or (type == "array" and all(.[]; type == "object" and (.url | type) == "string")))
-    and all(.parts["named", "branches"]; type == "object")
-    and all(.parts.named[]; . == null or (type == "object" and (.url | type) == "string"))
-    and all(.parts.branches[]; . == null or type == "string");'
+    and (.at | type == "string" and (try (fromdateiso8601 | true) catch false))
+    and all(.parts["mine", "asked", "reviewed", "commented", "assigned"]; . == null or type == "array") and all(.parts["named", "branches"]; type == "object");'
 
 STATUS_ISSUE='fragment issue on Issue { __typename number title url state
   parent { number title url parent { number title url parent { number title url } } } }'
@@ -150,15 +147,14 @@ status_lock() {
 status_refresh() {
   local wanted="$1" part before light full
   STATUS_ASK="$STATUS_DIR/ask" STATUS_NEW=""
-  trap 'exit 1' INT TERM HUP
-  trap 'dev_unlock; rm -f ${STATUS_NEW:+"$STATUS_NEW"}' EXIT
+  trap 'exit 1' INT TERM HUP # else bash 3.2 tells of each part that was ended
   mkdir -p "$STATUS_ASK"
   DEV_COMMON="${STATUS_CACHE%/*/*}"
   mkdir -p "${STATUS_CACHE%/*}" 2> /dev/null
   [ -w "${STATUS_CACHE%/*}" ] || status_no "cannot write to ${STATUS_CACHE%/*}"
   before="$(cksum "$STATUS_CACHE" 2> /dev/null)"
   status_lock || status_no "another dev status still asks it; this is its last answer"
-  trap 'dev_unlock; rm -f ${STATUS_NEW:+"$STATUS_NEW"}' EXIT # dev_lock has set its own
+  trap 'dev_unlock; rm -f ${STATUS_NEW:+"$STATUS_NEW"}' EXIT
   status_stale "$wanted" || exit 0
   if [ "$WAITED" = true ]; then
     # To ask a GitHub that does not answer once more would only take that long again

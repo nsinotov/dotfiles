@@ -349,10 +349,13 @@ merged 'reduce (.answers | keys[]) as $part (.; fails($part))' . "no answer"
 # One hit that GitHub leaves out takes only itself away, and is named
 NULL_HIT='.answers.mine.pages = [(found([pr(2), null]) | .errors = [{message: "left out", path: ["found", "nodes", 1]}]), found([pr(4)])]'
 merged "$NULL_HIT" "$SHORT" "12 false 2,4 OPEN,OPEN"
+merged "$NULL_HIT | .answers.mine.pages[0].errors[0].type = \"NOT_FOUND\"" "$SHORT" "12 false 2,4 OPEN,OPEN"
 is "the reason of a hit that is left out" .error "some of it was left out (mine): left out"
 # A part of a hit stays as it was. It had another place in the list
 LEFT_OUT='closingIssuesReferences.nodes[0].parent'
-merged ".answers.mine.pages[0] |= (.data.found.nodes[0].$LEFT_OUT = null | .errors = [{type: \"FORBIDDEN\", path: [\"found\", \"nodes\", 0, \"closingIssuesReferences\", \"nodes\", 0, \"parent\"]}])" ".parts.mine[0].$LEFT_OUT.number" 7
+MISSING="{type: \"FORBIDDEN\", path: [\"found\", \"nodes\", 0, \"closingIssuesReferences\", \"nodes\", 0, \"parent\"]}"
+merged ".answers.mine.pages[0] |= (.data.found.nodes[0].$LEFT_OUT = null | .errors = [$MISSING])" ".parts.mine[0].$LEFT_OUT.number" 7
+merged ".old.parts.mine[1].closingIssuesReferences.nodes |= [(issue(8) | .parent.number = 9), .[]] | .answers.mine.pages[0] |= (.data.found.nodes[0].$LEFT_OUT = null | .errors = [$MISSING])" ".parts.mine[0].$LEFT_OUT.number" 7
 merged ".answers.mine.pages[0].data.found.nodes[0].$LEFT_OUT = null" ".parts.mine[0].$LEFT_OUT" null
 # The same by address: gone is gone, and any other error says nothing
 merged 'named({u0: {it: null}, u1: {it: pr(6)}})' "$SHORT" "12 true 2,3 none,OPEN"
