@@ -11,7 +11,8 @@
 # ~/claude/<account folder>/<id>/ has a file for each thing known of a session. Switches
 # are files in the account folder:
 #   off        background sessions are switched off
-#   silent     the list never comes
+#   silent     the list never comes: it sleeps 98 seconds, and the fraction in this file, by which a
+#              test can tell it from that of another part
 #   broken     the list ends with an error
 #   fails      nothing starts in the background
 #   untrusted  the folder is not trusted
@@ -20,6 +21,7 @@
 #   copies     every session that is told to go on is copied
 #   late       the process of a session shows only the seconds in this file after its start
 #   unnoticed  a session whose process has crashed stays at work, not failed
+#   stale      a session whose process has ended is listed with it, as if it worked
 #   held       a start comes into the list only when this file is gone, or after a minute
 #   hangs      a start does not return after the session is in the list
 #   stuck      no session can be removed
@@ -61,7 +63,7 @@ said() {
 case "$1" in
   --version) echo "2.1.358 (Claude Code)" && exit ;;
   agents)
-    [ ! -e "$dir/silent" ] || sleep 98
+    [ ! -e "$dir/silent" ] || sleep "98$(cat "$dir/silent")"
     [ ! -e "$dir/broken" ] || { echo "Cannot reach the service" >&2; exit 1; }
     # In one process, as dev asks often
     perl -MTime::HiRes=time -e '
@@ -72,7 +74,7 @@ case "$1" in
         $one =~ s{/$}{};
         my ($id) = $one =~ m{([^/]*)$};
         my ($state, $pid, $shown) = (get("$one/state"), get("$one/pid"), 0);
-        if ($pid && kill(0, $pid)) {
+        if ($pid && (kill(0, $pid) || -e "$dir/stale")) {
           $shown = $pid if !-e "$one/ending" && time - get("$one/since") >= $late;
         } elsif ($state eq "working" && !-e "$dir/unnoticed") {
           $state = "failed"; # its process ended by itself, or with the machine

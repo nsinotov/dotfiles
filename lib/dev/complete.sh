@@ -32,6 +32,7 @@ dev_cmd_complete() {
         case "$command" in
           task) echo --lang --agent --any-author --new --background --tmux ;;
           review) echo --lang --agent --any-author --background --tmux ;;
+          status) echo --all --cached ;;
           pause | resume) echo --all ;;
           open) ;;
           'worktree new') echo --from ;;
@@ -58,9 +59,9 @@ dev_cmd_complete() {
       --lang | --new) return ;;
     esac
     case "$command" in
-      '') printf '%s\n' task review open pause resume worktree wt run stop help && return ;;
+      '') printf '%s\n' status task review open pause resume worktree wt run stop help && return ;;
       worktree | wt) printf '%s\n' new ls rm ;;
-      help) if [ "$before" = help ]; then printf '%s\n' task review open pause resume worktree run stop; else printf '%s\n' new ls rm; fi ;;
+      help) if [ "$before" = help ]; then printf '%s\n' status task review open pause resume worktree run stop; else printf '%s\n' new ls rm; fi ;;
       'worktree rm' | open | pause | resume | run | 'worktree new') dev_repo ;;
       *) return ;;
     esac

@@ -170,24 +170,27 @@ dev_lock() {
   mkdir -p "${lock%/*}" 2> /dev/null
   [ -w "${lock%/*}" ] || dev_die 1 "Cannot write to ${lock%/*}"
   me="$(dev_process $$)" || dev_die 1 "ps does not show this process, so no lock can be taken"
-  while ! ln -s "$me" "$lock" 2> /dev/null; do
-    holder="$(readlink "$lock")"
-    if [ -n "$holder" ] && [ "$holder" != "$(dev_process "${holder%%.*}")" ]; then
-      # Only one process gets the name with the dead one in it, and it looks
-      # again: else a slow one could take away the lock of a third
-      if ln -s "$me" "$lock.over.$holder" 2> /dev/null; then
-        [ "$(readlink "$lock")" != "$holder" ] || rm -f "$lock"
-        rm -f "$lock.over.$holder"
-        continue
-      fi
-    fi
-    [ "$tries" -ne 5 ] || dev_say "Waiting for another dev that works on $1 (process ${holder%%.*})"
+  while ! dev_lock_take "$lock" "$me"; do
+    [ "$tries" -ne 5 ] || dev_say "Waiting for another dev that works on $1 (process ${DEV_HOLDER%%.*})"
     tries=$((tries + 1))
-    [ "$tries" -lt 3000 ] || dev_die 1 "Another dev still works on $1 (process ${holder%%.*})" "Its lock: $lock"
+    [ "$tries" -lt 3000 ] || dev_die 1 "Another dev still works on $1 (process ${DEV_HOLDER%%.*})" "Its lock: $lock"
     sleep 0.2
   done
   DEV_LOCKS+=("$lock")
   trap dev_end EXIT # a subshell has no trap of its own yet
+}
+
+# dev_lock_take <lock> <me> — try once. Status 1 when another dev has it: DEV_HOLDER
+dev_lock_take() {
+  ! ln -s "$2" "$1" 2> /dev/null || return 0
+  DEV_HOLDER="$(readlink "$1")"
+  [ -n "$DEV_HOLDER" ] && [ "$DEV_HOLDER" != "$(dev_process "${DEV_HOLDER%%.*}")" ] || return 1
+  # Only one process gets the name with the dead one in it, and it looks
+  # again: else a slow one could take away the lock of a third
+  ln -s "$2" "$1.over.$DEV_HOLDER" 2> /dev/null || return 1
+  [ "$(readlink "$1")" != "$DEV_HOLDER" ] || rm -f "$1"
+  rm -f "$1.over.$DEV_HOLDER"
+  ln -s "$2" "$1" 2> /dev/null
 }
 
 # ----
@@ -195,7 +198,9 @@ dev_lock() {
 # nobody is there to end one that gets no answer, so after the time it is ended, with
 # what it started: perl puts it in a session of its own, without a terminal it could take
 # or wait for, and signals that group only while the command is its child. Status 124 when
-# the time was over, whatever the command made of the signal. DEV_LIMIT sets other seconds
+# the time was over, whatever the command made of the signal. DEV_LIMIT sets other seconds.
+# A signal counts from before the command is there: perl holds them back and takes them only
+# while it waits (sigsuspend), as one that ended perl alone would leave the command running
 dev_limit() {
   local seconds="${DEV_LIMIT:-$1}"
   shift
@@ -203,11 +208,12 @@ dev_limit() {
     "$@"
     return
   fi
-  PERL_BADLANG=0 perl -MPOSIX=setsid -e '
-    my ($limit, $late) = (shift, 0);
+  PERL_BADLANG=0 perl -MPOSIX=:signal_h,:sys_wait_h,setsid -e '
+    my ($limit, $late, $got, $before) = (shift, 0, 0, POSIX::SigSet->new);
+    sigprocmask(SIG_BLOCK, POSIX::SigSet->new(SIGTERM, SIGINT, SIGHUP, SIGALRM, SIGCHLD), $before);
     my $pid = fork;
     defined $pid or exit 1;
-    if (!$pid) { setsid; exec { $ARGV[0] } @ARGV; exit 127 }
+    if (!$pid) { setsid; sigprocmask(SIG_SETMASK, $before); exec { $ARGV[0] } @ARGV; exit 127 }
     $SIG{ALRM} = sub {
       print STDERR "dev: no answer within $limit seconds: ", substr("@ARGV", 0, 200), "\n" if !$late;
       kill($late++ ? "KILL" : "TERM", -$pid);
@@ -215,7 +221,9 @@ dev_limit() {
     };
     # Its group is there a moment after it
     $SIG{$_} = sub { kill("TERM", -$pid) || kill("TERM", $pid) } for qw(TERM INT HUP);
+    $SIG{CHLD} = sub {}; # only to end the wait
     alarm $limit;
-    while ((my $got = waitpid($pid, 0)) != $pid) { exit 1 if $got < 0 && $! != 4 } # 4: a signal came
+    sigsuspend(POSIX::SigSet->new) while !($got = waitpid($pid, WNOHANG));
+    exit 1 if $got < 0;
     exit($late || $? & 127 ? 124 : $? >> 8)' "$seconds" "$@"
 }

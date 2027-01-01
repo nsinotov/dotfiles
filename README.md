@@ -344,6 +344,7 @@ The docs come from marker comments above each alias or function, read at runtime
 One command for any git repository on the machine, for you and for your agents. It needs no module and no settings.
 
 ```bash
+dev status                       # what waits for you, goes on, or waits for others, in all projects
 dev task 42                      # start an agent on issue 42 in a worktree of its own, or go back to it
 dev review 57                    # the same to review somebody else's PR; nothing of it is run
 dev open 42                      # show the conversation of a task or review
@@ -362,6 +363,7 @@ dev stop                         # stop the app and the api of this worktree, an
 
 - **Which repository.** The one of the current folder, also from inside a worktree. `-C <path>` works as if `dev` had been called in that folder, as with `git -C`. The address of an issue or PR of another repository works when a project of `config.sh` leads to a checkout of it: its `WT_REPO`, or a repository directly in its `DIR`.
 - **For agents.** The result goes to stdout (`--json` for all but `dev run <name>`, also for a failure) and every message to stderr. The exit code tells the kind of failure: 1 failed, 2 wrong usage, 3 not found or ambiguous, 4 refused with nothing changed. Without a terminal nothing is asked, no tmux client is switched, and a server that does not answer is given up. The same call twice does no harm.
+- **What is open.** `dev status` shows three groups: what waits for you, what is in progress, and whom you wait for. It joins the state that tasks publish (`~/.local/state/agent-forge/tasks/`), the Claude sessions of every account, worktrees and reviews, and your PRs, requested reviews and comments on GitHub. The folder is the filter: a repository, a project, or everything; `--all` shows everything. A comment of a person waits until you answer it, react to it or its thread is resolved; on a PR of others only you can resolve it. GitHub is asked when its last answer is older than five minutes (`--cached` never asks), and a source that fails is named. `--json` is a versioned format for other programs, described in `dev help status`; it holds no text of comments or questions.
 - **Tasks.** `dev task` checks with `gh` that the issue is open and that only owners, members and collaborators wrote in it, then starts `AGENT` with `CLAUDE_TASK_PROMPT` in the tmux window `agent`. Your own PR leads to the worktree of its branch. `--lang ru` sets the language of the chat and `--agent claude-work` the account. `dev task --new "add a CSV export"` writes the issue with you first.
 - **Reviews.** `dev review` takes one or more PRs, or an issue for all open PRs of others that close or mention it, as one review. The same call opens it again, also when its first PR is merged. The code is there only to be read: nothing is installed or run, git hooks are off, symbolic links are text files, and Claude does not load the PR's project settings.
 - **In the background.** With `--background`, or `AGENT_SESSION=background` in `config.sh`, `dev task` and `dev review` start the agent as a [background session](https://code.claude.com/docs/en/agent-view) of Claude Code instead of in tmux, so one terminal is enough for many tasks. The first call starts it and returns. The same call again, or `dev open 42`, shows the conversation; it goes on when you leave it with the left arrow or `Ctrl+Z`. A system notification with the project and the task tells when a turn ends or the agent asks (see [Claude Code](#claude-code)). `dev worktree ls` shows what each session does. After a restart of the machine `dev resume --all` lets those go on that worked, leaves those you had paused, and names those that wait for an answer. After two days without power Claude's list calls them all stopped, so one that you had stopped there by hand before the restart goes on too; `dev pause` is what keeps a session paused.
@@ -493,7 +495,7 @@ Configs are symlinked, so pulled changes apply at once. Re-running `install.sh` 
 2. Edit the tracked configs directly. They are symlinked, so changes are live and show up in `git diff`.
 3. Keep anything personal out of the repo: settings in `config.sh`, tokens in `.secrets`, code in a local extension dir.
 4. Add a tool as a module: link it with `link_if` in `lib/install/links.sh`, add its packages to `DEPS` in `lib/install/deps.sh`, check it in `check.sh`, and document it in `config.example.sh` and this README.
-5. Before pushing, run the tests: `docker build -f test/Dockerfile -t dotfiles-test . && docker run --rm dotfiles-test` (Linux fresh install), `test/macos-dry-run.sh` (macOS, needs tmux) and `test/omarchy.sh` (the `omarchy` module, on Linux or macOS; the macOS dry run includes it). The checks of `tools/dev` end processes and run only in a container: `docker build -f test/dev.Dockerfile -t dotfiles-dev-test . && docker run --rm --init dotfiles-dev-test`.
+5. Before pushing, run the tests: `docker build -f test/Dockerfile -t dotfiles-test . && docker run --rm dotfiles-test` (Linux fresh install), `test/macos-dry-run.sh` (macOS, needs tmux) and `test/omarchy.sh` (the `omarchy` module, on Linux or macOS; the macOS dry run includes it). The checks of `tools/dev` end processes and run only in a container: `docker build -f test/dev.Dockerfile -t dotfiles-dev-test . && docker run --rm --init dotfiles-dev-test`. The rules of `dev status` have quick ones that run anywhere: `test/dev-status.sh`.
 
 ## Troubleshooting
 
@@ -538,7 +540,7 @@ To restore, copy the files back and re-run `install.sh`.
 install.sh, check.sh, uninstall.sh   install, verify, remove
 config.example.sh, .secrets.example  templates for ~/.config/dotfiles/config.sh and .secrets
 lib/dotfiles.sh                      config loading and module helpers (shared)
-lib/dev/                             the parts of tools/dev (tasks, reviews, worktrees)
+lib/dev/                             the parts of tools/dev (status, tasks, reviews, worktrees)
 lib/omarchy.sh                       include lines, LazyVim extras, git settings and layout choice
                                      on Omarchy
 lib/install/*.sh                     install phases: config, backup, deps, omarchy-withdraw,

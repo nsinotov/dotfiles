@@ -142,7 +142,7 @@ dev_settings() {
         found="$i"
         names="$names $(dev_block "$i" NAME)"
       done
-      [ "$up" != / ] || break
+      case "$up" in / | . | '') break ;; esac # the last two: no folder is known, or a relative one
       up="$(dirname "$up")"
     done
     case "$names" in

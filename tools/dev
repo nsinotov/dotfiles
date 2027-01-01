@@ -12,6 +12,7 @@
 # section: Scripts
 # desc: Tasks, reviews and worktrees of any repository; its app and tests
 # usage: <command> [-C <path>] [--json] [args]
+# arg: status                What waits for you, goes on, or waits for others, in all projects
 # arg: task <issue>           Start the task of a GitHub issue or of your own PR, or open it again
 # arg: review <PR>            Start the review of a PR, or of the PRs of an issue
 # arg: open <task>            Open the conversation of a task or review
@@ -25,6 +26,7 @@
 # arg: help                   The commands, the options and the exit codes
 # detail: It works in the repository of the current folder, or of the one that -C names by its path.
 # detail: dev wt is short for dev worktree.
+# example: dev status
 # example: dev task 42
 # example: dev worktree new feature/login
 # example: dev worktree ls --all
@@ -69,6 +71,10 @@ source "$DEV_ROOT/lib/dev/agent.sh"
 source "$DEV_ROOT/lib/dev/task.sh"
 # shellcheck source=lib/dev/run.sh
 source "$DEV_ROOT/lib/dev/run.sh"
+# shellcheck source=lib/dev/status-github.sh
+source "$DEV_ROOT/lib/dev/status-github.sh"
+# shellcheck source=lib/dev/status.sh
+source "$DEV_ROOT/lib/dev/status.sh"
 # shellcheck source=lib/dev/complete.sh
 source "$DEV_ROOT/lib/dev/complete.sh"
 # shellcheck source=lib/dev/help.sh
@@ -151,7 +157,7 @@ done
 
 case "$DEV_COMMAND" in
   help) dev_help "$@" ;;
-  task | review | open | pause | resume | run | "worktree new" | "worktree rm")
+  status | task | review | open | pause | resume | run | "worktree new" | "worktree rm")
     dev_load secrets
     dev_environment
     "dev_cmd_${DEV_COMMAND#worktree }" "$@"
