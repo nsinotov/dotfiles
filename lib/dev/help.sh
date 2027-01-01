@@ -104,7 +104,7 @@ JSON: {version: 1, at, complete, scope, sources, entries, drafts, assigned}
             reasons: [{code, text, since}] (the first one decides), notes: [text], project,
             repository: {slug, path}, epics: [{number, title, url}] (the outermost first),
             issue: {number, title, url}, prs: [{number, title, url, draft, state}],
-            task: {phase, accepted, updated}, worktree, session: {state, id, account, kind}}]
+            task: {phase, accepted, questions (how many wait), updated}, worktree, session: {state, id, account, kind}}]
   drafts    [{project, repository, count, url}]
   assigned  {count, url}, null when GitHub was never read
 What is not known or does not exist is null. The version changes when a field goes or gets

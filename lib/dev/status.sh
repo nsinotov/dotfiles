@@ -74,14 +74,19 @@ status_repo() {
 }
 
 # status_tasks — the files of the tasks, a line each, with "exists": whether the worktree
-# is still there with its task. One that is being replaced is there before and after
+# is still there with its task, and "questions": the number of those without an answer, which
+# only the file of the task itself tells. One that is being replaced is there before and after
 status_tasks() {
-  local file exists
+  local file own exists questions
   for file in "$STATUS_TASKS"/*.json; do
     [ -f "$file" ] || continue
-    exists=false
-    [ ! -f "$(jq -r '.worktree // empty' "$file" 2> /dev/null)/.task/task.json" ] || exists=true
-    [ -s "$file" ] && jq -ce --argjson exists "$exists" 'select(.version == 1 and (.worktree | type) == "string" and (.repo | type) == "string" and (.phase | type) == "string") | .exists = $exists' "$file" 2> /dev/null ||
+    exists=false questions=null
+    own="$(jq -r '.worktree // empty' "$file" 2> /dev/null)/.task/task.json"
+    if [ -f "$own" ]; then
+      exists=true
+      questions="$(jq '[.questions[]? | select(.answered == null)] | length' "$own" 2> /dev/null)"
+    fi
+    [ -s "$file" ] && jq -ce --argjson exists "$exists" --argjson questions "${questions:-null}" 'select(.version == 1 and (.worktree | type) == "string" and (.repo | type) == "string" and (.phase | type) == "string") | .exists = $exists | .questions = $questions' "$file" 2> /dev/null ||
       status_source "the task ${file##*/}" "its file is damaged or of another version" >> "$STATUS_DIR/tasks.source"
   done
 }

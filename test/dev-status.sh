@@ -103,6 +103,8 @@ rules '.tasks[0].waiting = "waits for your answer: which secret name?"' text fal
 case "$OUT" in *"secret name"*) die "the question goes into a pipe" ;; *"a question waits for your answer"*) ;; *) die "the question is not mentioned" ;; esac
 rules '.tasks[0].waiting = "waits for your answer: which secret name?"' text true
 case "$OUT" in *"which secret name?"*) ;; *) die "the question is not at the terminal" ;; esac
+rules '.tasks[0] |= (.waiting = "waits for your answer: a; b; c" | .questions = 2)'
+is "the number of questions" '.entries[] | select(.issue.number == 1) | [.reasons[0].text, .task.questions] | map(tostring) | join(" ")' "2 questions wait for your answer 2"
 pass "the text of a question only at a terminal"
 
 # ------------------------------------

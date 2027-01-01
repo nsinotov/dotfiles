@@ -11,7 +11,7 @@
 #
 # Input: {now, scope: {kind: all|project|repository, project, path}, sources: [{name, ok, error}],
 #   repos: [{path, project, slugs, worktrees: [{path, branch, prs}], records: [{path, id, conversation, state, account}]}],
-#   tasks: [<file of a task> + {exists}], sessions: [<entry of claude agents> + {account}],
+#   tasks: [<file of a task> + {exists, questions}], sessions: [<entry of claude agents> + {account}],
 #   github: the cache of lib/dev/status-github.sh, or null}
 
 def clean: if . == null then null else tostring | gsub("[\\p{Cc}\\p{Cf}]+"; " ") end;
@@ -181,7 +181,7 @@ def place($session; $waits; $theirs; $work):
           if $pr.state == "MERGED" then [reason("never_accepted"; "its PR is merged, but the task was never accepted"; $pr.mergedAt)]
           elif $pr.state == "CLOSED" then [reason("never_accepted"; "its PR is closed, but the task is still open"; $pr.closedAt)]
           elif (.waiting // "") | startswith("waits for your answer") then
-            [reason("question"; if $tty then "asks: " + (.waiting | sub("^waits for your answer: *"; "") | clean) else "a question waits for your answer" end; .updated)]
+            [reason("question"; if $tty then "asks: " + (.waiting | sub("^waits for your answer: *"; "") | clean) elif (.questions // 0) > 1 then "\(.questions) questions wait for your answer" else "a question waits for your answer" end; .updated)]
           elif .waiting and ($s | goes | not) then [reason("phase"; "the \(.phase) waits for you"; .updated)]
           elif $s.state == "unknown" or $s.state == "paused" or ($s | goes) then []
           else [reason("agent_idle"; if $s.state == "idle" or $s.state == "done" then "the agent has ended its turn" else "no agent works on it" end; .updated)] end
@@ -198,7 +198,7 @@ def place($session; $waits; $theirs; $work):
          issue: ((if $issue then $issue else (if (.issue // 0) > 0 then {number: .issue, title, url: issue_url($t.slug; .issue)} else $pr.closingIssuesReferences.nodes[0] end) end) | issue_out),
          epics: (($issue // $pr.closingIssuesReferences.nodes[0] // {}) | epics),
          prs: (if $pr and $pr.url then [$pr | pr_out] else [] end), notes: ($facts.notes // []),
-         task: {phase, accepted: (.open | not), updated}, worktree: (if .exists then .worktree else null end), session: ($s | session_out)}]) as $task_entries
+         task: {phase, accepted: (.open | not), questions: (.questions // null), updated}, worktree: (if .exists then .worktree else null end), session: ($s | session_out)}]) as $task_entries
 | ($task_entries | map(select(.over or .unseen | not))) as $of_tasks
 | ($task_entries | map(select(.unseen) | .prs_url)) as $unseen
 

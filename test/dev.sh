@@ -2721,6 +2721,9 @@ part_status() {
     OUT="$(NO_COLOR=1 TERM=xterm typed_status "dev status -C / --cached")"
     case "$OUT" in *$'\033['[0-9]*) die "colours with NO_COLOR" ;; *"which one?"*) ;; *) die "no question at a terminal with NO_COLOR" ;; esac
   fi
+  echo '{"questions": [{"answered": null}, {"answered": "2026-01-01"}, {"answered": null}]}' > "$wt/issue-2/.task/task.json"
+  ok / status --cached --json
+  is "$(json '.entries[] | select(.issue.number == 2) | .task.questions')" 2 "the number of questions"
   ok / status --cached
   case "$OUT" in *$'\033'* | *"which one?"*) die "colours or the question in a pipe" ;; esac
   pass "a machine without claude, and the terminal"
